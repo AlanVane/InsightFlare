@@ -16,20 +16,37 @@ import {
   type SessionSortState,
   SessionsTableCard,
 } from "@/components/dashboard/sessions/sessions-table-card";
+import { useDashboardDeferredReadTransport } from "@/components/dashboard/shell/dashboard-query-provider";
 import { DETAIL_QUERY_PARAM } from "@/components/dashboard/site-pages/common/detail-query-param";
-import { useDashboardQuery } from "@/components/dashboard/site-pages/common/use-dashboard-query";
+import { ListActivityNotice } from "@/components/dashboard/site-pages/common/list-activity-notice";
+import {
+  isLiveListWindow,
+  useDashboardQuery,
+  useListActivityRefresh,
+  useLiveListRegistration,
+} from "@/components/dashboard/site-pages/common/use-dashboard-query";
 import { SessionDetailClientPage } from "@/components/dashboard/site-pages/sessions/session-detail-client-page";
 import { VisitorDetailClientPage } from "@/components/dashboard/site-pages/visitors/visitor-detail-client-page";
-import { fetchSessions } from "@/lib/dashboard/client/data/index";
+import { useRealtimeListActivity } from "@/hooks/use-realtime-channel";
+import {
+  DEFAULT_SESSION_SORT,
+  fetchSessions,
+  SESSION_PAGE_SIZE,
+  sessionsListQueryOptions,
+} from "@/lib/dashboard/client/data/sessions";
 import {
   pushUrlWithoutNavigation,
   replaceUrlWithoutNavigation,
   useLiveSearchParams,
 } from "@/lib/dashboard/client/history";
+import { type DeferredPrivateReads } from "@/lib/dashboard/client/request";
 import { filterQueryKey } from "@/lib/dashboard/filter-query-key";
 import { serializeDashboardSearchParams } from "@/lib/dashboard/filter-state";
 import type { TimeWindow } from "@/lib/dashboard/query-state";
-import type { JourneySession } from "@/lib/dashboard-api/client/edge";
+import type {
+  JourneySession,
+  SessionsData,
+} from "@/lib/dashboard-api/client/edge";
 import type { FilterDocument } from "@/lib/filter-contract/index";
 import type { Locale } from "@/lib/i18n/config";
 import type { AppMessages } from "@/lib/i18n/messages";
@@ -38,13 +55,10 @@ interface SessionsClientPageProps {
   messages: AppMessages;
   siteId: string;
   pathname: string;
+  deferredReads?: DeferredPrivateReads | null;
 }
-const SESSION_PAGE_SIZE = 50;
+
 const SESSION_SKELETON_ROWS = SESSION_PAGE_SIZE;
-const DEFAULT_SESSION_SORT: SessionSortState = {
-  key: "startedAt",
-  direction: "desc",
-};
 type NestedJourneyDetail = {
   kind: "session" | "visitor";
   id: string;
@@ -76,6 +90,7 @@ export function SessionsClientPage({
   messages,
   siteId,
   pathname,
+  deferredReads,
 }: SessionsClientPageProps) {
   const labels = messages.sessions;
   const sessionColumnDefinitions = useMemo(
@@ -86,10 +101,16 @@ export function SessionsClientPage({
     storageKey: SESSION_TABLE_COLUMNS_STORAGE_KEY,
     columns: sessionColumnDefinitions,
   });
-  const { filters, window: timeWindow } = useDashboardQuery() as {
+  const {
+    filters,
+    window: timeWindow,
+    queryReady,
+  } = useDashboardQuery() as {
     filters: FilterDocument;
     window: TimeWindow;
+    queryReady: boolean;
   };
+  const transport = useDashboardDeferredReadTransport(deferredReads);
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [sort, setSort] = useState<SessionSortState>(DEFAULT_SESSION_SORT);
@@ -98,7 +119,6 @@ export function SessionsClientPage({
   const [nestedDetails, setNestedDetails] = useState<NestedJourneyDetail[]>([]);
   const nestedDetailKeyRef = useRef(0);
   const openedDetailFromListRef = useRef(false);
-  const filtersKey = useMemo(() => filterQueryKey(filters), [filters]);
 
   useEffect(() => {
     const timeoutId = window.setTimeout(() => {
@@ -114,6 +134,65 @@ export function SessionsClientPage({
     }
   }, [detailSessionId]);
 
+  const listGeneration = JSON.stringify([
+    siteId,
+    timeWindow.preset,
+    timeWindow.from,
+    timeWindow.to,
+    timeWindow.timeZone,
+    filterQueryKey(filters),
+    debouncedQuery,
+    sort.key,
+    sort.direction,
+    queryReady,
+  ]);
+  const activityEnabled =
+    queryReady &&
+    !siteId.startsWith("public:") &&
+    filters.root === null &&
+    !query.trim() &&
+    !debouncedQuery &&
+    isLiveListWindow(timeWindow);
+  useLiveListRegistration(
+    siteId,
+    activityEnabled ? "live" : query.trim() || debouncedQuery ? "search" : null,
+  );
+  const activity = useRealtimeListActivity(
+    siteId,
+    "session",
+    listGeneration,
+    timeWindow.from,
+    activityEnabled,
+  );
+  const listRefresh = useListActivityRefresh<SessionsData>({
+    generation: listGeneration,
+    enabled: activityEnabled,
+    baseWindow: timeWindow,
+    queryKey: (window) =>
+      sessionsListQueryOptions({
+        siteId,
+        window,
+        filters,
+        search: debouncedQuery,
+        sort,
+      }).queryKey,
+    fetchFirstPage: (window, signal) =>
+      fetchSessions(siteId, window, filters, {
+        limit: SESSION_PAGE_SIZE,
+        sortBy: sort.key,
+        sortDir: sort.direction,
+        search: debouncedQuery,
+        signal,
+        strict: true,
+      }),
+    onRefreshStarted: activity.beginRefresh,
+    onSuccess: (page, window) =>
+      activity.acknowledge(
+        new Map(page.data.items.map((row) => [row.sessionId, row.startedAt])),
+        window.from,
+        window.to,
+      ),
+  });
   const {
     data,
     error: queryError,
@@ -123,35 +202,17 @@ export function SessionsClientPage({
     isFetching,
     isFetchingNextPage,
     isPending,
-  } = useInfiniteQuery({
-    queryKey: [
-      "dashboard",
-      "sessions",
+  } = useInfiniteQuery(
+    sessionsListQueryOptions({
       siteId,
-      timeWindow.from,
-      timeWindow.to,
-      timeWindow.timeZone,
-      filtersKey,
-      debouncedQuery,
-      sort.key,
-      sort.direction,
-    ],
-    queryFn: ({ pageParam, signal }) =>
-      fetchSessions(siteId, timeWindow, filters, {
-        cursor: pageParam,
-        limit: SESSION_PAGE_SIZE,
-        sortBy: sort.key,
-        sortDir: sort.direction,
-        search: debouncedQuery,
-        signal,
-      }),
-    initialPageParam: null as string | null,
-    getNextPageParam: (lastPage) =>
-      lastPage.data.pagination.hasMore
-        ? lastPage.data.pagination.nextCursor
-        : undefined,
-    enabled: typeof window !== "undefined",
-  });
+      window: listRefresh.window,
+      filters,
+      search: debouncedQuery,
+      sort,
+      transport,
+      enabled: queryReady,
+    }),
+  );
   const rows = useMemo(
     () =>
       data?.pages.reduce<JourneySession[]>(
@@ -167,9 +228,23 @@ export function SessionsClientPage({
   const replacingRows = isPending || (isFetching && !isFetchingNextPage);
   const hasMore = hasNextPage ?? false;
   const loadNextPage = useCallback(() => {
-    if (loadingInitial || loadingMore || appendError || !hasMore) return;
+    if (
+      loadingInitial ||
+      loadingMore ||
+      appendError ||
+      !hasMore ||
+      listRefresh.refreshing
+    )
+      return;
     void fetchNextPage();
-  }, [appendError, fetchNextPage, hasMore, loadingInitial, loadingMore]);
+  }, [
+    appendError,
+    fetchNextPage,
+    hasMore,
+    loadingInitial,
+    loadingMore,
+    listRefresh.refreshing,
+  ]);
 
   const toggleSort = useCallback((key: SessionSortKey) => {
     setSort((current) =>
@@ -278,24 +353,39 @@ export function SessionsClientPage({
         }
       />
 
-      <SessionsTableCard
-        locale={locale}
-        messages={messages}
-        labels={labels}
-        rows={rows}
-        onOpenSession={stableOpenSessionDetail}
-        onOpenVisitor={openVisitorDetail}
-        sort={sort}
-        onSort={toggleSort}
-        loadingRows={replacingRows}
-        loadingMore={loadingMore}
-        error={error}
-        appendError={appendError}
-        hasMore={hasMore}
-        skeletonRows={SESSION_SKELETON_ROWS}
-        onLoadMore={loadNextPage}
-        visibleColumnIds={sessionColumns.visibleIds}
-      />
+      <div>
+        <SessionsTableCard
+          notice={
+            <ListActivityNotice
+              messages={messages.realtime}
+              kind="session"
+              enabled={activityEnabled}
+              count={activity.count}
+              unknown={activity.unknown}
+              refreshing={listRefresh.refreshing}
+              fetching={isFetching}
+              refreshError={listRefresh.refreshError}
+              onRefresh={() => void listRefresh.refresh()}
+            />
+          }
+          locale={locale}
+          messages={messages}
+          labels={labels}
+          rows={rows}
+          onOpenSession={stableOpenSessionDetail}
+          onOpenVisitor={openVisitorDetail}
+          sort={sort}
+          onSort={toggleSort}
+          loadingRows={replacingRows}
+          loadingMore={loadingMore}
+          error={error}
+          appendError={appendError}
+          hasMore={hasMore}
+          skeletonRows={SESSION_SKELETON_ROWS}
+          onLoadMore={loadNextPage}
+          visibleColumnIds={sessionColumns.visibleIds}
+        />
+      </div>
 
       {detailSessionId ? (
         <DetailDrawer
@@ -311,6 +401,7 @@ export function SessionsClientPage({
         >
           <SessionDetailClientPage
             locale={locale}
+            timeWindow={listRefresh.window}
             messages={messages}
             siteId={siteId}
             pathname={pathname}
@@ -339,6 +430,7 @@ export function SessionsClientPage({
           {nestedDetail.kind === "visitor" ? (
             <VisitorDetailClientPage
               locale={locale}
+              timeWindow={listRefresh.window}
               messages={messages}
               siteId={siteId}
               pathname={visitorsPathname}
@@ -350,6 +442,7 @@ export function SessionsClientPage({
           ) : (
             <SessionDetailClientPage
               locale={locale}
+              timeWindow={listRefresh.window}
               messages={messages}
               siteId={siteId}
               pathname={pathname}

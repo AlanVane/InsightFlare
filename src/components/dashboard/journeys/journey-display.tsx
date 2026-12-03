@@ -3,10 +3,25 @@ import {
   memo,
   type ReactNode,
   type SyntheticEvent,
-  useEffect,
+  useCallback,
   useState,
+  useSyncExternalStore,
 } from "react";
-import { Icon } from "@iconify/react";
+import { FlagIcon } from "@insightflare/product-ui/flag-icon";
+import {
+  BROWSER_MONOCHROME_ICON_KEYS,
+  OS_MONOCHROME_ICON_KEYS,
+  resolveBrowserIconKey,
+  resolveBrowserIconUrl,
+  resolveOsIconKey,
+  resolveOsIconUrl,
+  UNKNOWN_ICON_KEY,
+} from "@insightflare/product-ui/icons";
+import {
+  AdaptiveSiteIcon,
+  resolveFaviconUrlForLabel,
+  siteIconMonogram,
+} from "@insightflare/product-ui/site-icon";
 import {
   RiCellphoneLine,
   RiComputerLine,
@@ -14,7 +29,6 @@ import {
   RiGlobalLine,
   RiTabletLine,
 } from "@remixicon/react";
-import Avatar from "boring-avatars";
 
 import {
   LazyGeoCityBreadcrumbLabel,
@@ -42,12 +56,69 @@ const VISITOR_AVATAR_COLORS = [
   "#f59e0b",
   "#e11d48",
 ];
-const BROWSER_ICON_DIR = "/images/browser";
-const OS_ICON_DIR = "/images/os";
-const UNKNOWN_ICON_KEY = "unknown";
-const BROWSER_APPLE_ICON_KEYS = new Set(["ios", "ios-webview"]);
-const OS_APPLE_ICON_KEYS = new Set(["ios", "mac-os"]);
-const ABSOLUTE_URL_PATTERN = /^[a-z][a-z\d+\-.]*:\/\//i;
+// The boring-avatars 2.0.4 ring variant rotates a fixed five-color palette.
+// Keep its geometry and UTF-16 hash mapping, but share five immutable images
+// instead of mounting the mask and paths for every visitor.
+// Ring geometry: https://github.com/boringdesigners/boring-avatars.
+/*
+MIT License
+
+Copyright (c) 2021 boringdesigners
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
+const VISITOR_AVATAR_PATHS = [
+  "M0 0h90v45H0z",
+  "M0 45h90v45H0z",
+  "M83 45a38 38 0 00-76 0h76z",
+  "M83 45a38 38 0 01-76 0h76z",
+  "M77 45a32 32 0 10-64 0h64z",
+  "M77 45a32 32 0 11-64 0h64z",
+  "M71 45a26 26 0 00-52 0h52z",
+  "M71 45a26 26 0 01-52 0h52z",
+];
+const VISITOR_AVATAR_IMAGES = VISITOR_AVATAR_COLORS.map((_, offset) => {
+  const color = (index: number) =>
+    VISITOR_AVATAR_COLORS[(offset + index) % VISITOR_AVATAR_COLORS.length];
+  const paths = VISITOR_AVATAR_PATHS.map((path, index) => {
+    const colorIndex = [0, 1, 1, 2, 2, 3, 3, 0][index]!;
+    return `<path d="${path}" fill="${color(colorIndex)}"/>`;
+  }).join("");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 90 90" fill="none"><mask id="ring" maskUnits="userSpaceOnUse" x="0" y="0" width="90" height="90"><rect width="90" height="90" rx="180" fill="#FFFFFF"/></mask><g mask="url(#ring)">${paths}<circle cx="45" cy="45" r="23" fill="${color(4)}"/></g></svg>`;
+  return `data:image/svg+xml;base64,${btoa(svg)}`;
+});
+export function resolveVisitorAvatarSeed(
+  userId?: string | null,
+  visitorId?: string | null,
+): string {
+  return userId?.trim() || visitorId?.trim() || "anonymous";
+}
+
+function visitorAvatarImage(seed: string): string {
+  const name = seed || "anonymous";
+  let hash = 0;
+  for (let index = 0; index < name.length; index++) {
+    hash = ((hash << 5) - hash + name.charCodeAt(index)) | 0;
+  }
+  return VISITOR_AVATAR_IMAGES[Math.abs(hash) % VISITOR_AVATAR_IMAGES.length]!;
+}
+
 const RELATIVE_TIME_FORMATTERS = new Map<string, Intl.RelativeTimeFormat>();
 export function visitorDisplayName(
   userName: string | undefined,
@@ -121,11 +192,9 @@ export const VisitorAvatar = memo(function VisitorAvatar({
         className,
       )}
     >
-      <Avatar
-        size="100%"
-        name={seed || "anonymous"}
-        variant="ring"
-        colors={VISITOR_AVATAR_COLORS}
+      <img
+        src={visitorAvatarImage(seed)}
+        alt=""
         className="block size-full"
         aria-hidden="true"
       />
@@ -154,10 +223,12 @@ function LogoIcon({
 }) {
   return (
     <img
+      key={src}
       src={src}
       alt=""
       width={16}
       height={16}
+      data-adaptive-icon-inversion={invertInDark || undefined}
       className={cn(
         "block size-4 shrink-0 object-contain",
         invertInDark && "dark:invert",
@@ -170,78 +241,6 @@ function LogoIcon({
       }}
     />
   );
-}
-function resolveBrowserIconKey(value: string): string {
-  const normalized = value.trim().toLocaleLowerCase();
-  if (!normalized) return UNKNOWN_ICON_KEY;
-  if (
-    normalized.includes("android webview") ||
-    normalized.includes("android-webview")
-  )
-    return "android-webview";
-  if (normalized.includes("chromium-webview")) return "chromium-webview";
-  if (normalized.includes("edge ios")) return "edge-ios";
-  if (normalized.includes("edge")) return "edge-chromium";
-  if (normalized.includes("chrome ios") || normalized.includes("crios"))
-    return "crios";
-  if (normalized.includes("firefox ios") || normalized.includes("fxios"))
-    return "fxios";
-  if (normalized.includes("ios webview")) return "ios-webview";
-  if (normalized === "ios") return "ios";
-  if (normalized.includes("arc")) return "arc";
-  if (normalized.includes("opera mini")) return "opera-mini";
-  if (normalized.includes("opera gx")) return "opera-gx";
-  if (normalized.includes("opera")) return "opera";
-  if (normalized.includes("samsung")) return "samsung";
-  if (normalized.includes("wechat")) return "wechat";
-  if (normalized.includes("duckduckgo")) return "duckduckgo";
-  if (normalized.includes("instagram")) return "instagram";
-  if (normalized.includes("facebook")) return "facebook";
-  if (normalized.includes("huawei")) return "huawei";
-  if (
-    normalized.includes("qqbrowser") ||
-    normalized.includes("qq browser") ||
-    normalized === "qq"
-  )
-    return "qq";
-  if (normalized.includes("ucbrowser") || normalized.includes("uc browser"))
-    return "uc";
-  if (normalized.includes("brave")) return "brave";
-  if (normalized.includes("miui")) return "miui";
-  if (normalized.includes("firefox")) return "firefox";
-  if (normalized.includes("safari")) return "safari";
-  if (normalized.includes("chrome") || normalized.includes("chromium"))
-    return "chrome";
-  if (normalized.includes("android")) return "android";
-  return UNKNOWN_ICON_KEY;
-}
-function resolveOsIconKey(value: string): string {
-  const normalized = value.trim().toLocaleLowerCase();
-  if (!normalized) return UNKNOWN_ICON_KEY;
-  if (normalized.includes("windows 11")) return "windows-11";
-  if (normalized.includes("windows 10")) return "windows-10";
-  if (normalized.startsWith("windows")) return "windows-10";
-  if (
-    normalized.startsWith("mac") ||
-    normalized.startsWith("os x") ||
-    normalized.startsWith("darwin")
-  )
-    return "mac-os";
-  if (normalized.startsWith("ios")) return "ios";
-  if (normalized.startsWith("android")) return "android-os";
-  if (
-    normalized.startsWith("chrome os") ||
-    normalized.startsWith("chromium os")
-  )
-    return "chrome-os";
-  if (
-    normalized.includes("linux") ||
-    normalized.startsWith("ubuntu") ||
-    normalized.startsWith("debian") ||
-    normalized.startsWith("fedora")
-  )
-    return "linux";
-  return UNKNOWN_ICON_KEY;
 }
 function browserLabel(browser: string, version?: string | null): string {
   const base = browser.trim();
@@ -283,9 +282,9 @@ export const BrowserMeta = memo(function BrowserMeta({
     <InlineMeta
       icon={
         <LogoIcon
-          src={`${BROWSER_ICON_DIR}/${iconKey}.svg`}
-          fallbackSrc={`${BROWSER_ICON_DIR}/${UNKNOWN_ICON_KEY}.svg`}
-          invertInDark={BROWSER_APPLE_ICON_KEYS.has(iconKey)}
+          src={resolveBrowserIconUrl(iconKey)}
+          fallbackSrc={resolveBrowserIconUrl(UNKNOWN_ICON_KEY)}
+          invertInDark={BROWSER_MONOCHROME_ICON_KEYS.has(iconKey)}
         />
       }
       label={label}
@@ -314,9 +313,9 @@ export const OsMeta = memo(function OsMeta({
     <InlineMeta
       icon={
         <LogoIcon
-          src={`${OS_ICON_DIR}/${iconKey}.svg`}
-          fallbackSrc={`${OS_ICON_DIR}/${UNKNOWN_ICON_KEY}.svg`}
-          invertInDark={OS_APPLE_ICON_KEYS.has(iconKey)}
+          src={resolveOsIconUrl(iconKey)}
+          fallbackSrc={resolveOsIconUrl(UNKNOWN_ICON_KEY)}
+          invertInDark={OS_MONOCHROME_ICON_KEYS.has(iconKey)}
         />
       }
       label={label}
@@ -380,7 +379,7 @@ export const LocationMeta = memo(function LocationMeta({
     <InlineMeta
       icon={
         flagCode ? (
-          <Icon
+          <FlagIcon
             icon={`flagpack:${flagCode.toLowerCase()}`}
             style={{ width: 16, height: 12 }}
             className="block shrink-0"
@@ -525,28 +524,6 @@ export const CountryRegionMeta = memo(function CountryRegionMeta({
     </span>
   );
 });
-function sanitizeHostname(value: string): string {
-  return value
-    .trim()
-    .replace(/^[a-z][a-z\d+\-.]*:\/\//i, "")
-    .replace(/\/+.*$/, "");
-}
-function faviconUrl(value: string): string | null {
-  const raw = value.trim();
-  if (!raw || raw.startsWith("/")) return null;
-  try {
-    if (ABSOLUTE_URL_PATTERN.test(raw))
-      return `${new URL(raw).origin}/favicon.ico`;
-    if (raw.startsWith("//"))
-      return `${new URL(`https:${raw}`).origin}/favicon.ico`;
-    const hostname = sanitizeHostname(raw);
-    return hostname
-      ? `${new URL(`https://${hostname}`).origin}/favicon.ico`
-      : null;
-  } catch {
-    return null;
-  }
-}
 export const ReferrerMeta = memo(function ReferrerMeta({
   referrerHost,
   referrerUrl,
@@ -560,7 +537,7 @@ export const ReferrerMeta = memo(function ReferrerMeta({
 }) {
   const label =
     referrerHost.trim() || String(referrerUrl || "").trim() || directLabel;
-  const src = label === directLabel ? null : faviconUrl(label);
+  const src = label === directLabel ? null : resolveFaviconUrlForLabel(label);
   return (
     <InlineMeta
       icon={<ReferrerIcon src={src} label={label} directLabel={directLabel} />}
@@ -569,6 +546,7 @@ export const ReferrerMeta = memo(function ReferrerMeta({
     />
   );
 });
+
 function ReferrerIcon({
   src,
   label,
@@ -578,45 +556,12 @@ function ReferrerIcon({
   label: string;
   directLabel: string;
 }) {
-  const [loaded, setLoaded] = useState(false);
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    setLoaded(false);
-    setFailed(false);
-    if (!src) return;
-    let active = true;
-    const image = new Image();
-    image.onload = () => {
-      if (active) setLoaded(true);
-    };
-    image.onerror = () => {
-      if (active) setFailed(true);
-    };
-    image.src = src;
-    return () => {
-      active = false;
-    };
-  }, [src]);
-
-  if (src && loaded && !failed) {
-    return (
-      <img
-        src={src}
-        alt=""
-        width={16}
-        height={16}
-        className="block size-4 shrink-0 object-contain"
-        loading="lazy"
-        decoding="async"
-      />
-    );
-  }
-
   return (
-    <span className="inline-flex size-4 items-center justify-center rounded-[2px] bg-muted text-[10px] text-muted-foreground">
-      {label === directLabel ? "/" : label.slice(0, 1).toUpperCase()}
-    </span>
+    <AdaptiveSiteIcon
+      src={src}
+      fallback={label === directLabel ? "/" : siteIconMonogram(label)}
+      fallbackClassName="bg-muted"
+    />
   );
 }
 export const InlineMeta = memo(function InlineMeta({
@@ -658,6 +603,61 @@ export function formatRelativeTime(
   if (Math.abs(diffHours) < 24) return formatter.format(diffHours, "hour");
   return formatter.format(Math.round(diffHours / 24), "day");
 }
+// A single browser timer serves mounted relative-time cells. Select primitive
+// snapshots so old records whose labels are unchanged do not rerender.
+const relativeTimeListeners = new Set<() => void>();
+let relativeTimeNow: number | undefined;
+let relativeTimeTimer: number | undefined;
+
+function subscribeRelativeTime(listener: () => void) {
+  relativeTimeListeners.add(listener);
+  if (relativeTimeTimer === undefined) {
+    relativeTimeNow = Date.now();
+    relativeTimeTimer = window.setInterval(() => {
+      relativeTimeNow = Date.now();
+      for (const notify of relativeTimeListeners) notify();
+    }, 30_000);
+  }
+  return () => {
+    relativeTimeListeners.delete(listener);
+    if (relativeTimeListeners.size === 0) {
+      window.clearInterval(relativeTimeTimer);
+      relativeTimeTimer = undefined;
+      relativeTimeNow = undefined;
+    }
+  };
+}
+
+export function useRelativeTimeSelection<T extends string | boolean>(
+  select: (now: number) => T,
+): T {
+  const [initialNow] = useState(() => Date.now());
+  const getSnapshot = useCallback(
+    () => select(relativeTimeNow ?? initialNow),
+    [select, initialNow],
+  );
+  const getServerSnapshot = useCallback(
+    () => select(initialNow),
+    [select, initialNow],
+  );
+  return useSyncExternalStore(
+    subscribeRelativeTime,
+    getSnapshot,
+    getServerSnapshot,
+  );
+}
+
+export const RelativeTimeValue = memo(function RelativeTimeValue({
+  locale,
+  timestamp,
+}: {
+  locale: Locale;
+  timestamp: number;
+}) {
+  return useRelativeTimeSelection((now) =>
+    formatRelativeTime(locale, timestamp, now),
+  );
+});
 export function formatShortDateTime(
   locale: Locale,
   timestamp: number,

@@ -1,8 +1,14 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import { PageHeading } from "@insightflare/ui/page-heading";
 
 import { OverviewGeoPointsMapCard } from "@/components/dashboard/geo/overview-geo-points-map-card";
-import { useDashboardQuery } from "@/components/dashboard/shell/dashboard-query-provider";
+import { useDashboardDeferredReadTransport } from "@/components/dashboard/shell/dashboard-query-provider";
+import {
+  useDashboardQueryControls,
+  useDashboardQueryReady,
+  useDashboardScopePreference,
+  useDashboardTimeWindow,
+} from "@/components/dashboard/shell/dashboard-query-provider";
 import {
   replaceUrlWithoutNavigation,
   useLiveSearchParams,
@@ -15,9 +21,14 @@ import {
 } from "@/lib/dashboard/filter-state";
 import { resolveFilterScope } from "@/lib/edge/analytics/contract/scoped-filter";
 import { attachFilterScopePreference } from "@/lib/filter-contract";
+import { retainLiveOverview } from "@/lib/realtime/client";
 import { usePathname } from "@/lib/router";
 
 import { OverviewMetricsSection, OverviewTrendSection } from "./metrics";
+import {
+  useOverviewComparisonQuery,
+  useOverviewLiveReport,
+} from "./metrics-data";
 import {
   extractGeoCountryCodeFromFilterValue,
   parseOverviewCardFilters,
@@ -31,10 +42,16 @@ export function OverviewClientPage({
   siteDomain,
   pathname,
   showSourceLinkTab,
+  deferredReads,
+  realtimeAuthorizationScope,
+  annotationsAccess,
 }: OverviewClientPageProps) {
+  const queryEnabled = useDashboardQueryReady();
+  const transport = useDashboardDeferredReadTransport(deferredReads);
   const searchParams = useLiveSearchParams();
   const livePathname = usePathname() || pathname;
-  const { window, scopePreference } = useDashboardQuery();
+  const window = useDashboardTimeWindow();
+  const scopePreference = useDashboardScopePreference();
   const resolvedScope = useMemo(
     () => resolveFilterScope("overview", scopePreference),
     [scopePreference],
@@ -53,6 +70,39 @@ export function OverviewClientPage({
         : requestFilters,
     [requestFilters, resolvedScope],
   );
+  const comparisonQuery = useOverviewComparisonQuery(
+    window,
+    resolvedRequestFilters,
+  );
+  const { refreshWindow } = useDashboardQueryControls();
+  const liveInput = useMemo(
+    () => ({
+      siteId,
+      window,
+      filters: resolvedRequestFilters,
+      comparisonQuery,
+      transport,
+      queryEnabled,
+      authorizationScope: realtimeAuthorizationScope,
+      enabled: Boolean(realtimeAuthorizationScope),
+      refreshWindow,
+    }),
+    [
+      siteId,
+      window,
+      resolvedRequestFilters,
+      comparisonQuery,
+      transport,
+      queryEnabled,
+      realtimeAuthorizationScope,
+      refreshWindow,
+    ],
+  );
+  const liveReport = useOverviewLiveReport(liveInput);
+  const liveActive = liveReport.result?.phase === "observed";
+  useEffect(() => {
+    if (liveActive) return retainLiveOverview(siteId);
+  }, [liveActive, siteId]);
   const selectedGeoValue = dashboardFilterValue(requestFilters, "geo") ?? null;
   const selectedGeoCountry = useMemo(() => {
     return extractGeoCountryCodeFromFilterValue(selectedGeoValue);
@@ -95,35 +145,50 @@ export function OverviewClientPage({
         subtitle={messages.overview.subtitle}
       />
       <OverviewMetricsSection
+        liveReport={liveReport}
         locale={locale}
         messages={messages}
         siteId={siteId}
         window={window}
         filters={resolvedRequestFilters}
+        transport={transport}
+        queryEnabled={queryEnabled}
       />
       <OverviewTrendSection
+        liveReport={liveReport}
+        annotationsAccess={annotationsAccess}
         locale={locale}
         messages={messages}
         siteId={siteId}
         window={window}
         filters={resolvedRequestFilters}
+        transport={transport}
+        queryEnabled={queryEnabled}
       />
       <OverviewPagesSection
+        liveDimensions={liveReport.dimensions?.completeTotals}
+        liveDimensionDeltas={liveReport.dimensions?.afterCut}
         locale={locale}
         messages={messages}
         siteId={siteId}
         siteDomain={siteDomain}
         pathname={pathname}
         filters={resolvedRequestFilters}
+        transport={transport}
+        queryEnabled={queryEnabled}
         resolvedScope={resolvedScope ?? undefined}
         showSourceLinkTab={showSourceLinkTab}
       />
       <OverviewGeoPointsMapCard
+        liveCountryViews={liveReport.dimensions?.completeTotals?.country}
+        liveDimensionDeltas={liveReport.dimensions?.afterCut}
         locale={locale}
         messages={messages}
         siteId={siteId}
         window={window}
         filters={resolvedRequestFilters}
+        transport={transport}
+        queryEnabled={queryEnabled}
         resolvedScope={resolvedScope ?? undefined}
         selectedCountryCode={selectedGeoCountry}
         onCountrySelect={handleMapCountrySelect}

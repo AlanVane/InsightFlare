@@ -13,8 +13,6 @@ import { DataTableSwitch } from "@insightflare/ui/data-table-switch";
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@insightflare/ui/dialog";
@@ -26,6 +24,14 @@ import {
   DrawerTitle,
 } from "@insightflare/ui/drawer";
 import { Input } from "@insightflare/ui/input";
+import {
+  ResponsiveDialog,
+  ResponsiveDialogContent,
+  ResponsiveDialogDescription,
+  ResponsiveDialogFooter,
+  ResponsiveDialogHeader,
+  ResponsiveDialogTitle,
+} from "@insightflare/ui/responsive-dialog";
 import {
   Select,
   SelectContent,
@@ -92,7 +98,14 @@ function TabbedDataTableCardDataControllerImpl<
   rowAdapter,
   renderLabel,
   loader,
+  liveRows,
+  liveDeltaRows,
+  mergeLiveDeltaRows,
+  liveSortKey,
+  liveDeltaSortKeys,
+  mergeLiveRows,
   limit = 100,
+  queryEnabled = true,
   normalizeRows = defaultNormalizeRows,
   filterRows,
   value,
@@ -208,10 +221,15 @@ function TabbedDataTableCardDataControllerImpl<
     onValueChange?.(next);
   }, [controlled, onValueChange, selectedTab, tabsKey]);
 
-  const searchConfig = search === false ? null : (search ?? {});
+  const searchConfig = useMemo(
+    () => (search === false ? null : (search ?? {})),
+    [search],
+  );
   const searchEnabled = searchConfig?.enabled ?? true;
-  const exportConfig =
-    exportConfigProp === false ? null : (exportConfigProp ?? {});
+  const exportConfig = useMemo(
+    () => (exportConfigProp === false ? null : (exportConfigProp ?? {})),
+    [exportConfigProp],
+  );
   const exportEnabled = exportConfig?.enabled ?? true;
   const exportLabels = {
     ...DEFAULT_EXPORT_LABELS,
@@ -260,10 +278,14 @@ function TabbedDataTableCardDataControllerImpl<
       ]),
     [activeTab, deferredSearchTerm, requestKey, tabsKey],
   );
-  const completedRows =
+  const activeLiveRows =
+    liveSortKey === undefined || liveSortKey === activeSort.key
+      ? liveRows?.[activeTab]
+      : undefined;
+  const snapshotRows =
     completedRowsByDatasetRef.current.get(datasetKey) ?? null;
-  const querySortKey = completedRows ? "local" : activeSort.key;
-  const querySortDirection = completedRows ? "local" : activeSort.direction;
+  const querySortKey = snapshotRows ? "local" : activeSort.key;
+  const querySortDirection = snapshotRows ? "local" : activeSort.direction;
   const dataQuery = useDataQuery({
     queryKey: [
       "dashboard",
@@ -302,7 +324,11 @@ function TabbedDataTableCardDataControllerImpl<
         ? previousData
         : undefined;
     },
-    enabled: typeof window !== "undefined" && completedRows === null,
+    enabled:
+      typeof window !== "undefined" &&
+      queryEnabled &&
+      snapshotRows === null &&
+      (!activeLiveRows || Boolean(mergeLiveRows)),
   });
   const {
     fetchNextPage,
@@ -330,20 +356,71 @@ function TabbedDataTableCardDataControllerImpl<
     );
   }, [dataQuery.data, datasetKey, isPlaceholderData]);
 
+  const completedRows = useMemo(() => {
+    if (!activeLiveRows) return snapshotRows;
+    if (!mergeLiveRows) return activeLiveRows;
+    const ordinary =
+      snapshotRows ??
+      (!isPlaceholderData
+        ? (dataQuery.data?.pages.flatMap((page) => page.items) ?? [])
+        : []);
+    return mergeLiveRows(activeLiveRows, ordinary);
+  }, [
+    activeLiveRows,
+    snapshotRows,
+    mergeLiveRows,
+    dataQuery.data,
+    isPlaceholderData,
+  ]);
+  const activeDelta = useMemo(
+    () =>
+      !activeLiveRows &&
+      !deferredSearchTerm.trim() &&
+      (liveDeltaSortKeys
+        ? liveDeltaSortKeys.includes(activeSort.key)
+        : liveSortKey === undefined || liveSortKey === activeSort.key)
+        ? typeof liveDeltaRows === "function"
+          ? liveDeltaRows(activeTab)
+          : liveDeltaRows?.[activeTab]
+        : undefined,
+    [
+      activeLiveRows,
+      deferredSearchTerm,
+      liveSortKey,
+      liveDeltaSortKeys,
+      activeSort.key,
+      liveDeltaRows,
+      activeTab,
+    ],
+  );
   const rawActiveRows = useMemo(() => {
-    if (completedRows) {
-      return sortLocalTableRows(
-        completedRows,
-        activeSort,
-        activeColumns,
-        activeTab,
-        localSortText,
-      );
-    }
-    return (
+    const ordinary =
+      completedRows ??
       dataQuery.data?.pages.flatMap((page) => page.items) ??
-      (null as readonly TRow[] | null)
-    );
+      null;
+    if (!ordinary) return null;
+    // The cursor always belongs to the unmodified SQL result. A partial
+    // candidate overlay must not mark that result complete or hide Load more.
+    const delta = activeDelta && mergeLiveDeltaRows && !isPlaceholderData;
+    const rows = delta
+      ? mergeLiveDeltaRows(
+          ordinary,
+          activeDelta,
+          Boolean(
+            snapshotRows ||
+            dataQuery.data?.pages.at(-1)?.pagination.hasMore === false,
+          ),
+        )
+      : ordinary;
+    return completedRows || delta
+      ? sortLocalTableRows(
+          rows,
+          activeSort,
+          activeColumns,
+          activeTab,
+          localSortText,
+        )
+      : rows;
   }, [
     activeColumns,
     activeSort,
@@ -351,6 +428,10 @@ function TabbedDataTableCardDataControllerImpl<
     completedRows,
     dataQuery.data,
     localSortText,
+    activeDelta,
+    mergeLiveDeltaRows,
+    isPlaceholderData,
+    snapshotRows,
   ]);
   const rawRowsByTab = useMemo(
     () =>
@@ -419,7 +500,7 @@ function TabbedDataTableCardDataControllerImpl<
     pendingSort.tab === activeTab &&
     pendingSort.sort.key === activeSort.key &&
     pendingSort.sort.direction === activeSort.direction;
-  const activeError = dataQuery.isError ?? false;
+  const activeError = activeLiveRows ? false : (dataQuery.isError ?? false);
   const activeLoading = completedRows
     ? false
     : isPending ||
@@ -469,8 +550,8 @@ function TabbedDataTableCardDataControllerImpl<
   ]);
   const activeSearchColumns = getColumnsForTab(columns, activeSearchTab);
   const searchColSpan = 1 + activeSearchColumns.length;
-  const activeHasMore = Boolean(hasNextPage);
-  const activeLoadingMore = isFetchingNextPage;
+  const activeHasMore = !activeLiveRows && Boolean(hasNextPage);
+  const activeLoadingMore = !activeLiveRows && isFetchingNextPage;
   const loadMoreInFlightRef = useRef(false);
   useEffect(() => {
     if (!activeLoadingMore) loadMoreInFlightRef.current = false;
@@ -880,20 +961,25 @@ function TabbedDataTableCardDataControllerImpl<
   const exportCanLoadRows = Boolean(loader);
   const exportPanel =
     exportEnabled && !headerHidden && exportOpen ? (
-      <Dialog
+      <ResponsiveDialog
         open={exportOpen}
         onOpenChange={(open) => {
           setExportOpen(open);
           if (!open) exportAbortControllerRef.current?.abort();
         }}
       >
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle icon={RiDownloadLine}>
+        <ResponsiveDialogContent
+          desktopClassName="max-w-md"
+          drawerClassName="overflow-y-auto"
+        >
+          <ResponsiveDialogHeader>
+            <ResponsiveDialogTitle icon={RiDownloadLine}>
               {exportLabels.title}
-            </DialogTitle>
-            <DialogDescription>{exportLabels.description}</DialogDescription>
-          </DialogHeader>
+            </ResponsiveDialogTitle>
+            <ResponsiveDialogDescription>
+              {exportLabels.description}
+            </ResponsiveDialogDescription>
+          </ResponsiveDialogHeader>
           <div className="grid gap-4">
             <div className="grid gap-2">
               <label
@@ -966,12 +1052,12 @@ function TabbedDataTableCardDataControllerImpl<
               </p>
             ) : null}
             {exportError ? (
-              <p className="text-xs text-destructive" role="alert">
+              <p className="text-xs text-danger-text" role="alert">
                 {exportError}
               </p>
             ) : null}
           </div>
-          <DialogFooter>
+          <ResponsiveDialogFooter>
             <Button
               onClick={handleExport}
               disabled={
@@ -982,9 +1068,9 @@ function TabbedDataTableCardDataControllerImpl<
               {exporting ? <Spinner /> : <RiDownloadLine />}
               {exporting ? loadingLabel : exportLabels.download}
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </ResponsiveDialogFooter>
+        </ResponsiveDialogContent>
+      </ResponsiveDialog>
     ) : null;
 
   const syncKey = [

@@ -125,7 +125,15 @@ function createStatement(
       const match = matches.find((candidate) =>
         candidate.match(this.sql, this.bindings),
       );
-      return { results: match?.all ?? fallbackAll };
+      return {
+        results:
+          match?.all ??
+          (match && "first" in match
+            ? match.first
+              ? [match.first]
+              : []
+            : fallbackAll),
+      };
     }),
     first: vi.fn(async function (this: MockStatement) {
       const match = matches.find((candidate) =>
@@ -370,6 +378,21 @@ function sessionRow(overrides: Record<string, unknown> = {}) {
 }
 function commonQueryMatches(): SqlMatch[] {
   return [
+    allMatch(
+      ["shared_geo_visits AS"],
+      [
+        {
+          rowKind: "point",
+          latitude: 37.77,
+          longitude: -122.42,
+          timestampMs: from,
+          country: "US",
+          region: "CA",
+          regionCode: "CA",
+          city: "San Francisco",
+        },
+      ],
+    ),
     overviewMatch(),
     allMatch(["visit_bucket_rollup AS", "session_bucket_rollup AS"], trendRows),
     allMatch(
@@ -474,7 +497,7 @@ function commonQueryMatches(): SqlMatch[] {
     ),
     allMatch(["dimension_rollup AS"], dimensionRows),
     allMatch(
-      ["card_rows AS", "ranked_cards AS", "__summary__"],
+      ["card_rows AS", "event_facts AS MATERIALIZED", "__summary__"],
       [
         {
           cardType: "__summary__",

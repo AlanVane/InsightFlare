@@ -30,7 +30,8 @@ export const FUNNEL_SQL_HISTORICAL_STRUCTURAL_BUDGET: FunnelSqlStructuralBudget 
   Object.freeze({
     maxSteps: MAX_HISTORICAL_FUNNEL_STEPS,
     maxStagedCtes: MAX_HISTORICAL_FUNNEL_STEPS,
-    maxFunnelCtes: MAX_HISTORICAL_FUNNEL_STEPS * FUNNEL_SQL_CTES_PER_STEP + 1,
+    maxFunnelCtes:
+      MAX_HISTORICAL_FUNNEL_STEPS * (FUNNEL_SQL_CTES_PER_STEP + 1) + 2,
     maxSqlLength: FUNNEL_SQL_MAX_LENGTH,
     maxBindings: FUNNEL_SQL_MAX_BINDINGS,
   });
@@ -119,7 +120,22 @@ function identityPredicate(
 ): string {
   return `TRIM(COALESCE(${alias}.${identity}, '')) != ''`;
 }
-function observationAfter(candidate: string, previous: string): string {
+function observationAfter(
+  candidate: string,
+  previous: string,
+  compact: boolean,
+): string {
+  if (compact) {
+    // The JOIN accepts only TRUE; a row-value comparison preserves the
+    // lexicographic ordering (including NULL) without the deep OR tree.
+    return `(
+      ${candidate}.observed_at, ${candidate}.observation_rank,
+      ${candidate}.sequence, ${candidate}.source_id
+    ) > (
+      ${previous}.last_observed_at, ${previous}.last_observation_rank,
+      ${previous}.last_sequence, ${previous}.last_source_id
+    )`;
+  }
   return `(
     ${candidate}.observed_at > ${previous}.last_observed_at
     OR (
@@ -144,31 +160,10 @@ function witnessCte(
   stepIndex: number,
   filter: ScopedObservationFilterSql,
   identity: "session_id" | "visitor_id",
+  uniqueObservationIds: boolean,
 ): string {
   const name = `funnel_step_${stepIndex}_witnesses`;
-  return `
-${name} AS (
-  SELECT
-    deduped.site_pk,
-    deduped.session_id,
-    deduped.visitor_id,
-    deduped.observed_at,
-    deduped.observation_rank,
-    deduped.sequence,
-    deduped.source_id
-  FROM (
-    SELECT
-      candidates.*,
-      ROW_NUMBER() OVER (
-        PARTITION BY candidates.site_pk,
-                     candidates.observation_rank,
-                     candidates.source_id
-        ORDER BY candidates.observed_at ASC,
-                 candidates.observation_rank ASC,
-                 candidates.sequence ASC,
-                 candidates.source_id ASC
-      ) AS source_rank
-    FROM (
+  const candidates = `
       SELECT
         v.site_pk,
         v.session_id,
@@ -196,6 +191,32 @@ ${name} AS (
         AND ${identityPredicate("e", identity)}
         AND e.occurred_at IS NOT NULL
         AND TRIM(COALESCE(CAST(e.event_id AS TEXT), '')) != ''
+`;
+  if (uniqueObservationIds) return `${name} AS (${candidates})`;
+  return `
+${name} AS (
+  SELECT
+    deduped.site_pk,
+    deduped.session_id,
+    deduped.visitor_id,
+    deduped.observed_at,
+    deduped.observation_rank,
+    deduped.sequence,
+    deduped.source_id
+  FROM (
+    SELECT
+      candidates.*,
+      ROW_NUMBER() OVER (
+        PARTITION BY candidates.site_pk,
+                     candidates.observation_rank,
+                     candidates.source_id
+        ORDER BY candidates.observed_at ASC,
+                 candidates.observation_rank ASC,
+                 candidates.sequence ASC,
+                 candidates.source_id ASC
+      ) AS source_rank
+    FROM (
+      ${candidates}
     ) candidates
   ) deduped
   WHERE deduped.source_rank = 1
@@ -237,6 +258,8 @@ function reachedNextCte(
   filter: string,
   identity: "session_id" | "visitor_id",
   visitorWindow: boolean,
+  materialize: boolean,
+  compactOrdering: boolean,
 ): string {
   const windowClause = visitorWindow
     ? `
@@ -244,7 +267,7 @@ function reachedNextCte(
           + (SELECT conversion_window_ms FROM funnel_params)`
     : "";
   return `
-reached_${stepIndex} AS (
+reached_${stepIndex} AS ${materialize ? "MATERIALIZED " : ""}(
   SELECT
     ranked.site_pk,
     ranked.session_id,
@@ -271,49 +294,75 @@ reached_${stepIndex} AS (
                  candidate.sequence ASC,
                  candidate.source_id ASC
       ) AS reached_rank
-    FROM reached_${stepIndex - 1} previous
+    FROM ${previous} previous
     INNER JOIN ${filter} candidate
       ON candidate.site_pk = previous.site_pk
      AND candidate.${identity} = previous.${identity}
-     AND ${observationAfter("candidate", "previous")}
+     AND ${observationAfter("candidate", "previous", compactOrdering)}
      ${windowClause}
   ) ranked
   WHERE ranked.reached_rank = 1
 )`;
 }
-function countRelation(
-  reached: string,
-  column: "session_id" | "visitor_id",
-): string {
-  return `(SELECT COUNT(*)
-    FROM (
-      SELECT DISTINCT site_pk, ${column}
-      FROM ${reached}
-      WHERE site_pk IS NOT NULL
-        AND TRIM(COALESCE(${column}, '')) != ''
-    ))`;
+const COMPACT_RESULT_MIN_STEPS = 6;
+
+function resultCteCount(stepCount: number): number {
+  return stepCount >= COMPACT_RESULT_MIN_STEPS ? stepCount + 1 : 0;
 }
+
 function resultSql(
   steps: readonly FunnelStepV2[],
   firstFilter: ScopedObservationFilterSql,
-): string {
-  return steps
-    .map(
-      (_step, index) => `
+): { ctes: readonly string[]; sql: string } {
+  // Step zero counts all matched observations, independently of whether the
+  // other identity or the witness ordering fields are valid. Later steps
+  // count reached progressions only. Group by site to keep composite identity
+  // semantics without rescanning either source for the second metric.
+  const firstObservations = `(
+    SELECT site_pk, session_id, visitor_id FROM ${firstFilter.matchedVisitRelation}
+    UNION ALL
+    SELECT site_pk, session_id, visitor_id FROM ${firstFilter.matchedEventRelation}
+  )`;
+  const counts = steps.map(
+    (_step, index) => `
 SELECT
   ${index} AS stepIndex,
   ? AS stepId,
-  ${countRelation(
-    index === 0 ? firstFilter.sessionRelation : `reached_${index}`,
-    "session_id",
-  )} AS sessions,
-  ${countRelation(
-    index === 0 ? firstFilter.visitorRelation : `reached_${index}`,
-    "visitor_id",
-  )} AS visitors`,
-    )
-    .join("\nUNION ALL\n")
-    .concat("\nORDER BY stepIndex ASC");
+  COALESCE(SUM(sessions), 0) AS sessions,
+  COALESCE(SUM(visitors), 0) AS visitors
+FROM (
+  SELECT site_pk,
+    COUNT(DISTINCT CASE WHEN TRIM(COALESCE(session_id, '')) != '' THEN session_id END) AS sessions,
+    COUNT(DISTINCT CASE WHEN TRIM(COALESCE(visitor_id, '')) != '' THEN visitor_id END) AS visitors
+  FROM ${index === 0 ? firstObservations : `reached_${index}`}
+  WHERE site_pk IS NOT NULL
+  GROUP BY site_pk
+)`,
+  );
+  if (steps.length < COMPACT_RESULT_MIN_STEPS) {
+    return {
+      ctes: [],
+      sql: counts.join("\nUNION ALL\n").concat("\nORDER BY stepIndex ASC"),
+    };
+  }
+
+  // D1 expands the UNION of long, nested progression chains beyond its
+  // compound-SELECT limit. Each count is exactly one row (including zero).
+  // Join those scalar aggregates once, then project one row per stage.
+  const names = steps.map((_, index) => `counted_${index}`);
+  const fields = ["stepId", "sessions", "visitors"].map(
+    (field) =>
+      `CASE stage.stepIndex ${names.map((name, index) => `WHEN ${index} THEN ${name}.${field}`).join(" ")} END AS ${field}`,
+  );
+  return {
+    ctes: [
+      ...counts.map((count, index) => `${names[index]} AS (${count})`),
+      `stage(stepIndex) AS (VALUES ${steps.map((_, index) => `(${index})`).join(",")})`,
+    ],
+    sql: `SELECT stage.stepIndex, ${fields.join(", ")}
+FROM stage ${names.map((name) => `CROSS JOIN ${name}`).join(" ")}
+ORDER BY stage.stepIndex ASC`,
+  };
 }
 interface FunnelCteParts {
   readonly funnelCtes: readonly string[];
@@ -325,7 +374,10 @@ interface FunnelCteParts {
 function buildFunnelCteParts(
   config: FunnelConfigV2,
   dataset: ScopedDatasetSql,
-  options: { readonly allowHistoricalOverLimit?: boolean } = {},
+  options: {
+    readonly allowHistoricalOverLimit?: boolean;
+    readonly analysis?: boolean;
+  } = {},
 ): FunnelCteParts {
   if (options.allowHistoricalOverLimit) {
     assertHistoricalConfigShape(config);
@@ -343,18 +395,98 @@ function buildFunnelCteParts(
     funnelCtes.push("funnel_params AS (SELECT ? AS conversion_window_ms)");
   }
 
-  config.steps.forEach((step, stepIndex) => {
+  // With identical stages, the greedy next witness is simply the next
+  // ordered occurrence. Rank once; retain the first witness identities and
+  // conversion-window anchor rather than counting the later witness's session.
+  // For mixed funnels, amortize ranking only over a long visitor prefix
+  // followed by one different conversion step. Keep other mixed funnels
+  // and membership plans on the selective stage-by-stage path.
+  let repeatedPrefix = 0;
+  while (
+    repeatedPrefix < config.steps.length &&
+    config.steps[repeatedPrefix]!.filterDsl === config.steps[0]!.filterDsl
+  )
+    repeatedPrefix++;
+  if (
+    options.analysis &&
+    dataset.uniqueObservationIds === true &&
+    repeatedPrefix >= 3 &&
+    (repeatedPrefix === config.steps.length ||
+      (visitorWindow &&
+        repeatedPrefix >= 4 &&
+        repeatedPrefix === config.steps.length - 1))
+  ) {
     const filter = executeObservationFilterOnScopedDataset(
       dataset,
-      parseFunnelStepFilter(step),
-      `funnel_step_${stepIndex}`,
+      parseFunnelStepFilter(config.steps[0]!),
+      "funnel_step_0",
     );
-    funnelCtes.push(filter.ctes.trim());
+    funnelCtes.push(filter.ctes.trim(), witnessCte(0, filter, identity, true));
     filterBindings.push(...filter.bindings);
-    if (stepIndex === 0) firstFilter = filter;
+    const order = `PARTITION BY site_pk, ${identity} ORDER BY observed_at, observation_rank, sequence, source_id`;
+    funnelCtes.push(`repeat_ranked AS (
+      SELECT site_pk,
+        FIRST_VALUE(session_id) OVER w AS session_id,
+        FIRST_VALUE(visitor_id) OVER w AS visitor_id,
+        FIRST_VALUE(observed_at) OVER w AS first_observed_at,
+        observed_at AS last_observed_at, observation_rank AS last_observation_rank,
+        sequence AS last_sequence, source_id AS last_source_id,
+        ROW_NUMBER() OVER w AS reached_rank
+      FROM funnel_step_0_witnesses
+      WINDOW w AS (${order})
+    ), repeat_reached AS MATERIALIZED (
+      SELECT * FROM repeat_ranked WHERE reached_rank <= ${repeatedPrefix}
+      ${visitorWindow ? "AND last_observed_at <= first_observed_at + (SELECT conversion_window_ms FROM funnel_params)" : ""}
+    )`);
+    config.steps.slice(0, repeatedPrefix).forEach((step, index) => {
+      funnelCtes.push(
+        `reached_${index} AS (SELECT * FROM repeat_reached WHERE reached_rank=${index + 1})`,
+      );
+      layers.push({
+        stepId: step.id,
+        stepIndex: index,
+        reachedRelation: `reached_${index}`,
+      });
+    });
+    firstFilter = filter;
+  } else {
+    repeatedPrefix = 0;
+  }
 
-    const witnesses = `funnel_step_${stepIndex}_witnesses`;
-    funnelCtes.push(witnessCte(stepIndex, filter, identity));
+  // In a three-stage A/B/A analysis, the first and last matching
+  // observations are identical. Reuse the witness relation, not the
+  // reached relation: the final stage still requires a later occurrence.
+  // Leave membership and noncanonical sources on their independent plans.
+  const reuseFirstWitness =
+    options.analysis &&
+    dataset.uniqueObservationIds === true &&
+    repeatedPrefix === 0 &&
+    config.steps.length === 3 &&
+    config.steps[0]!.filterDsl === config.steps[2]!.filterDsl &&
+    config.steps[0]!.filterDsl !== config.steps[1]!.filterDsl;
+
+  config.steps.slice(repeatedPrefix).forEach((step, offset) => {
+    const stepIndex = offset + repeatedPrefix;
+    const reuse = reuseFirstWitness && stepIndex === 2;
+    const witnesses = `funnel_step_${reuse ? 0 : stepIndex}_witnesses`;
+    if (!reuse) {
+      const filter = executeObservationFilterOnScopedDataset(
+        dataset,
+        parseFunnelStepFilter(step),
+        `funnel_step_${stepIndex}`,
+      );
+      funnelCtes.push(filter.ctes.trim());
+      filterBindings.push(...filter.bindings);
+      if (stepIndex === 0) firstFilter = filter;
+      funnelCtes.push(
+        witnessCte(
+          stepIndex,
+          filter,
+          identity,
+          dataset.uniqueObservationIds === true,
+        ),
+      );
+    }
     funnelCtes.push(
       stepIndex === 0
         ? reachedZeroCte(witnesses, identity)
@@ -364,6 +496,11 @@ function buildFunnelCteParts(
             witnesses,
             identity,
             visitorWindow,
+            (options.analysis
+              ? config.steps.length >= 3
+              : config.steps.length >= COMPACT_RESULT_MIN_STEPS) &&
+              stepIndex < config.steps.length - 1,
+            config.steps.length >= COMPACT_RESULT_MIN_STEPS,
           ),
     );
     layers.push({
@@ -389,7 +526,8 @@ export function assertFunnelStructuralBudget(stepCount: number): void {
   if (stepCount > MAX_FUNNEL_STEPS) {
     throw new Error("funnel_sql_step_limit_exceeded");
   }
-  const estimatedCtes = stepCount * FUNNEL_SQL_CTES_PER_STEP + 1;
+  const estimatedCtes =
+    stepCount * FUNNEL_SQL_CTES_PER_STEP + resultCteCount(stepCount) + 1;
   if (estimatedCtes > FUNNEL_SQL_STRUCTURAL_BUDGET.maxFunnelCtes) {
     throw new Error("funnel_sql_cte_limit_exceeded");
   }
@@ -429,7 +567,8 @@ function assertHistoricalConfigShape(config: FunnelConfigV2): void {
 }
 /**
  * Build one D1 statement for a Funnel v2 config over a prepared dataset.
- * Every step owns an independent observation-filter bundle.  The progression
+ * Every step owns an independent observation-filter bundle. Long analyses
+ * additionally use one scalar count CTE per step and a stage relation. The progression
  * CTEs consume only those bundles' final matched relations and never access
  * raw tables or alter the dataset window.
  */
@@ -438,13 +577,17 @@ export function buildFunnelSqlPlan(
   dataset: ScopedDatasetSql,
   options: { readonly allowHistoricalOverLimit?: boolean } = {},
 ): FunnelSqlPlan {
-  const parts = buildFunnelCteParts(config, dataset, options);
+  const parts = buildFunnelCteParts(config, dataset, {
+    ...options,
+    analysis: true,
+  });
   const visitorWindow = config.progressionScope === "visitor";
+  const result = resultSql(config.steps, parts.firstFilter);
 
   const sql = `WITH
 ${dataset.ctes.trim()},
-${parts.funnelCtes.join(",\n")}
-${resultSql(config.steps, parts.firstFilter)}`;
+${[...parts.funnelCtes, ...result.ctes].join(",\n")}
+${result.sql}`;
   const bindings: SqlBinding[] = [
     ...dataset.bindings,
     ...(visitorWindow ? [{ value: config.conversionWindowMs! }] : []),
@@ -456,7 +599,9 @@ ${resultSql(config.steps, parts.firstFilter)}`;
     bindings,
     stepCount: config.steps.length,
     funnelCteCount:
-      config.steps.length * FUNNEL_SQL_CTES_PER_STEP + (visitorWindow ? 1 : 0),
+      config.steps.length * FUNNEL_SQL_CTES_PER_STEP +
+      result.ctes.length +
+      (visitorWindow ? 1 : 0),
   });
   assertFunnelSqlShapeWithinBudget(
     shape,

@@ -2,17 +2,25 @@ import { DatabaseSync } from "node:sqlite";
 
 import { describe, expect, it, vi } from "vitest";
 
+import { buildTrafficChannelSqlExpression } from "@/lib/analytics/traffic-channel-rules";
 import type { FilterDocument } from "@/lib/edge/analytics/contract";
 import { EMPTY_FILTER_DOCUMENT } from "@/lib/edge/analytics/contract";
 import type { QueryWindow } from "@/lib/edge/analytics/providers/d1/internal/core";
 import {
   BROWSER_VERSION_UNKNOWN_TOKEN,
+  buildTimeBuckets,
   clientDimensionDefinition,
+  referrerDomainDimensionDefinition,
+  SHARE_TREND_OTHER_KEY,
   SHARE_TREND_OTHER_LABEL,
   SHARE_TREND_OTHER_TOKEN,
+  timeBucketCase,
 } from "@/lib/edge/analytics/providers/d1/internal/core";
 import {
+  queryBrowserAndEngineTrendFromD1,
   queryBrowserCrossDimensionFromD1,
+  queryBrowserEngineTrendFromD1,
+  queryBrowserTrendFromD1,
   queryBrowserVersionBreakdownFromD1,
 } from "@/lib/edge/analytics/providers/d1/internal/technology/browser";
 import { queryCrossDimensionFromD1 } from "@/lib/edge/analytics/providers/d1/internal/technology/client-cross";
@@ -25,8 +33,11 @@ import {
   queryReferrerRadarFromD1,
 } from "@/lib/edge/analytics/providers/d1/internal/technology/radar";
 import {
+  queryClientDimensionTrendFromD1,
   queryReferrerAndChannelTrendFromD1,
+  queryReferrerTrendFromD1,
   queryShareTrendFromD1,
+  queryUtmDimensionTrendFromD1,
 } from "@/lib/edge/analytics/providers/d1/internal/technology/share-trend";
 import type { Env } from "@/lib/edge/types";
 
@@ -251,6 +262,50 @@ describe("edge query technology dimension parsers", () => {
 });
 
 describe("edge query technology D1 mapping", () => {
+  it("shares one indexed historical scan for independent browser and engine trends", async () => {
+    const { env, d1 } = createSqliteTrendEnv();
+    const window = queryWindow();
+    const at = (minute: number) => Date.UTC(2026, 0, 1, 0, minute);
+    const insert = d1.database.prepare(
+      "INSERT INTO visits(visit_id,site_id,visitor_id,session_id,started_at,browser,os,country) VALUES(?,'site-1',?,?,?,?,?,?)",
+    );
+    try {
+      insert.run("a0", "a", "s1", at(15), "Firefox", "Windows", "US");
+      insert.run("a1", "a", "s1", at(65), "Safari", "iOS", "US");
+      insert.run("a2", "a", "s2", at(65), "Chrome", "iOS", "US");
+      insert.run("b1", "b", "s2", at(66), "Firefox", "Linux", "US");
+      insert.run("c1", "c", "s3", at(67), "Chrome", "Windows", "CA");
+      insert.run("d1", "d", "s3", at(68), "Unknown", "Windows", "CA");
+      insert.run("anon", "", "s4", at(68), "Chrome", "Windows", "US");
+      insert.run("future", "a", "s5", at(70), "Firefox", "Linux", "US");
+      for (const filters of [
+        EMPTY_FILTER_DOCUMENT,
+        filterFixture({ country: "US" }),
+      ]) {
+        const args = [env, "site-1", window, "hour", filters, 2] as const;
+        const paired = await queryBrowserAndEngineTrendFromD1(...args);
+        const call = d1.calls.at(-1)!;
+        const plan = d1.database
+          .prepare("EXPLAIN QUERY PLAN " + call.sql)
+          .all(...call.bindings) as Array<{ detail: string }>;
+        expect(
+          plan.filter((row) =>
+            row.detail.includes("SEARCH visits USING INDEX"),
+          ),
+        ).toHaveLength(1);
+        expect(call.sql).not.toContain("seedOrder");
+        expect(paired).toEqual({
+          browser: await queryBrowserTrendFromD1(...args),
+          engine: await queryBrowserEngineTrendFromD1(...args),
+        });
+        expect(paired.browser).not.toHaveProperty("partialSeed");
+        expect(paired.engine).not.toHaveProperty("partialSeed");
+      }
+    } finally {
+      d1.close();
+    }
+  });
+
   it("executes the consolidated share trend SQL against a SQLite fixture", async () => {
     const { env, d1 } = createSqliteTrendEnv();
     const window = queryWindow();
@@ -392,6 +447,139 @@ describe("edge query technology D1 mapping", () => {
     }
   });
 
+  it("preserves compact long-bucket label assignments and Other counts", async () => {
+    const { env, d1 } = createSqliteTrendEnv();
+    const start = Date.UTC(2026, 0, 1);
+    const window = {
+      ...queryWindow(),
+      startMs: start,
+      endExclusiveMs: start + 48 * 3600000,
+      nowMs: start + 49 * 3600000,
+    };
+    const buckets = buildTimeBuckets(window, "hour");
+    const compact = timeBucketCase(buckets, "started_at", {
+      compactUniform: true,
+    }).sql;
+    const original = timeBucketCase(buckets, "started_at").sql;
+    const baseline = {
+      ...env,
+      DB: {
+        prepare(sql: string) {
+          return d1.prepare(sql.replaceAll(compact, original));
+        },
+      } as unknown as D1Database,
+    };
+    try {
+      const insert = d1.database.prepare(
+        "INSERT INTO visits(visit_id,site_id,visitor_id,session_id,started_at,browser,referrer_host,country) VALUES(?,'site-1',?,?,?,?,?,?)",
+      );
+      for (let i = 0; i < 100; i++) {
+        insert.run(
+          "compact-" + i,
+          i % 11 === 0 ? "" : "u" + (i % 9),
+          "s" + Math.floor(i / 3),
+          start + i * 1800000,
+          ["Chrome", "Safari", "Firefox", ""][i % 4]!,
+          ["google.com", "news.example.com", ""][i % 3]!,
+          i % 2 ? "US" : "CA",
+        );
+      }
+      for (const filters of [
+        EMPTY_FILTER_DOCUMENT,
+        filterFixture({ country: "US" }),
+      ]) {
+        const result = await queryShareTrendFromD1(
+          env,
+          "site-1",
+          window,
+          "hour",
+          filters,
+          2,
+          "TRIM(COALESCE(browser, ''))",
+          "browser",
+        );
+        expect(d1.calls.at(-1)?.sql).toContain(compact);
+        expect(result).toEqual(
+          await queryShareTrendFromD1(
+            baseline,
+            "site-1",
+            window,
+            "hour",
+            filters,
+            2,
+            "TRIM(COALESCE(browser, ''))",
+            "browser",
+          ),
+        );
+        const combined = await queryReferrerAndChannelTrendFromD1(
+          env,
+          "site-1",
+          window,
+          "hour",
+          filters,
+          2,
+        );
+        expect(d1.calls.at(-1)?.sql).toContain(compact);
+        expect(combined).toEqual(
+          await queryReferrerAndChannelTrendFromD1(
+            baseline,
+            "site-1",
+            window,
+            "hour",
+            filters,
+            2,
+          ),
+        );
+      }
+    } finally {
+      d1.close();
+    }
+  });
+
+  it("reuses top counts while deduplicating Other sessions across distinct labels", async () => {
+    const { env, d1 } = createSqliteTrendEnv();
+    const window = queryWindow();
+    const insert = d1.database.prepare(
+      "INSERT INTO visits (visit_id, site_id, visitor_id, session_id, started_at, browser) VALUES (?, 'site-1', ?, ?, ?, ?)",
+    );
+    const at = (minute: number) => Date.UTC(2026, 0, 1, 0, minute);
+    try {
+      insert.run("top-a", "a", "a", at(11), "Chrome");
+      insert.run("top-b", "b", "b", at(12), "Chrome");
+      insert.run("other-c", "c", "shared-session", at(13), "Safari");
+      insert.run("other-d", "d", "shared-session", at(14), "Firefox");
+      insert.run("other-empty", "e", "", at(15), "");
+      const result = await queryShareTrendFromD1(
+        env,
+        "site-1",
+        window,
+        "hour",
+        EMPTY_FILTER_DOCUMENT,
+        1,
+        "TRIM(COALESCE(browser, ''))",
+        "browser",
+      );
+      expect(result.series).toEqual([
+        { key: "chrome", label: "Chrome", views: 2, visitors: 2, sessions: 2 },
+        {
+          key: SHARE_TREND_OTHER_KEY,
+          label: SHARE_TREND_OTHER_LABEL,
+          views: 3,
+          visitors: 3,
+          sessions: 1,
+          isOther: true,
+        },
+      ]);
+      expect(result.data[0]?.visitorsBySeries).toEqual({ chrome: 2, other: 3 });
+      expect(d1.calls).toHaveLength(1);
+      expect(d1.calls[0]?.sql).toContain("filtered_visits AS NOT MATERIALIZED");
+      expect(d1.calls[0]?.sql).toContain("FROM top_rows");
+      expect(d1.calls[0]?.sql).toContain("WHERE top_rows.label IS NULL");
+    } finally {
+      d1.close();
+    }
+  });
+
   it("executes source and channel trends from one SQLite visit scan", async () => {
     const { env, d1 } = createSqliteTrendEnv();
     const window = queryWindow();
@@ -523,6 +711,295 @@ describe("edge query technology D1 mapping", () => {
     }
   });
 
+  it("compresses repeated combined trend observations without changing independent trends", async () => {
+    const { env, d1 } = createSqliteTrendEnv();
+    const window = queryWindow();
+    const definition = referrerDomainDimensionDefinition();
+    try {
+      const insert = d1.database.prepare(
+        "INSERT INTO visits(visit_id,site_id,visitor_id,session_id,started_at,referrer_host,country) VALUES(?,'site-1',?,?,?,?,?)",
+      );
+      const at = (minute: number) => Date.UTC(2026, 0, 1, 0, minute);
+      for (const [id, visitor, session, minute, host, country] of [
+        ["a-1", "a", "shared", 15, "news.example.com", "US"],
+        ["a-2", "a", "shared", 16, "www.google.com", "US"],
+        ["a-3", "a", "shared", 16, "www.google.com", "US"],
+        ["a-4", "a", "next", 65, "news.example.com", "US"],
+        ["a-5", "a", "next", 66, "news.example.com", "US"],
+        ["b-1", "b", "shared", 20, "www.google.com", "US"],
+        ["b-2", "b", "shared", 20, "other.example.com", "US"],
+        ["c-1", "c", "", 25, "", "CA"],
+        ["c-2", "c", "", 26, "", "CA"],
+        ["empty", "", "anonymous", 25, "www.google.com", "US"],
+        ["right-bound", "a", "outside", 70, "www.google.com", "US"],
+      ] as const) {
+        insert.run(id, visitor, session, at(minute), host, country);
+      }
+      for (const filters of [
+        EMPTY_FILTER_DOCUMENT,
+        filterFixture({ country: "US" }),
+      ]) {
+        for (const limit of [1, 3, 12]) {
+          const combined = await queryReferrerAndChannelTrendFromD1(
+            env,
+            "site-1",
+            window,
+            "hour",
+            filters,
+            limit,
+          );
+          expect(d1.calls.at(-1)?.sql).toContain("COUNT(*) AS visitCount");
+          expect(d1.calls.at(-1)?.sql).toContain("SUM(visitCount) AS views");
+          expect(combined).toEqual({
+            source: await queryShareTrendFromD1(
+              env,
+              "site-1",
+              window,
+              "hour",
+              filters,
+              limit,
+              definition.labelExpr,
+              definition.fallbackKeyBase,
+            ),
+            channel: await queryShareTrendFromD1(
+              env,
+              "site-1",
+              window,
+              "hour",
+              filters,
+              limit,
+              buildTrafficChannelSqlExpression(),
+              "channel",
+            ),
+          });
+        }
+      }
+    } finally {
+      d1.close();
+    }
+  });
+
+  it("uses bucket-first labels only when the calendar covers the report window", async () => {
+    const { env, d1 } = createSqliteTrendEnv();
+    const definition = referrerDomainDimensionDefinition();
+    try {
+      const insert = d1.database.prepare(
+        "INSERT INTO visits(visit_id,site_id,visitor_id,session_id,started_at,referrer_host) VALUES(?,'site-1',?,?,?,?)",
+      );
+      const start = Date.UTC(2026, 10, 1, 4);
+      const hour = 3600000;
+      const dstWindow = {
+        ...queryWindow(),
+        startMs: start,
+        endExclusiveMs: start + 49 * hour,
+        nowMs: start + 50 * hour,
+        timeZone: "America/New_York",
+      };
+      const truncatedWindow = {
+        ...queryWindow(),
+        startMs: start,
+        endExclusiveMs: start + 2001 * 60000,
+        nowMs: start + 2002 * 60000,
+      };
+      insert.run("early", "a", "shared", start + 1000, "www.google.com");
+      insert.run("repeat", "a", "shared", start + 2000, "www.google.com");
+      insert.run(
+        "fall-back",
+        "a",
+        "shared",
+        start + 2 * hour,
+        "news.example.com",
+      );
+      insert.run("later", "b", "", start + 26 * hour, "www.google.com");
+      insert.run(
+        "truncated-latest",
+        "a",
+        "shared",
+        start + 2000 * 60000 + 1000,
+        "outside.example.com",
+      );
+      for (const [window, interval, covered] of [
+        [dstWindow, "day", true],
+        [truncatedWindow, "minute", false],
+      ] as const) {
+        const actual = await queryReferrerAndChannelTrendFromD1(
+          env,
+          "site-1",
+          window,
+          interval,
+          EMPTY_FILTER_DOCUMENT,
+          3,
+        );
+        expect(d1.calls.at(-1)?.sql.includes("bucket_identity AS (")).toBe(
+          covered,
+        );
+        const standalone = await queryReferrerTrendFromD1(
+          env,
+          "site-1",
+          window,
+          interval,
+          EMPTY_FILTER_DOCUMENT,
+          3,
+        );
+        expect(d1.calls.at(-1)?.sql.includes("bucket_identity AS (")).toBe(
+          covered,
+        );
+        expect(d1.calls.at(-1)?.sql).toContain("SUM(visitCount) AS views");
+        expect(standalone).toEqual(
+          await queryShareTrendFromD1(
+            env,
+            "site-1",
+            window,
+            interval,
+            EMPTY_FILTER_DOCUMENT,
+            3,
+            definition.labelExpr,
+            definition.fallbackKeyBase,
+          ),
+        );
+        expect(actual).toEqual({
+          source: await queryShareTrendFromD1(
+            env,
+            "site-1",
+            window,
+            interval,
+            EMPTY_FILTER_DOCUMENT,
+            3,
+            definition.labelExpr,
+            definition.fallbackKeyBase,
+          ),
+          channel: await queryShareTrendFromD1(
+            env,
+            "site-1",
+            window,
+            interval,
+            EMPTY_FILTER_DOCUMENT,
+            3,
+            buildTrafficChannelSqlExpression(),
+            "channel",
+          ),
+        });
+      }
+    } finally {
+      d1.close();
+    }
+  });
+
+  it("compresses only measured standalone trend dimensions and preserves the original results", async () => {
+    const { env, d1 } = createSqliteTrendEnv();
+    const window = queryWindow();
+    try {
+      const insert = d1.database.prepare(
+        "INSERT INTO visits(visit_id,site_id,visitor_id,session_id,started_at,browser,referrer_host,country) VALUES(?,'site-1',?,?,?,?,?,?)",
+      );
+      const at = (minute: number) => Date.UTC(2026, 0, 1, 0, minute);
+      for (const [id, visitor, session, minute, browser, host, country] of [
+        ["a-1", "a", "shared", 15, "Safari", "news.example.com", "US"],
+        ["a-2", "a", "shared", 16, "Chrome", "www.google.com", "US"],
+        ["a-3", "a", "shared", 16, "Chrome", "www.google.com", "US"],
+        ["a-4", "a", "next", 65, "Firefox", "news.example.com", "US"],
+        ["a-5", "a", "next", 66, "Firefox", "news.example.com", "US"],
+        ["b-1", "b", "shared", 20, "Chrome", "www.google.com", "US"],
+        ["b-2", "b", "shared", 20, "Safari", "other.example.com", "US"],
+        ["c-1", "c", "", 25, "", "", "CA"],
+        ["c-2", "c", "", 26, "", "", "CA"],
+        ["empty", "", "anonymous", 25, "Chrome", "www.google.com", "US"],
+        ["right-bound", "a", "outside", 70, "Chrome", "www.google.com", "US"],
+      ] as const) {
+        insert.run(id, visitor, session, at(minute), browser, host, country);
+      }
+      for (const filters of [
+        EMPTY_FILTER_DOCUMENT,
+        filterFixture({ country: "US" }),
+      ]) {
+        for (const limit of [1, 3, 12]) {
+          const definition = clientDimensionDefinition("browser");
+          const baseline = await queryShareTrendFromD1(
+            env,
+            "site-1",
+            window,
+            "hour",
+            filters,
+            limit,
+            definition.labelExpr,
+            definition.fallbackKeyBase,
+          );
+          expect(d1.calls.at(-1)?.sql).not.toContain("visitCount");
+          expect(
+            await queryBrowserTrendFromD1(
+              env,
+              "site-1",
+              window,
+              "hour",
+              filters,
+              limit,
+            ),
+          ).toEqual(baseline);
+          expect(d1.calls.at(-1)?.sql).toContain("SUM(visitCount) AS views");
+          expect(d1.calls.at(-1)?.sql).toContain("bucket_identity AS (");
+          expect(
+            await queryClientDimensionTrendFromD1(
+              env,
+              "site-1",
+              window,
+              "hour",
+              filters,
+              "browser",
+              limit,
+            ),
+          ).toEqual(baseline);
+          expect(d1.calls.at(-1)?.sql).toContain("SUM(visitCount) AS views");
+          expect(d1.calls.at(-1)?.sql).toContain("bucket_identity AS (");
+          const referrer = referrerDomainDimensionDefinition();
+          const oldReferrer = await queryShareTrendFromD1(
+            env,
+            "site-1",
+            window,
+            "hour",
+            filters,
+            limit,
+            referrer.labelExpr,
+            referrer.fallbackKeyBase,
+          );
+          expect(
+            await queryReferrerTrendFromD1(
+              env,
+              "site-1",
+              window,
+              "hour",
+              filters,
+              limit,
+            ),
+          ).toEqual(oldReferrer);
+          expect(d1.calls.at(-1)?.sql).toContain("SUM(visitCount) AS views");
+          expect(d1.calls.at(-1)?.sql).toContain("bucket_identity AS (");
+        }
+      }
+      await queryClientDimensionTrendFromD1(
+        env,
+        "site-1",
+        window,
+        "hour",
+        EMPTY_FILTER_DOCUMENT,
+        "operatingSystem",
+        3,
+      );
+      expect(d1.calls.at(-1)?.sql).not.toContain("visitCount");
+      await queryUtmDimensionTrendFromD1(
+        env,
+        "site-1",
+        window,
+        "hour",
+        EMPTY_FILTER_DOCUMENT,
+        "source",
+        3,
+      );
+      expect(d1.calls.at(-1)?.sql).not.toContain("visitCount");
+    } finally {
+      d1.close();
+    }
+  });
+
   it("executes the consolidated client cross SQL against a SQLite fixture", async () => {
     const { env, d1 } = createSqliteTrendEnv();
     const window = queryWindow();
@@ -574,6 +1051,18 @@ describe("edge query technology D1 mapping", () => {
       "Chrome",
       "desktop",
     );
+
+    // Empty primary labels must not contribute to secondary top-N or pair totals.
+    insert.run("blank-primary-1", "blank-1", "blank-1", at(36), "", "mobile");
+    insert.run(
+      "blank-primary-2",
+      "blank-2",
+      "blank-2",
+      at(37),
+      "   ",
+      "mobile",
+    );
+    insert.run("blank-primary-3", "blank-3", "blank-3", at(38), "", "mobile");
 
     try {
       await expect(
@@ -683,6 +1172,12 @@ describe("edge query technology D1 mapping", () => {
         totalVisitors: 5,
       });
 
+      expect(d1.calls[0].sql).toContain(
+        "WHERE (TRIM(COALESCE(browser, ''))) != ''",
+      );
+      expect(d1.calls[0].sql).not.toContain(
+        "FROM filtered_visits\n  WHERE primaryValue != ''",
+      );
       expect(d1.calls).toHaveLength(1);
       const plan = d1.database
         .prepare(`EXPLAIN QUERY PLAN ${d1.calls[0].sql}`)

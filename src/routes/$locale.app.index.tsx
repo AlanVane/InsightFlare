@@ -6,23 +6,78 @@ import {
   CardHeader,
   CardTitle,
 } from "@insightflare/ui/card";
-import {
-  RiArrowRightSLine,
-  RiLoginBoxLine,
-  RiTeamLine,
-} from "@remixicon/react";
+import { RiLoginBoxLine, RiTeamLine } from "@remixicon/react";
 import { createFileRoute } from "@tanstack/react-router";
 
 import { LogoutActionButton } from "@/components/auth/logout-action-button";
+import {
+  WorkspaceClient,
+  workspaceInventoryQueryOptions,
+} from "@/components/dashboard/workspace/workspace-client";
+import { WorkspaceOnboarding } from "@/components/dashboard/workspace/workspace-onboarding";
+import { getBrowserQueryClient } from "@/components/query-client-provider";
+import { resolveReportingTimeZone } from "@/lib/analytics/time-zone";
+import { onboardingPreview } from "@/lib/dashboard/onboarding-preview";
+import {
+  loadTeamDashboardSnapshot,
+  loadWorkspaceSiteInventory,
+  WORKSPACE_TEAM_LIMIT,
+} from "@/lib/dashboard/route-data";
+import { teamDashboardQueryOptions } from "@/lib/dashboard/team-dashboard-query";
+import { browserTimeZone } from "@/lib/dashboard/time-zone";
 import { dashboardPageTitle } from "@/lib/page-title";
 import Link from "@/lib/router";
 
 export const Route = createFileRoute("/$locale/app/")({
+  loader: ({ context }) => {
+    const { dashboardRoot, initialDashboardWindow } = context;
+    if (!dashboardRoot)
+      return { mode: "unavailable" as const, snapshots: {}, inventory: null };
+    if (onboardingPreview("workspace") || context.workspaceHasSites === false)
+      return { mode: "onboarding" as const, snapshots: {}, inventory: null };
+    const teamIds = dashboardRoot.teams
+      .slice(0, WORKSPACE_TEAM_LIMIT)
+      .map((team) => team.id);
+    if (typeof window === "undefined") {
+      return {
+        mode: "dashboard" as const,
+        snapshots: Object.fromEntries(
+          teamIds.map((teamId) => [
+            teamId,
+            loadTeamDashboardSnapshot({ data: { teamId } }).catch(() => null),
+          ]),
+        ),
+        inventory: loadWorkspaceSiteInventory({ data: { teamIds } }).catch(
+          () => null,
+        ),
+      };
+    }
+    const queryClient = getBrowserQueryClient();
+    void queryClient.prefetchQuery(
+      workspaceInventoryQueryOptions(dashboardRoot.user.id, teamIds),
+    );
+    if (
+      initialDashboardWindow.timeZone ===
+      resolveReportingTimeZone(dashboardRoot.user.timeZone, browserTimeZone())
+    ) {
+      for (const teamId of teamIds) {
+        void queryClient.prefetchQuery(
+          teamDashboardQueryOptions({
+            teamId,
+            window: initialDashboardWindow,
+            range: initialDashboardWindow.preset,
+            retainInFlight: true,
+          }),
+        );
+      }
+    }
+    return { mode: "dashboard" as const, snapshots: {}, inventory: null };
+  },
   head: ({ match }) => ({
     meta: [
       {
         title: dashboardPageTitle(
-          match.context.messages.teamEntry.title,
+          match.context.messages.workspace.title,
           match.context,
         ),
       },
@@ -32,40 +87,37 @@ export const Route = createFileRoute("/$locale/app/")({
 });
 
 function AppIndexPage() {
-  const { locale, messages: t, dashboardRoot } = Route.useRouteContext();
-  if (dashboardRoot && dashboardRoot.teams.length > 0) {
+  const {
+    locale,
+    messages: t,
+    dashboardRoot,
+    initialDashboardWindow,
+  } = Route.useRouteContext();
+  const { mode, snapshots, inventory } = Route.useLoaderData();
+  if (dashboardRoot && mode === "onboarding") {
     return (
-      <div className="grid h-[calc(100svh-8rem)] min-h-0 place-items-center overflow-hidden">
-        <Card className="w-full max-w-md">
-          <CardHeader>
-            <CardTitle className="inline-flex items-center gap-2">
-              <RiTeamLine className="size-4" />
-              {t.teamEntry.title}
-            </CardTitle>
-            <CardDescription>{t.teamEntry.description}</CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-2 p-4">
-            {dashboardRoot.teams.map((team) => (
-              <Button
-                key={team.id}
-                asChild
-                variant="outline"
-                className="w-full justify-between"
-              >
-                <Link href={`/${locale}/app/${team.slug}`}>
-                  <span className="truncate">{team.name}</span>
-                  <RiArrowRightSLine
-                    data-icon="inline-end"
-                    className="text-muted-foreground"
-                  />
-                </Link>
-              </Button>
-            ))}
-          </CardContent>
-        </Card>
-      </div>
+      <WorkspaceOnboarding
+        locale={locale}
+        messages={t}
+        dashboard={dashboardRoot}
+        preview={onboardingPreview("workspace")}
+      />
     );
   }
+  if (dashboardRoot) {
+    return (
+      <WorkspaceClient
+        key={dashboardRoot.user.id}
+        locale={locale}
+        messages={t}
+        dashboard={dashboardRoot}
+        deferredSnapshots={snapshots}
+        deferredWindow={initialDashboardWindow}
+        deferredInventory={inventory}
+      />
+    );
+  }
+
   return (
     <main className="grid min-h-svh place-items-center p-4">
       <Card className="w-full max-w-lg">

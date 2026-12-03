@@ -1,3 +1,4 @@
+import { parseGeoLocationValue } from "@/lib/analytics/geo-location";
 import {
   emptyOverviewGeoPoints,
   emptyOverviewGeoTab,
@@ -6,6 +7,7 @@ import type {
   DashboardListRequestOptions,
   OverviewGeoDimensionTab,
   OverviewGeoTabRows,
+  PrivateReadTransport,
 } from "@/lib/dashboard/client/data/types";
 import { fetchPrivateJson } from "@/lib/dashboard/client/request";
 import {
@@ -13,12 +15,26 @@ import {
   withComparison,
   withFilters,
 } from "@/lib/dashboard/client/utils";
-import type { TimeWindow } from "@/lib/dashboard/query-state";
+import {
+  type DashboardComparisonQuery,
+  resolveDashboardComparisonQuery,
+} from "@/lib/dashboard/comparison-query";
+import { setDashboardFilterValue } from "@/lib/dashboard/filter-state";
+import {
+  parseFilterDocumentFromSearchParams,
+  type TimeWindow,
+} from "@/lib/dashboard/query-state";
 import type {
   OverviewGeoPointsData,
   OverviewGeoTabData,
 } from "@/lib/dashboard-api/client/edge";
-import type { FilterDocument, FilterScope } from "@/lib/filter-contract";
+import {
+  attachFilterScopePreference,
+  type FilterDocument,
+  type FilterScope,
+  filterScopePreferenceFromDocument,
+} from "@/lib/filter-contract";
+import { isReportObservationEligible } from "@/lib/realtime/report-window";
 function emptyGeoPointsUnlessAborted(error: unknown): OverviewGeoPointsData {
   if (error instanceof Error && error.name === "AbortError") throw error;
   return emptyOverviewGeoPoints();
@@ -43,16 +59,35 @@ function normalizeGeoDimensionLabel(
       .filter((segment) => segment.length > 0)[segmentIndex] || fallback
   );
 }
-export async function fetchOverviewGeoPoints(
+export function overviewGeoPointsFilters(
+  filters: FilterDocument,
+): FilterDocument {
+  return attachFilterScopePreference(
+    {
+      ...filters,
+      country: undefined,
+      geo: undefined,
+      geoContinent: undefined,
+      geoTimezone: undefined,
+      geoOrganization: undefined,
+    } as FilterDocument,
+    filterScopePreferenceFromDocument(filters) ?? "auto",
+  );
+}
+type OverviewGeoPointsOptions = DashboardListRequestOptions & {
+  applyGeoFilter?: boolean;
+  liveGeoCut?: boolean;
+  resolvedScope?: FilterScope;
+};
+
+/** SSR planners only need to start the exact request, not normalize its rows. */
+export function requestOverviewGeoPoints<T>(
   siteId: string,
   window: TimeWindow,
   filters?: FilterDocument,
-  options?: DashboardListRequestOptions & {
-    applyGeoFilter?: boolean;
-    resolvedScope?: FilterScope;
-  },
-): Promise<OverviewGeoPointsData> {
-  return fetchPrivateJson<OverviewGeoPointsData>(
+  options?: OverviewGeoPointsOptions,
+): Promise<T> {
+  return fetchPrivateJson<T>(
     "/api/private/overview-geo-points",
     withComparison(
       withFilters(
@@ -63,6 +98,7 @@ export async function fetchOverviewGeoPoints(
           timeZone: window.timeZone,
           limit: options?.limit ?? 5000,
           ...(options?.applyGeoFilter ? { applyGeoFilter: 1 } : {}),
+          ...(options?.liveGeoCut ? { liveGeoCut: 1 } : {}),
         },
         filters,
         options?.resolvedScope,
@@ -73,10 +109,29 @@ export async function fetchOverviewGeoPoints(
         sortBy: options?.comparisonSortBy,
       },
     ),
-    { signal: options?.signal },
+    { signal: options?.signal, transport: options?.transport },
+  );
+}
+export async function fetchOverviewGeoPoints(
+  siteId: string,
+  window: TimeWindow,
+  filters?: FilterDocument,
+  options?: OverviewGeoPointsOptions,
+): Promise<OverviewGeoPointsData> {
+  return requestOverviewGeoPoints<OverviewGeoPointsData>(
+    siteId,
+    window,
+    filters,
+    options,
   )
     .then((payload) => ({
       ok: payload.ok,
+      ...(options?.liveGeoCut &&
+      Number.isSafeInteger(payload.liveCutMs) &&
+      Number(payload.liveCutMs) > window.from &&
+      Number(payload.liveCutMs) <= window.to
+        ? { liveCutMs: payload.liveCutMs }
+        : {}),
       data: Array.isArray(payload.data)
         ? payload.data.map((row) => ({
             latitude: Number((row as { latitude?: unknown }).latitude ?? 0),
@@ -133,6 +188,7 @@ export async function fetchOverviewGeoDimensionTab(
   options?: {
     limit?: number;
     signal?: AbortSignal;
+    transport?: PrivateReadTransport;
     resolvedScope?: FilterScope;
     comparison?: DashboardListRequestOptions["comparison"];
     comparisonMetric?: DashboardListRequestOptions["comparisonMetric"];
@@ -180,7 +236,11 @@ export async function fetchOverviewGeoDimensionTabPage(
         sortBy: options?.comparisonSortBy,
       },
     ),
-    { signal: options?.signal },
+    {
+      signal: options?.signal,
+      batchOverview: options?.batchOverview,
+      transport: options?.transport,
+    },
   ).catch(emptyGeoTabUnlessAborted);
   const rows = normalizePaginatedCollection<
     OverviewGeoTabData["data"]["items"][number]
@@ -201,4 +261,94 @@ export async function fetchOverviewGeoDimensionTabPage(
       visitors: Number((row as { visitors?: unknown }).visitors ?? 0),
     })) as OverviewGeoTabRows,
   };
+}
+
+/** A geographic drill-down replaces only the geographic control, in both periods. */
+export function resolveGeoPageRequest(
+  filters: FilterDocument,
+  comparison: DashboardComparisonQuery | null,
+  locationValue: string | null,
+) {
+  const location = parseGeoLocationValue(locationValue);
+  const applyLocation = (document: FilterDocument) =>
+    location
+      ? setDashboardFilterValue(document, "geo", location.canonical)
+      : document;
+  const statsTab: OverviewGeoDimensionTab = location
+    ? location.level === "country"
+      ? "region"
+      : "city"
+    : "country";
+  return {
+    location,
+    filters: applyLocation(filters),
+    statsTab,
+    comparison: comparison
+      ? { ...comparison, filters: applyLocation(comparison.filters) }
+      : null,
+  };
+}
+export const GEO_PAGE_POINT_LIMIT = 5000;
+export function geoPageStatsLimit(tab: OverviewGeoDimensionTab) {
+  return tab === "city" ? 600 : 400;
+}
+/** Both the private route preloader and SSR planner must choose the same
+ * query. The points endpoint already returns the complete country counts. */
+export function shouldUseGeoLiveBaseline(
+  siteId: string,
+  window: TimeWindow,
+  filters: FilterDocument,
+  comparison: DashboardComparisonQuery | null,
+  locationValue: string | null,
+  authorized: boolean,
+) {
+  return (
+    authorized &&
+    !locationValue &&
+    isReportObservationEligible(siteId, window, filters, comparison, "private")
+  );
+}
+export function startGeoInitialReads(
+  siteId: string,
+  window: TimeWindow,
+  search: URLSearchParams,
+  transport: PrivateReadTransport,
+): void {
+  const document = parseFilterDocumentFromSearchParams(search);
+  const filters = document.root
+    ? document
+    : attachFilterScopePreference(document, "auto");
+  const request = resolveGeoPageRequest(
+    filters,
+    resolveDashboardComparisonQuery(search, window, filters),
+    search.get("location"),
+  );
+  const liveGeoCut = shouldUseGeoLiveBaseline(
+    siteId,
+    window,
+    filters,
+    request.comparison,
+    search.get("location"),
+    true,
+  );
+  void requestOverviewGeoPoints<unknown>(siteId, window, request.filters, {
+    limit: GEO_PAGE_POINT_LIMIT,
+    applyGeoFilter: Boolean(request.location),
+    liveGeoCut,
+    transport,
+  }).catch(() => undefined);
+  if (liveGeoCut) return;
+  void fetchOverviewGeoDimensionTab(
+    siteId,
+    window,
+    request.statsTab,
+    request.filters,
+    {
+      limit: geoPageStatsLimit(request.statsTab),
+      comparison: request.comparison,
+      comparisonMetric: "views",
+      comparisonSortBy: "current",
+      transport,
+    },
+  ).catch(() => undefined);
 }

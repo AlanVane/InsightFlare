@@ -288,7 +288,14 @@ async function measureD1<T>(
     markUnobservedD1Results(logger, statementCount);
     logger.increment("d1SettledOperations");
     logger.increment("failedStatements", statementCount);
-    span.fail({ statementCount, ...errorLogData(error) });
+    span.fail({
+      statementCount,
+      // A rejected batch does not identify which statement failed.
+      ...(!resultIsBatch
+        ? { queryId: identity.id, variant: identity.variant }
+        : {}),
+      ...errorLogData(error),
+    });
     throw error;
   }
 }
@@ -483,11 +490,22 @@ export function instrumentEnv(env: Env, logger: InvocationLogger): Env {
   if ((env as Env & { [INSTRUMENTED_ENV]?: boolean })[INSTRUMENTED_ENV]) {
     return env;
   }
+  // Preserve binding identity inside this invocation without sharing wrappers
+  // between loggers or reusing a wrapper after the underlying binding changes.
+  let rawDb: D1Database | undefined;
+  let observedDb: D1Database | undefined;
   return new Proxy(env, {
     get(target, property, receiver) {
       if (property === INSTRUMENTED_ENV) return true;
       if (property === INVOCATION_LOGGER) return logger;
-      if (property === "DB") return wrapD1Database(target.DB, logger);
+      if (property === "DB") {
+        const database = target.DB;
+        if (!observedDb || rawDb !== database) {
+          observedDb = wrapD1Database(database, logger);
+          rawDb = database;
+        }
+        return observedDb;
+      }
       if (property === "INGEST_DO") {
         return wrapDurableObjectNamespace(target.INGEST_DO, logger);
       }

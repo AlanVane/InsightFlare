@@ -18,6 +18,8 @@ import {
 } from "@remixicon/react";
 import { useQuery } from "@tanstack/react-query";
 
+import { AnnotationCoverageNotice } from "@/components/dashboard/annotations/annotation-coverage-notice";
+import { useSiteChartAnnotations } from "@/components/dashboard/annotations/site-annotations-context";
 import { AnalysisJourneyTable } from "@/components/dashboard/site-pages/journeys/analysis-journey-table";
 import {
   fetchGoalSummary,
@@ -37,7 +39,8 @@ import type {
 } from "@/lib/dashboard-api/client/edge";
 import type { FilterDocument } from "@/lib/filter-contract/index";
 import type { Locale } from "@/lib/i18n/config";
-import { type AppMessages, getMessages } from "@/lib/i18n/messages";
+import type { AppMessages } from "@/lib/i18n/messages";
+import { getRuntimeMessages } from "@/lib/i18n/runtime-messages";
 
 import { goalFilterSummary, goalSummaryQueryKey } from "./goal-card";
 import { GoalTimeseriesChart } from "./goal-timeseries-chart";
@@ -211,6 +214,13 @@ export function GoalDetail({
   readonly loadError?: boolean;
 }) {
   const goalId = goal?.id ?? "";
+  const { annotations, annotationStatus } = useSiteChartAnnotations(
+    siteId,
+    window,
+    {
+      enabled: Boolean(goal),
+    },
+  );
   const [journeyEntity, setJourneyEntity] = useState<"visitors" | "sessions">(
     "visitors",
   );
@@ -331,8 +341,8 @@ export function GoalDetail({
   const comparisonLoading =
     Boolean(comparisonQuery) &&
     (comparisonSummary.isFetching || !comparisonSummary.data);
-  const filterDescriptionMessages = messages ?? getMessages(locale);
-  const fullMessages = getMessages(locale);
+  const filterDescriptionMessages = messages ?? getRuntimeMessages(locale);
+  const fullMessages = getRuntimeMessages(locale);
   const metricLoading = summary.isFetching || !summary.data;
   const comparisonDetail = (value: string) =>
     comparisonGoalSummary && comparisonLabel
@@ -455,6 +465,7 @@ export function GoalDetail({
           <CardDescription>{labels.listSubtitle}</CardDescription>
         </CardHeader>
         <CardContent>
+          <AnnotationCoverageNotice locale={locale} status={annotationStatus} />
           {timeseries.isError ? (
             <p className="text-sm text-muted-foreground">
               {labels.detailLoadError}
@@ -462,6 +473,7 @@ export function GoalDetail({
           ) : (
             <GoalTimeseriesChart
               points={timeseries.data?.data.timeseries ?? []}
+              annotations={annotations}
               comparisonPoints={comparisonTimeseries.data?.data.timeseries}
               locale={locale}
               labels={labels}

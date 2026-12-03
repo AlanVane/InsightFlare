@@ -1,5 +1,4 @@
 import { memo } from "react";
-import { Icon } from "@iconify/react";
 import { AutoResizer } from "@insightflare/ui/auto-resizer";
 import { AutoTransition } from "@insightflare/ui/auto-transition";
 import {
@@ -12,16 +11,18 @@ import { Clickable } from "@insightflare/ui/clickable";
 import { Spinner } from "@insightflare/ui/spinner";
 import { RiGlobalLine, RiPulseLine } from "@remixicon/react";
 import Avatar from "boring-avatars";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence } from "motion/react";
 
-import { resolveBrowserIconUrl, resolveOsIconUrl } from "./icon-assets";
+import { FlagIcon } from "../flag-icon";
+import { resolveBrowserIconUrl, resolveOsIconUrl } from "../icons";
+import { LiveFeedRow, useLiveFeedArrivals } from "./live-feed";
 import {
-  BROWSER_APPLE_ICON_KEYS,
+  BROWSER_MONOCHROME_ICON_KEYS,
   DomainOrUrlIcon,
   LogoIcon,
   LogStreamScrollbar,
   MetaItem,
-  OS_APPLE_ICON_KEYS,
+  OS_MONOCHROME_ICON_KEYS,
   UNKNOWN_ICON_KEY,
   VISITOR_AVATAR_COLORS,
 } from "./log-stream-primitives";
@@ -65,17 +66,6 @@ export interface RealtimeLogStreamViewProps {
 }
 
 export type RealtimeLogStreamDensity = "comfortable" | "compact";
-
-const LOG_STREAM_ITEM_LAYOUT_TRANSITION = {
-  layout: {
-    duration: 0.34,
-    ease: [0.22, 1, 0.36, 1],
-  },
-  opacity: {
-    duration: 0.18,
-    ease: [0.22, 1, 0.36, 1],
-  },
-} as const;
 
 function areItemsEqual(
   previous: RealtimeLogStreamViewItem,
@@ -134,7 +124,7 @@ const RealtimeLogStreamItemCard = memo(
             <LogoIcon
               src={resolveBrowserIconUrl(browserIconKey)}
               fallbackSrc={resolveBrowserIconUrl(UNKNOWN_ICON_KEY)}
-              invertInDark={BROWSER_APPLE_ICON_KEYS.has(browserIconKey)}
+              invertInDark={BROWSER_MONOCHROME_ICON_KEYS.has(browserIconKey)}
             />
           }
           label={browserLabel}
@@ -145,7 +135,7 @@ const RealtimeLogStreamItemCard = memo(
             <LogoIcon
               src={resolveOsIconUrl(osIconKey)}
               fallbackSrc={resolveOsIconUrl(UNKNOWN_ICON_KEY)}
-              invertInDark={OS_APPLE_ICON_KEYS.has(osIconKey)}
+              invertInDark={OS_MONOCHROME_ICON_KEYS.has(osIconKey)}
             />
           }
           label={osLabel}
@@ -154,7 +144,7 @@ const RealtimeLogStreamItemCard = memo(
         <MetaItem
           icon={
             countryFlagCode ? (
-              <Icon
+              <FlagIcon
                 icon={`flagpack:${countryFlagCode.toLowerCase()}`}
                 style={{ width: 16, height: 12 }}
                 className="block shrink-0"
@@ -261,6 +251,7 @@ const RealtimeLogStreamItemCard = memo(
 interface ItemProps extends ItemCardProps {
   onSelect?: (id: string) => void;
   reduceMotion: boolean;
+  flash: boolean;
 }
 
 const RealtimeLogStreamItemRow = memo(
@@ -272,16 +263,10 @@ const RealtimeLogStreamItemRow = memo(
     showAvatar,
     onSelect,
     reduceMotion,
+    flash,
   }: ItemProps) {
     return (
-      <motion.li
-        layout={reduceMotion ? false : "position"}
-        initial={reduceMotion ? false : { opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -10 }}
-        transition={LOG_STREAM_ITEM_LAYOUT_TRANSITION}
-        className="list-none"
-      >
+      <LiveFeedRow reduceMotion={reduceMotion} flash={flash}>
         <Clickable
           className="block w-full rounded-none text-left focus-visible:ring-2 focus-visible:ring-ring"
           onClick={() => {
@@ -300,7 +285,7 @@ const RealtimeLogStreamItemRow = memo(
             showAvatar={showAvatar}
           />
         </Clickable>
-      </motion.li>
+      </LiveFeedRow>
     );
   },
   (previous, next) =>
@@ -325,6 +310,7 @@ export function RealtimeLogStreamView({
   density = "comfortable",
   showAvatar = true,
 }: RealtimeLogStreamViewProps) {
+  const arrivals = useLiveFeedArrivals(items.map((item) => item.id));
   const logStateKey =
     state === "loading" ? "loading" : state === "empty" ? "empty" : "events";
 
@@ -382,6 +368,7 @@ export function RealtimeLogStreamView({
                           showAvatar={showAvatar}
                           onSelect={onSelect}
                           reduceMotion={reduceMotion}
+                          flash={arrivals.has(item.id)}
                         />
                       ))}
                     </AnimatePresence>

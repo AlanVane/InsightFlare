@@ -32,14 +32,26 @@ export {
 export function generateDemoGeoPoints(
   siteId: string,
   params: Record<string, string | number>,
+  allowLiveCut = false,
 ): Record<string, unknown> {
   const limit = parseDemoLimit(params.limit, 5000, 1, 20_000);
   const from = parseDemoNumber(
     params.from,
     Math.max(0, Date.now() - 24 * 3600 * 1000),
   );
-  const to = parseDemoNumber(params.to, Date.now());
+  const now = Date.now();
+  const requestedTo = parseDemoNumber(params.to, now);
   const rawFilters = parseDemoFilters(params);
+  const liveCut =
+    allowLiveCut &&
+    !rawFilters.filterDocument?.root &&
+    !siteId.startsWith("public:") &&
+    parseDemoBoolean(params.liveGeoCut) &&
+    !parseDemoBoolean(params.applyGeoFilter);
+  const to =
+    liveCut && Math.min(requestedTo, now) > from
+      ? Math.min(requestedTo, now)
+      : requestedTo;
   const filters = parseDemoBoolean(params.applyGeoFilter)
     ? rawFilters
     : withoutDemoGeoFilter(rawFilters);
@@ -219,6 +231,7 @@ export function generateDemoGeoPoints(
 
   return {
     ok: true,
+    ...(liveCut && to > from ? { liveCutMs: to } : {}),
     data: sortedAggregated.slice(0, limit),
     countryCounts,
     regionCounts,
@@ -440,8 +453,8 @@ export function generateDemoOverviewGeoTab(
   const to = parseDemoNumber(params.to, Date.now());
   const dataset = buildDemoFactDataset(siteId, from, to);
   const rawFilters = parseDemoFilters(params);
-  const filters =
-    tab === "country" ? withoutDemoGeoFilter(rawFilters) : rawFilters;
+  const stripGeo = tab === "country" && String(params.strictFilters) !== "1";
+  const filters = stripGeo ? withoutDemoGeoFilter(rawFilters) : rawFilters;
   const tabs = collectGeoTabs(
     dataset,
     applyDemoFilters(dataset, filters),
@@ -456,10 +469,9 @@ export function generateDemoOverviewGeoTab(
           comparison.from,
           comparison.to,
         );
-        const referenceFilters =
-          tab === "country"
-            ? withoutDemoGeoFilter(comparison.filters)
-            : comparison.filters;
+        const referenceFilters = stripGeo
+          ? withoutDemoGeoFilter(comparison.filters)
+          : comparison.filters;
         const referenceFiltered = applyDemoFilters(
           referenceDataset,
           referenceFilters,

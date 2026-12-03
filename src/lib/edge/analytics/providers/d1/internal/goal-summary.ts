@@ -8,8 +8,8 @@ import type { Env } from "@/lib/edge/types";
 import { queryD1All } from "./core-sources";
 import type { QueryWindow } from "./core-types";
 import {
+  compileMarkedObservationSource,
   compileScopedDatasetSql,
-  executeObservationFilterOnScopedDataset,
   scopedDatasetFor,
   type ScopedDatasetSql,
 } from "./scoped-dataset";
@@ -81,21 +81,27 @@ export async function queryGoalSummaryFromD1(
     globalFilters,
     preparedDataset,
   );
-  const goal = executeObservationFilterOnScopedDataset(
-    dataset,
-    goalFilter,
-    "goal",
-  );
+  const goal = compileMarkedObservationSource(dataset, goalFilter, false);
   const rows = await queryD1All<Record<string, unknown>>(
     env,
     `WITH
 ${dataset.ctes.trim()},
-${goal.ctes.trim()}
+${goal.cte},
+site_counts AS (
+  SELECT site_pk,
+    COUNT(DISTINCT CASE WHEN TRIM(COALESCE(session_id, '')) != '' THEN session_id END) AS totalSessions,
+    COUNT(DISTINCT CASE WHEN is_goal = 1 AND site_pk IS NOT NULL AND TRIM(COALESCE(session_id, '')) != '' THEN session_id END) AS convertedSessions,
+    COUNT(DISTINCT CASE WHEN TRIM(COALESCE(visitor_id, '')) != '' THEN visitor_id END) AS totalVisitors,
+    COUNT(DISTINCT CASE WHEN is_goal = 1 AND site_pk IS NOT NULL AND TRIM(COALESCE(visitor_id, '')) != '' THEN visitor_id END) AS convertedVisitors
+  FROM source_observations
+  GROUP BY site_pk
+)
 SELECT
-  (SELECT COUNT(*) FROM ${dataset.sessionRelation}) AS totalSessions,
-  (SELECT COUNT(*) FROM ${goal.sessionRelation}) AS convertedSessions,
-  (SELECT COUNT(*) FROM ${dataset.visitorRelation}) AS totalVisitors,
-  (SELECT COUNT(*) FROM ${goal.visitorRelation}) AS convertedVisitors
+  COALESCE(SUM(totalSessions), 0) AS totalSessions,
+  COALESCE(SUM(convertedSessions), 0) AS convertedSessions,
+  COALESCE(SUM(totalVisitors), 0) AS totalVisitors,
+  COALESCE(SUM(convertedVisitors), 0) AS convertedVisitors
+FROM site_counts
 `,
     [
       ...dataset.bindings.map((binding) => binding.value),

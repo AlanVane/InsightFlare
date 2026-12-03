@@ -4,6 +4,9 @@ import {
   type Key,
   memo,
   type ReactNode,
+  type RefCallback,
+  useMemo,
+  useRef,
 } from "react";
 import { AutoTransition } from "@insightflare/ui/auto-transition";
 import { Table, TableCell, TableHeader } from "@insightflare/ui/table";
@@ -11,6 +14,7 @@ import { Table, TableCell, TableHeader } from "@insightflare/ui/table";
 import { cn } from "../utils/cn";
 import { AnalyticsTableCard } from "./analytics-table-card";
 import { useInfiniteTableSentinel } from "./use-infinite-table-sentinel";
+import { useSkeletonRowMotion } from "./use-skeleton-row-motion";
 type AnalyticsDataTableRowProps = Pick<
   ComponentPropsWithoutRef<"tr">,
   | "aria-hidden"
@@ -29,6 +33,8 @@ export interface AnalyticsDataTableRow {
 }
 export interface AnalyticsDataTableProps<TRow> {
   toolbar?: ReactNode;
+  /** Inline table notices occupy the card width, outside the horizontal scroll. */
+  notice?: ReactNode;
   header: ReactNode;
   rows: readonly TRow[];
   renderRow: (row: TRow, index: number) => AnalyticsDataTableRow;
@@ -65,7 +71,7 @@ interface AnalyticsDataTableBodyProps<TRow> {
   appendError: boolean;
   appendErrorContent?: ReactNode;
   hasMore: boolean;
-  sentinelRef: (node: HTMLElement | null) => void;
+  sentinelRef: RefCallback<HTMLElement>;
   tableBodyClassName?: string;
 }
 interface AnalyticsDataTableAnimatedRowProps<TRow> {
@@ -135,13 +141,8 @@ const AnalyticsDataTableAnimatedRow = memo(
     const { className: rowClassName, ...rowProps } = rendered.props ?? {};
 
     return (
-      <AutoTransition
-        as="tr"
+      <tr
         key={`row-${rowKey}`}
-        transitionKey={`row-${rowKey}`}
-        initial
-        duration={0.18}
-        type="fade"
         style={
           {
             "--analytics-data-row-delay": `${
@@ -155,7 +156,7 @@ const AnalyticsDataTableAnimatedRow = memo(
         className={cn(TABLE_ROW_CLASS_NAME, rowClassName)}
       >
         {rendered.children}
-      </AutoTransition>
+      </tr>
     );
   },
   (previous, next) =>
@@ -184,6 +185,30 @@ const AnalyticsDataTableBody = memo(function AnalyticsDataTableBody<TRow>({
   tableBodyClassName,
 }: AnalyticsDataTableBodyProps<TRow>) {
   const isEmpty = !loading && !error && rows.length === 0 && !hasMore;
+  // Loading-next-page state and appended real rows do not change the
+  // placeholders. Keep their elements stable, including the existing refs.
+  const skeletonMode = loading
+    ? "initial"
+    : !error && !appendError && hasMore
+      ? "append"
+      : null;
+  const skeletonElements = useMemo(() => {
+    if (!skeletonMode) return [];
+    return Array.from({ length: skeletonRows }, (_, index) => (
+      <tr
+        key={
+          (skeletonMode === "initial" ? "skeleton-" : "skeleton-more-") + index
+        }
+        ref={skeletonMode === "append" ? sentinelRef : undefined}
+        aria-hidden="true"
+        data-slot="table-row"
+        data-skeleton-motion={index === 0 ? "active" : "static"}
+        className={TABLE_ROW_CLASS_NAME}
+      >
+        {renderSkeletonRow(index)}
+      </tr>
+    ));
+  }, [skeletonMode, skeletonRows, sentinelRef, renderSkeletonRow]);
   const tableBodyTransitionKey = loading
     ? "loading"
     : error
@@ -205,20 +230,7 @@ const AnalyticsDataTableBody = memo(function AnalyticsDataTableBody<TRow>({
       className={cn("[&_tr:last-child]:border-0", tableBodyClassName)}
     >
       {loading
-        ? Array.from({ length: skeletonRows }, (_, index) => (
-            <AutoTransition
-              as="tr"
-              key={`skeleton-${index}`}
-              transitionKey={`skeleton-${index}`}
-              duration={0.18}
-              type="fade"
-              aria-hidden="true"
-              data-slot="table-row"
-              className={TABLE_ROW_CLASS_NAME}
-            >
-              {renderSkeletonRow(index)}
-            </AutoTransition>
-          ))
+        ? skeletonElements
         : error
           ? renderStateRow("error", errorContent, columnCount)
           : isEmpty
@@ -247,21 +259,7 @@ const AnalyticsDataTableBody = memo(function AnalyticsDataTableBody<TRow>({
                           ),
                     ]
                   : hasMore
-                    ? Array.from({ length: skeletonRows }, (_, index) => (
-                        <AutoTransition
-                          as="tr"
-                          key={`skeleton-more-${index}`}
-                          transitionKey={`skeleton-more-${index}`}
-                          duration={0.18}
-                          type="fade"
-                          ref={sentinelRef}
-                          aria-hidden="true"
-                          data-slot="table-row"
-                          className={TABLE_ROW_CLASS_NAME}
-                        >
-                          {renderSkeletonRow(index)}
-                        </AutoTransition>
-                      ))
+                    ? skeletonElements
                     : []),
               ]}
     </AutoTransition>
@@ -269,6 +267,7 @@ const AnalyticsDataTableBody = memo(function AnalyticsDataTableBody<TRow>({
 }) as <TRow>(props: AnalyticsDataTableBodyProps<TRow>) => ReactNode;
 export function AnalyticsDataTable<TRow>({
   toolbar,
+  notice,
   header,
   rows,
   renderRow,
@@ -290,6 +289,8 @@ export function AnalyticsDataTable<TRow>({
   tableBodyClassName,
   className,
 }: AnalyticsDataTableProps<TRow>) {
+  const tableRef = useRef<HTMLTableElement>(null);
+  useSkeletonRowMotion(tableRef, loading || hasMore);
   const loadMore = onLoadMore ?? NOOP;
   const sentinelRef = useInfiniteTableSentinel({
     enabled:
@@ -303,9 +304,14 @@ export function AnalyticsDataTable<TRow>({
   });
 
   const table = (
-    <AnalyticsTableCard minTableWidth={minTableWidth} className={className}>
+    <AnalyticsTableCard
+      minTableWidth={minTableWidth}
+      activityNotice={notice != null}
+      className={className}
+    >
       {toolbar ? <div className="border-b px-4 py-3">{toolbar}</div> : null}
-      <Table className={tableClassName}>
+      {notice}
+      <Table ref={tableRef} className={tableClassName}>
         <TableHeader>{header}</TableHeader>
         <AnalyticsDataTableBody
           rows={rows}

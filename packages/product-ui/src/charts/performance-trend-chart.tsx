@@ -18,6 +18,11 @@ import {
   YAxis,
 } from "recharts";
 
+import { ChartAnnotationLayer } from "../annotations/chart-annotation-layer";
+import {
+  type ChartAnnotationOptions,
+  useAnnotationTimeFormatter,
+} from "../annotations/use-annotation-layer";
 import { cn } from "../utils/cn";
 import { intlLocale } from "./chart-format";
 import type { ChartTimeWindow as TimeWindow } from "./types";
@@ -39,7 +44,7 @@ export interface PerformanceTrendChartLabels {
 export type PerformanceTrendMetricThresholds = Readonly<
   Record<PerformanceMetricKey, { good: number; poor: number }>
 >;
-export interface PerformanceTrendChartProps {
+export interface PerformanceTrendChartProps extends ChartAnnotationOptions {
   locale: Locale;
   activePanel: PerformanceMetricKey | "score";
   dataWindow: Pick<TimeWindow, "from" | "to" | "interval" | "timeZone">;
@@ -67,9 +72,9 @@ const PERFORMANCE_TREND_CONNECTOR_DELAY_MS =
 const PERFORMANCE_TREND_LEGEND_CLASS =
   "pt-6 flex-wrap justify-center gap-x-4 gap-y-2 [&>div>div]:h-2.5 [&>div>div]:w-2.5 [&>div>div]:shrink-0 [&>div>div]:rounded-none";
 const ZONE_COLORS = {
-  great: "var(--color-chart-2)",
-  needsImprovement: "oklch(0.75 0.16 80)",
-  poor: "var(--color-destructive)",
+  great: "var(--color-success-indicator)",
+  needsImprovement: "var(--color-warning-indicator)",
+  poor: "var(--color-danger-indicator)",
 } as const;
 function tickDateFormat(
   localeCode: string,
@@ -151,9 +156,12 @@ function zoneBackground(
   domainMax: number,
   metricThresholds: PerformanceTrendMetricThresholds,
 ): string {
-  const great = "color-mix(in oklch, var(--color-chart-4) 26%, transparent)";
-  const needs = "color-mix(in oklch, oklch(0.75 0.16 80) 24%, transparent)";
-  const poor = "color-mix(in oklch, var(--color-destructive) 24%, transparent)";
+  const great =
+    "color-mix(in oklch, var(--color-success-indicator) 26%, transparent)";
+  const needs =
+    "color-mix(in oklch, var(--color-warning-indicator) 24%, transparent)";
+  const poor =
+    "color-mix(in oklch, var(--color-danger-indicator) 24%, transparent)";
 
   if (key === "score") {
     return `linear-gradient(to bottom, ${great} 0% 10%, ${needs} 10% 50%, ${poor} 50% 100%)`;
@@ -395,7 +403,14 @@ export const PerformanceTrendChart = memo(function PerformanceTrendChart({
   metricThresholds,
   formatValue,
   className,
+  annotations,
+  annotationRange,
 }: PerformanceTrendChartProps) {
+  const formatAnnotationTime = useAnnotationTimeFormatter(
+    Boolean(annotations?.length && annotationRange),
+    locale,
+    dataWindow.timeZone,
+  );
   const chartPoints = useMemo(() => Array.from(points), [points]);
   const comparisonChartPoints = useMemo(
     () => (comparisonPoints ? Array.from(comparisonPoints) : []),
@@ -712,6 +727,18 @@ export const PerformanceTrendChart = memo(function PerformanceTrendChart({
               />
             }
           />
+          {annotations?.length && annotationRange ? (
+            <Customized
+              component={
+                <ChartAnnotationLayer
+                  annotations={annotations}
+                  range={annotationRange}
+                  numeric
+                  formatTime={formatAnnotationTime}
+                />
+              }
+            />
+          ) : null}
         </LineChart>
       </ChartContainer>
     </div>

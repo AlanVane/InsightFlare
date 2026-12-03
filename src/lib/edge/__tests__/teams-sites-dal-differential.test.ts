@@ -17,6 +17,7 @@ import {
   handleMembersAdmin,
   handleTeamsAdmin,
 } from "@/lib/edge/admin/teams/handlers";
+import { REALTIME_USER_HEADER } from "@/lib/edge/ingest/websocket-support";
 import { siteDeletionMutations } from "@/lib/edge/sites/site-deletion";
 import type { Env } from "@/lib/edge/types";
 
@@ -85,7 +86,7 @@ const actor = {
     name: "Owner",
     password_hash: null,
     system_role: "admin",
-    timezone: "UTC",
+    preferences_json: JSON.stringify({ timeZone: "UTC" }),
     created_at: 10,
     updated_at: 10,
   },
@@ -98,7 +99,7 @@ const member = {
   name: "Member Two",
   password_hash: null,
   system_role: "user",
-  timezone: "UTC",
+  preferences_json: JSON.stringify({ timeZone: "UTC" }),
   created_at: 20,
   updated_at: 20,
 };
@@ -114,7 +115,7 @@ function createFixture(options: { previousOwnerRole?: string } = {}): Fixture {
   database.function("unixepoch", () => FIXED_TIME);
   databases.add(database);
   const insertUser = database.prepare(
-    "INSERT INTO users (id,email,name,username,system_role,timezone,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
+    "INSERT INTO users (id,email,name,username,system_role,preferences_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
   );
   insertUser.run(
     "owner-1",
@@ -122,7 +123,7 @@ function createFixture(options: { previousOwnerRole?: string } = {}): Fixture {
     "Owner",
     "owner",
     "admin",
-    "UTC",
+    JSON.stringify({ timeZone: "UTC" }),
     10,
     10,
   );
@@ -132,7 +133,7 @@ function createFixture(options: { previousOwnerRole?: string } = {}): Fixture {
     "Member",
     "member",
     "user",
-    "UTC",
+    JSON.stringify({ timeZone: "UTC" }),
     20,
     20,
   );
@@ -142,7 +143,7 @@ function createFixture(options: { previousOwnerRole?: string } = {}): Fixture {
     "Member Two",
     "member2",
     "user",
-    "UTC",
+    JSON.stringify({ timeZone: "UTC" }),
     30,
     30,
   );
@@ -904,6 +905,62 @@ describe("Teams and Sites admin Typed DAL differential checks", () => {
     databases.delete(legacy.database);
   });
 
+  it("notifies only newly denied sites after a committed member restriction, then handles removal and notification failure", async () => {
+    const { database, env } = createFixture();
+    const notifications: Array<{ siteId: string; userId: string | null }> = [];
+    let fail = false;
+    env.INGEST_DO = {
+      idFromName: (name: string) => name,
+      get: (siteId: string) => ({
+        fetch: async (url: string, init: RequestInit) => {
+          expect(url).toBe("https://ingest.internal/realtime-revoke");
+          const userId = new Headers(init.headers).get(REALTIME_USER_HEADER);
+          const member = database
+            .prepare(
+              "SELECT role,site_ids_json FROM team_members WHERE team_id=? AND user_id=?",
+            )
+            .get("team-1", userId) as { site_ids_json: string } | undefined;
+          // Notification must occur after the actual write.
+          expect(
+            !member || !JSON.parse(member.site_ids_json).includes(siteId),
+          ).toBe(true);
+          notifications.push({ siteId, userId });
+          if (fail) throw Error("simulated DO failure");
+          return Response.json({ ok: true });
+        },
+      }),
+    } as unknown as DurableObjectNamespace;
+    const mutate = (body: Record<string, unknown>) =>
+      handleMembersAdmin(
+        request("/admin/members", "PATCH", {
+          teamId: "team-1",
+          userId: "member-1",
+          ...body,
+        }),
+        env,
+        new URL("https://app.test/admin/members"),
+      );
+    expect(
+      (await mutate({ intent: "update_site_access", siteIds: [] })).status,
+    ).toBe(200);
+    expect(notifications).toEqual([]);
+    expect(
+      (await mutate({ intent: "update_site_access", siteIds: ["site-1"] }))
+        .status,
+    ).toBe(200);
+    expect(notifications).toEqual([{ siteId: "site-2", userId: "member-1" }]);
+    fail = true;
+    expect((await mutate({ intent: "remove" })).status).toBe(200);
+    expect(notifications).toEqual([
+      { siteId: "site-2", userId: "member-1" },
+      { siteId: "site-1", userId: "member-1" },
+    ]);
+    expect(
+      database
+        .prepare("SELECT 1 FROM team_members WHERE team_id=? AND user_id=?")
+        .get("team-1", "member-1"),
+    ).toBeUndefined();
+  });
   it("matches simple team create/update and member upsert, update, removal state", async () => {
     const { database, env } = createFixture();
     const legacy = createFixture();
@@ -1109,6 +1166,112 @@ describe("Teams and Sites admin Typed DAL differential checks", () => {
     expect(ownerRemoval.status).toBe(400);
     legacy.database.close();
     databases.delete(legacy.database);
+  });
+
+  it("reports and applies member departure cleanup in one batch", async () => {
+    const { database, env } = createFixture();
+    const insertFilter = database.prepare(
+      "INSERT INTO saved_filters (id,site_id,owner_user_id,visibility,name,filter_dsl) VALUES (?,?,?,?,?,?)",
+    );
+    insertFilter.run("private", "site-1", "member-1", "private", "p", "x");
+    insertFilter.run("shared", "site-1", "member-1", "team", "s", "x");
+
+    const impact = await handleMembersAdmin(
+      request(
+        "/admin/members?teamId=team-1&userId=member-1&view=departure-impact",
+      ),
+      env,
+      new URL(
+        "https://app.test/admin/members?teamId=team-1&userId=member-1&view=departure-impact",
+      ),
+    );
+    expect(await responseData(impact)).toEqual({ deleted: 1, transferred: 1 });
+
+    const removal = await handleMembersAdmin(
+      request("/admin/members", "PATCH", {
+        teamId: "team-1",
+        userId: "member-1",
+        intent: "remove",
+      }),
+      env,
+      new URL("https://app.test/admin/members"),
+    );
+    expect(removal.status).toBe(200);
+    expect(
+      database
+        .prepare("SELECT id, owner_user_id AS owner FROM saved_filters")
+        .all(),
+    ).toEqual([{ id: "shared", owner: "owner-1" }]);
+    expect(
+      database
+        .prepare("SELECT 1 FROM team_members WHERE team_id=? AND user_id=?")
+        .get("team-1", "member-1"),
+    ).toBeUndefined();
+  });
+
+  it("only lets team managers read departure impact", async () => {
+    const { env } = createFixture();
+    mocks.canManageTeam.mockResolvedValue(false);
+    const url =
+      "https://app.test/admin/members?teamId=team-1&userId=member-1&view=departure-impact";
+    const response = await handleMembersAdmin(
+      request(url.replace("https://app.test", "")),
+      env,
+      new URL(url),
+    );
+    expect(response.status).toBe(403);
+  });
+
+  it("applies the departure rule to owners outside a site's new team", async () => {
+    const { database, env } = createFixture();
+    database
+      .prepare(
+        "INSERT INTO teams (id,name,slug,owner_user_id,created_at,updated_at) VALUES (?,?,?,?,?,?)",
+      )
+      .run("team-2", "Team Two", "team-two", "member-1", 110, 110);
+    database
+      .prepare("INSERT INTO team_members (team_id,user_id,role) VALUES (?,?,?)")
+      .run("team-2", "member-1", "owner");
+    const insertFilter = database.prepare(
+      "INSERT INTO saved_filters (id,site_id,owner_user_id,visibility,name,filter_dsl) VALUES (?,?,?,?,?,?)",
+    );
+    insertFilter.run(
+      "outsider-private",
+      "site-1",
+      "owner-1",
+      "private",
+      "a",
+      "x",
+    );
+    insertFilter.run("outsider-shared", "site-1", "owner-1", "team", "b", "x");
+    insertFilter.run(
+      "member-private",
+      "site-1",
+      "member-1",
+      "private",
+      "c",
+      "x",
+    );
+    insertFilter.run("other-site", "site-2", "owner-1", "private", "d", "x");
+
+    const response = await handleSitesAdmin(
+      request("/admin/sites", "PATCH", { siteId: "site-1", teamId: "team-2" }),
+      env,
+      new URL("https://app.test/admin/sites"),
+    );
+
+    expect(response.status).toBe(200);
+    expect(
+      database
+        .prepare(
+          "SELECT id, owner_user_id AS owner FROM saved_filters ORDER BY id",
+        )
+        .all(),
+    ).toEqual([
+      { id: "member-private", owner: "member-1" },
+      { id: "other-site", owner: "owner-1" },
+      { id: "outsider-shared", owner: "member-1" },
+    ]);
   });
 
   it("matches slug checks, site listing and site/domain lookup", async () => {

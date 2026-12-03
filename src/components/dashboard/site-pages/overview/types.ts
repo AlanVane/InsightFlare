@@ -2,12 +2,18 @@ import { type MetricAreaPoint } from "@insightflare/product-ui/charts";
 
 import { type TrafficChannelId } from "@/lib/analytics/traffic-channel-rules";
 import { type OverviewTabRows } from "@/lib/dashboard/client/data/index";
+import type { PrivateReadTransport } from "@/lib/dashboard/client/data/types";
+import type { DeferredPrivateReads } from "@/lib/dashboard/client/request";
 import type { TimeWindow } from "@/lib/dashboard/query-state";
 import type { OverviewTabData } from "@/lib/dashboard-api/client/edge";
 import { type FilterScope } from "@/lib/filter-contract/index";
 import { type FilterDocument } from "@/lib/filter-contract/index";
 import type { Locale } from "@/lib/i18n/config";
 import type { AppMessages } from "@/lib/i18n/messages";
+import type { FixedDimensionDeltas } from "@/lib/realtime/dimension-deltas";
+import type { RealtimeLowCardinalityBaseline } from "@/lib/realtime/types";
+
+import type { OverviewLiveReport } from "./metrics-data";
 
 export interface OverviewClientPageProps {
   locale: Locale;
@@ -16,6 +22,12 @@ export interface OverviewClientPageProps {
   siteDomain: string;
   pathname: string;
   showSourceLinkTab?: boolean;
+  annotationsAccess?: { userId: string; canManage: boolean };
+  deferredReads?: DeferredPrivateReads | null;
+  /** Authorized route identity for local observation scope (not a server ACL epoch). */
+  realtimeAuthorizationScope?: string;
+  transport?: PrivateReadTransport;
+  queryEnabled?: boolean;
 }
 
 export type PageCardTab =
@@ -129,6 +141,9 @@ export type PageCardDetailClickResolver = (params: {
 }) => void;
 
 export interface PageCardRow {
+  liveSessionDelta?: number;
+  /** Hot visitor estimate absent from report membership. */
+  liveVisitorDelta?: number;
   key: string;
   label: string;
   displayLabel?: string;
@@ -170,6 +185,8 @@ export interface PageCardRow {
 }
 
 export interface SourceCardRow {
+  /** Hot visitor estimate absent from report membership. */
+  liveVisitorDelta?: number;
   key: string;
   label: string;
   displayLabel?: string;
@@ -184,12 +201,15 @@ export interface SourceCardRow {
 }
 
 export interface OverviewPagesSectionProps extends OverviewClientPageProps {
+  liveDimensions?: RealtimeLowCardinalityBaseline;
+  liveDimensionDeltas?: FixedDimensionDeltas;
   filters: FilterDocument;
   resolvedScope?: FilterScope;
   loading?: boolean;
   cardDataOverride?: OverviewPagesSectionCardData | null;
   comparisonEnabled?: boolean;
   tableContentTransitionKey?: string | number;
+  pageCardRequestNamespace?: string;
   visibleCards?: readonly OverviewPagesSectionCardKind[];
   pageCardTabs?: readonly PageCardTab[];
   pageCardTabMetaOverride?: Partial<
@@ -220,6 +240,9 @@ export interface OverviewPagesSectionProps extends OverviewClientPageProps {
 }
 
 export interface OverviewDataSectionProps {
+  liveReport?: OverviewLiveReport;
+  transport?: PrivateReadTransport;
+  queryEnabled?: boolean;
   locale: Locale;
   messages: AppMessages;
   siteId: string;

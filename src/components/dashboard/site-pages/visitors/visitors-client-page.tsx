@@ -1,3 +1,9 @@
+import { useDashboardDeferredReadTransport } from "@/components/dashboard/shell/dashboard-query-provider";
+import { ListActivityNotice } from "@/components/dashboard/site-pages/common/list-activity-notice";
+export {
+  DEFAULT_VISITOR_SORT,
+  VISITOR_PAGE_SIZE,
+} from "@/lib/dashboard/client/data/visitors";
 import {
   Fragment,
   memo,
@@ -35,23 +41,36 @@ import {
   BrowserMeta,
   CountryRegionMeta,
   DeviceMeta,
-  formatRelativeTime,
   formatScreen,
   OsMeta,
   ReferrerMeta,
+  RelativeTimeValue,
+  resolveVisitorAvatarSeed,
   VisitorAvatar,
   visitorDisplayName,
 } from "@/components/dashboard/journeys/journey-display";
 import { DETAIL_QUERY_PARAM } from "@/components/dashboard/site-pages/common/detail-query-param";
-import { useDashboardQuery } from "@/components/dashboard/site-pages/common/use-dashboard-query";
+import {
+  isLiveListWindow,
+  useDashboardQuery,
+  useListActivityRefresh,
+  useLiveListRegistration,
+} from "@/components/dashboard/site-pages/common/use-dashboard-query";
 import { SessionDetailClientPage } from "@/components/dashboard/site-pages/sessions/session-detail-client-page";
 import { VisitorDetailClientPage } from "@/components/dashboard/site-pages/visitors/visitor-detail-client-page";
-import { fetchVisitors } from "@/lib/dashboard/client/data/index";
+import { useRealtimeListActivity } from "@/hooks/use-realtime-channel";
+import {
+  DEFAULT_VISITOR_SORT,
+  fetchVisitors,
+  VISITOR_PAGE_SIZE,
+  visitorsListQueryOptions,
+} from "@/lib/dashboard/client/data/visitors";
 import {
   pushUrlWithoutNavigation,
   replaceUrlWithoutNavigation,
   useLiveSearchParams,
 } from "@/lib/dashboard/client/history";
+import { type DeferredPrivateReads } from "@/lib/dashboard/client/request";
 import { filterQueryKey } from "@/lib/dashboard/filter-query-key";
 import { serializeDashboardSearchParams } from "@/lib/dashboard/filter-state";
 import { numberFormat } from "@/lib/dashboard/format";
@@ -67,9 +86,9 @@ interface VisitorsClientPageProps {
   messages: AppMessages;
   siteId: string;
   pathname: string;
+  deferredReads?: DeferredPrivateReads | null;
 }
 export type VisitorRow = VisitorsData["data"]["items"][number];
-export const VISITOR_PAGE_SIZE = 50;
 export const VISITOR_SKELETON_ROWS = VISITOR_PAGE_SIZE;
 export const VISITOR_TABLE_COLUMNS_STORAGE_KEY =
   "insightflare:analytics-table-columns:visitors";
@@ -94,10 +113,6 @@ export type VisitorTableColumnId =
   | "browser"
   | "device"
   | "screenSize";
-export const DEFAULT_VISITOR_SORT: VisitorSortState = {
-  key: "lastSeenAt",
-  direction: "desc",
-};
 export function createVisitorTableColumnDefinitions(
   labels: AppMessages["visitors"],
   visitorIdLabel: string,
@@ -150,6 +165,7 @@ function VisitorRowSkeletonContent({
     <>
       {columns.map((columnId) => (
         <TableCell
+          adjustCheckboxPadding={false}
           key={`${index}-${columnId}`}
           className={columnId === "visitor" ? "pl-4" : undefined}
         >
@@ -267,7 +283,6 @@ const VisitorTableRowContent = memo(function VisitorTableRowContent({
   messages,
   labels,
   row,
-  now,
   onOpenDetail,
   columns,
 }: {
@@ -275,7 +290,6 @@ const VisitorTableRowContent = memo(function VisitorTableRowContent({
   messages: AppMessages;
   labels: AppMessages["visitors"];
   row: VisitorRow;
-  now: number;
   onOpenDetail: (visitorId: string) => void;
   columns: readonly VisitorTableColumnId[];
 }) {
@@ -284,270 +298,392 @@ const VisitorTableRowContent = memo(function VisitorTableRowContent({
   const userId = String(row.userId || "").trim();
   const userName = String(row.userName || "").trim();
   const displayName = visitorDisplayName(userName, userId, labels.anonymous);
-  const referrerHost = String(row.referrerHost || "").trim();
-  const referrerUrl = String(row.referrerUrl || "").trim();
-  const referrerDetails = {
-    key: `visitor-referrer:${visitorId}:${referrerHost}:${referrerUrl}`,
-    items:
-      referrerHost || referrerUrl
-        ? [
-            ...(referrerHost
-              ? [
-                  {
-                    label: messages.common.referrerHost,
-                    value: referrerHost,
-                    copyValue: referrerHost,
-                  },
-                ]
-              : []),
-            ...(referrerUrl
-              ? [
-                  {
-                    label: messages.sessionDetail.referrerUrl,
-                    value: referrerUrl,
-                    copyValue: referrerUrl,
-                  },
-                ]
-              : []),
-          ]
-        : [
-            {
-              label: messages.common.referrer,
-              value: messages.overview.direct,
-            },
-          ],
-  };
 
-  const cells: Record<VisitorTableColumnId, ReactNode> = {
-    visitor: (
-      <ClickableTableCell
-        onClick={openDetail}
-        className="w-32"
-        buttonClassName="pl-4"
-        focusable
-        ariaLabel={`${labels.visitor}: ${row.visitorId}`}
-      >
-        <div className="flex w-28 min-w-0 items-center gap-2">
-          <VisitorAvatar seed={row.visitorId} className="size-6" />
-          <AnalyticsDetailsTooltipTarget
-            className="min-w-0 flex-1 truncate"
-            locale={locale}
-            request={{
-              key: `visitor-id:${visitorId}`,
-              items: [
-                ...(userName
-                  ? [
+  const cells: ReactNode[] = [];
+  for (const columnId of columns) {
+    switch (columnId) {
+      case "visitor":
+        cells.push(
+          <Fragment key={columnId}>
+            {
+              <ClickableTableCell
+                adjustCheckboxPadding={false}
+                onClick={openDetail}
+                className="w-32"
+                buttonClassName="pl-4"
+                focusable
+                ariaLabel={`${labels.visitor}: ${row.visitorId}`}
+              >
+                <div className="flex w-28 min-w-0 items-center gap-2">
+                  <VisitorAvatar
+                    seed={resolveVisitorAvatarSeed(row.userId, row.visitorId)}
+                    className="size-6"
+                  />
+                  <AnalyticsDetailsTooltipTarget
+                    className="min-w-0 flex-1 truncate"
+                    locale={locale}
+                    request={{
+                      key: `visitor-id:${visitorId}`,
+                      items: [
+                        ...(userName
+                          ? [
+                              {
+                                label: messages.visitorDetail.userName,
+                                value: userName,
+                                copyValue: userName,
+                              },
+                            ]
+                          : []),
+                        ...(userId
+                          ? [
+                              {
+                                label: messages.visitorDetail.userId,
+                                value: userId,
+                                copyValue: userId,
+                              },
+                            ]
+                          : []),
+                        {
+                          label: messages.visitorDetail.visitorId,
+                          value: visitorId || messages.common.unknown,
+                          copyValue: visitorId || undefined,
+                          action: visitorId
+                            ? {
+                                label: messages.common.search,
+                                onClick: openDetail,
+                              }
+                            : undefined,
+                        },
+                      ],
+                    }}
+                  >
+                    <span className="truncate">{displayName}</span>
+                  </AnalyticsDetailsTooltipTarget>
+                </div>
+              </ClickableTableCell>
+            }
+          </Fragment>,
+        );
+        break;
+      case "sessionId":
+        cells.push(
+          <Fragment key={columnId}>
+            {
+              <ClickableTableCell
+                adjustCheckboxPadding={false}
+                onClick={openDetail}
+                className="max-w-32"
+              >
+                <div className="flex min-w-0 items-center gap-1">
+                  <AnalyticsDetailsTooltipTarget
+                    className="min-w-0 flex-1 truncate"
+                    locale={locale}
+                    request={{
+                      key: `visitor-id-column:${visitorId}`,
+                      items: [
+                        {
+                          label: messages.visitorDetail.visitorId,
+                          value: visitorId || messages.common.unknown,
+                          copyValue: visitorId || undefined,
+                          action: visitorId
+                            ? {
+                                label: messages.common.search,
+                                onClick: openDetail,
+                              }
+                            : undefined,
+                        },
+                      ],
+                    }}
+                  >
+                    <VisitorIdValue value={visitorId} />
+                  </AnalyticsDetailsTooltipTarget>
+                </div>
+              </ClickableTableCell>
+            }
+          </Fragment>,
+        );
+        break;
+      case "firstSeen":
+        cells.push(
+          <Fragment key={columnId}>
+            {
+              <ClickableTableCell
+                adjustCheckboxPadding={false}
+                onClick={openDetail}
+                className="text-center font-mono text-muted-foreground"
+              >
+                <AnalyticsTimeTooltipTarget
+                  className="block"
+                  locale={locale}
+                  timestamp={row.firstSeenAt}
+                >
+                  <RelativeTimeValue
+                    locale={locale}
+                    timestamp={row.firstSeenAt}
+                  />
+                </AnalyticsTimeTooltipTarget>
+              </ClickableTableCell>
+            }
+          </Fragment>,
+        );
+        break;
+      case "lastSeen":
+        cells.push(
+          <Fragment key={columnId}>
+            {
+              <ClickableTableCell
+                adjustCheckboxPadding={false}
+                onClick={openDetail}
+                className="text-center font-mono text-muted-foreground"
+              >
+                <AnalyticsTimeTooltipTarget
+                  className="block"
+                  locale={locale}
+                  timestamp={row.lastSeenAt}
+                >
+                  <RelativeTimeValue
+                    locale={locale}
+                    timestamp={row.lastSeenAt}
+                  />
+                </AnalyticsTimeTooltipTarget>
+              </ClickableTableCell>
+            }
+          </Fragment>,
+        );
+        break;
+      case "sessions":
+        cells.push(
+          <Fragment key={columnId}>
+            {
+              <ClickableTableCell
+                adjustCheckboxPadding={false}
+                onClick={openDetail}
+                className="text-right font-mono tabular-nums"
+              >
+                {numberFormat(locale, row.sessions)}
+              </ClickableTableCell>
+            }
+          </Fragment>,
+        );
+        break;
+      case "pageViews":
+        cells.push(
+          <Fragment key={columnId}>
+            {
+              <ClickableTableCell
+                adjustCheckboxPadding={false}
+                onClick={openDetail}
+                className="text-right"
+              >
+                <span className="font-mono tabular-nums">
+                  {numberFormat(locale, row.views)}
+                </span>
+              </ClickableTableCell>
+            }
+          </Fragment>,
+        );
+        break;
+      case "customEvents":
+        cells.push(
+          <Fragment key={columnId}>
+            {
+              <ClickableTableCell
+                adjustCheckboxPadding={false}
+                onClick={openDetail}
+                className="text-right"
+              >
+                <span className="font-mono tabular-nums">
+                  {numberFormat(locale, row.events ?? 0)}
+                </span>
+              </ClickableTableCell>
+            }
+          </Fragment>,
+        );
+        break;
+      case "referrer": {
+        const referrerHost = String(row.referrerHost || "").trim();
+        const referrerUrl = String(row.referrerUrl || "").trim();
+        const referrerDetails = {
+          key: `visitor-referrer:${visitorId}:${referrerHost}:${referrerUrl}`,
+          items:
+            referrerHost || referrerUrl
+              ? [
+                  ...(referrerHost
+                    ? [
+                        {
+                          label: messages.common.referrerHost,
+                          value: referrerHost,
+                          copyValue: referrerHost,
+                        },
+                      ]
+                    : []),
+                  ...(referrerUrl
+                    ? [
+                        {
+                          label: messages.sessionDetail.referrerUrl,
+                          value: referrerUrl,
+                          copyValue: referrerUrl,
+                        },
+                      ]
+                    : []),
+                ]
+              : [
+                  {
+                    label: messages.common.referrer,
+                    value: messages.overview.direct,
+                  },
+                ],
+        };
+        cells.push(
+          <Fragment key={columnId}>
+            {
+              <ClickableTableCell
+                adjustCheckboxPadding={false}
+                onClick={openDetail}
+                className="max-w-48"
+              >
+                <AnalyticsDetailsTooltipTarget
+                  className="block"
+                  locale={locale}
+                  request={referrerDetails}
+                >
+                  <ReferrerMeta
+                    referrerHost={row.referrerHost || ""}
+                    referrerUrl={row.referrerUrl}
+                    directLabel={messages.overview.direct}
+                  />
+                </AnalyticsDetailsTooltipTarget>
+              </ClickableTableCell>
+            }
+          </Fragment>,
+        );
+        break;
+      }
+      case "location":
+        cells.push(
+          <Fragment key={columnId}>
+            {
+              <ClickableTableCell
+                adjustCheckboxPadding={false}
+                onClick={openDetail}
+                className="max-w-52"
+              >
+                <AnalyticsDetailsTooltipTarget
+                  className="block"
+                  locale={locale}
+                  request={{
+                    key: `visitor-location:${visitorId}:${row.country}:${row.region}:${row.regionCode}:${row.city}`,
+                    items: [
                       {
-                        label: messages.visitorDetail.userName,
-                        value: userName,
-                        copyValue: userName,
+                        label: messages.common.location,
+                        value: (
+                          <CountryRegionMeta
+                            locale={locale}
+                            messages={messages}
+                            country={row.country || ""}
+                            region={row.region}
+                            regionCode={row.regionCode}
+                            city={row.city}
+                            className="max-w-none text-background [&_.text-foreground]:text-background"
+                          />
+                        ),
                       },
-                    ]
-                  : []),
-                ...(userId
-                  ? [
-                      {
-                        label: messages.visitorDetail.userId,
-                        value: userId,
-                        copyValue: userId,
-                      },
-                    ]
-                  : []),
-                {
-                  label: messages.visitorDetail.visitorId,
-                  value: visitorId || messages.common.unknown,
-                  copyValue: visitorId || undefined,
-                  action: visitorId
-                    ? {
-                        label: messages.common.search,
-                        onClick: openDetail,
-                      }
-                    : undefined,
-                },
-              ],
-            }}
-          >
-            <span className="truncate">{displayName}</span>
-          </AnalyticsDetailsTooltipTarget>
-        </div>
-      </ClickableTableCell>
-    ),
-    sessionId: (
-      <ClickableTableCell onClick={openDetail} className="max-w-32">
-        <div className="flex min-w-0 items-center gap-1">
-          <AnalyticsDetailsTooltipTarget
-            className="min-w-0 flex-1 truncate"
-            locale={locale}
-            request={{
-              key: `visitor-id-column:${visitorId}`,
-              items: [
-                {
-                  label: messages.visitorDetail.visitorId,
-                  value: visitorId || messages.common.unknown,
-                  copyValue: visitorId || undefined,
-                  action: visitorId
-                    ? {
-                        label: messages.common.search,
-                        onClick: openDetail,
-                      }
-                    : undefined,
-                },
-              ],
-            }}
-          >
-            <VisitorIdValue value={visitorId} />
-          </AnalyticsDetailsTooltipTarget>
-        </div>
-      </ClickableTableCell>
-    ),
-    firstSeen: (
-      <ClickableTableCell
-        onClick={openDetail}
-        className="text-center font-mono text-muted-foreground"
-      >
-        <AnalyticsTimeTooltipTarget
-          className="block"
-          locale={locale}
-          timestamp={row.firstSeenAt}
-        >
-          {formatRelativeTime(locale, row.firstSeenAt, now)}
-        </AnalyticsTimeTooltipTarget>
-      </ClickableTableCell>
-    ),
-    lastSeen: (
-      <ClickableTableCell
-        onClick={openDetail}
-        className="text-center font-mono text-muted-foreground"
-      >
-        <AnalyticsTimeTooltipTarget
-          className="block"
-          locale={locale}
-          timestamp={row.lastSeenAt}
-        >
-          {formatRelativeTime(locale, row.lastSeenAt, now)}
-        </AnalyticsTimeTooltipTarget>
-      </ClickableTableCell>
-    ),
-    sessions: (
-      <ClickableTableCell
-        onClick={openDetail}
-        className="text-right font-mono tabular-nums"
-      >
-        {numberFormat(locale, row.sessions)}
-      </ClickableTableCell>
-    ),
-    pageViews: (
-      <ClickableTableCell onClick={openDetail} className="text-right">
-        <span className="font-mono tabular-nums">
-          {numberFormat(locale, row.views)}
-        </span>
-      </ClickableTableCell>
-    ),
-    customEvents: (
-      <ClickableTableCell onClick={openDetail} className="text-right">
-        <span className="font-mono tabular-nums">
-          {numberFormat(locale, row.events ?? 0)}
-        </span>
-      </ClickableTableCell>
-    ),
-    referrer: (
-      <ClickableTableCell onClick={openDetail} className="max-w-48">
-        <AnalyticsDetailsTooltipTarget
-          className="block"
-          locale={locale}
-          request={referrerDetails}
-        >
-          <ReferrerMeta
-            referrerHost={row.referrerHost || ""}
-            referrerUrl={row.referrerUrl}
-            directLabel={messages.overview.direct}
-          />
-        </AnalyticsDetailsTooltipTarget>
-      </ClickableTableCell>
-    ),
-    location: (
-      <ClickableTableCell onClick={openDetail} className="max-w-52">
-        <AnalyticsDetailsTooltipTarget
-          className="block"
-          locale={locale}
-          request={{
-            key: `visitor-location:${visitorId}:${row.country}:${row.region}:${row.regionCode}:${row.city}`,
-            items: [
-              {
-                label: messages.common.location,
-                value: (
+                    ],
+                  }}
+                >
                   <CountryRegionMeta
                     locale={locale}
                     messages={messages}
                     country={row.country || ""}
                     region={row.region}
                     regionCode={row.regionCode}
-                    city={row.city}
-                    className="max-w-none text-background [&_.text-foreground]:text-background"
                   />
-                ),
-              },
-            ],
-          }}
-        >
-          <CountryRegionMeta
-            locale={locale}
-            messages={messages}
-            country={row.country || ""}
-            region={row.region}
-            regionCode={row.regionCode}
-          />
-        </AnalyticsDetailsTooltipTarget>
-      </ClickableTableCell>
-    ),
-    os: (
-      <ClickableTableCell onClick={openDetail} className="max-w-40">
-        <OsMeta
-          os={row.os || ""}
-          version={row.osVersion}
-          unknownLabel={messages.common.unknown}
-        />
-      </ClickableTableCell>
-    ),
-    browser: (
-      <ClickableTableCell onClick={openDetail} className="max-w-40">
-        <BrowserMeta
-          browser={row.browser || ""}
-          version={row.browserVersion}
-          unknownLabel={messages.common.unknown}
-        />
-      </ClickableTableCell>
-    ),
-    device: (
-      <ClickableTableCell
-        onClick={openDetail}
-        className="max-w-36"
-        buttonClassName="pr-4"
-      >
-        <DeviceMeta
-          deviceType={row.deviceType || ""}
-          deviceLabels={messages.common.deviceLabels}
-          unknownLabel={messages.common.unknown}
-        />
-      </ClickableTableCell>
-    ),
-    screenSize: (
-      <ClickableTableCell
-        onClick={openDetail}
-        className="pr-4 text-center font-mono"
-      >
-        {formatScreen(row.screenWidth, row.screenHeight)}
-      </ClickableTableCell>
-    ),
-  };
-
-  return (
-    <>
-      {columns.map((columnId) => (
-        <Fragment key={columnId}>{cells[columnId]}</Fragment>
-      ))}
-    </>
-  );
+                </AnalyticsDetailsTooltipTarget>
+              </ClickableTableCell>
+            }
+          </Fragment>,
+        );
+        break;
+      case "os":
+        cells.push(
+          <Fragment key={columnId}>
+            {
+              <ClickableTableCell
+                adjustCheckboxPadding={false}
+                onClick={openDetail}
+                className="max-w-40"
+              >
+                <OsMeta
+                  os={row.os || ""}
+                  version={row.osVersion}
+                  unknownLabel={messages.common.unknown}
+                />
+              </ClickableTableCell>
+            }
+          </Fragment>,
+        );
+        break;
+      case "browser":
+        cells.push(
+          <Fragment key={columnId}>
+            {
+              <ClickableTableCell
+                adjustCheckboxPadding={false}
+                onClick={openDetail}
+                className="max-w-40"
+              >
+                <BrowserMeta
+                  browser={row.browser || ""}
+                  version={row.browserVersion}
+                  unknownLabel={messages.common.unknown}
+                />
+              </ClickableTableCell>
+            }
+          </Fragment>,
+        );
+        break;
+      case "device":
+        cells.push(
+          <Fragment key={columnId}>
+            {
+              <ClickableTableCell
+                adjustCheckboxPadding={false}
+                onClick={openDetail}
+                className="max-w-36"
+                buttonClassName="pr-4"
+              >
+                <DeviceMeta
+                  deviceType={row.deviceType || ""}
+                  deviceLabels={messages.common.deviceLabels}
+                  unknownLabel={messages.common.unknown}
+                />
+              </ClickableTableCell>
+            }
+          </Fragment>,
+        );
+        break;
+      case "screenSize":
+        cells.push(
+          <Fragment key={columnId}>
+            {
+              <ClickableTableCell
+                adjustCheckboxPadding={false}
+                onClick={openDetail}
+                className="pr-4 text-center font-mono"
+              >
+                {formatScreen(row.screenWidth, row.screenHeight)}
+              </ClickableTableCell>
+            }
+          </Fragment>,
+        );
+        break;
+      default: {
+        const unexpectedColumn: never = columnId;
+        cells.push(<Fragment key={unexpectedColumn} />);
+      }
+    }
+  }
+  return <>{cells}</>;
 });
 function detailQueryTarget(
   pathname: string,
@@ -562,11 +698,11 @@ function detailQueryTarget(
   return query ? `${pathname}?${query}` : pathname;
 }
 export const VisitorAnalyticsTable = memo(function VisitorAnalyticsTable({
+  notice,
   locale,
   messages,
   labels,
   rows,
-  now,
   columns,
   sort,
   onToggleSort,
@@ -581,11 +717,11 @@ export const VisitorAnalyticsTable = memo(function VisitorAnalyticsTable({
   hasMore,
   onLoadMore,
 }: {
+  notice?: ReactNode;
   locale: Locale;
   messages: AppMessages;
   labels: AppMessages["visitors"];
   rows: readonly VisitorRow[];
-  now: number;
   columns: readonly VisitorTableColumnId[];
   sort: VisitorSortState;
   onToggleSort: (key: VisitorSortKey) => void;
@@ -694,14 +830,13 @@ export const VisitorAnalyticsTable = memo(function VisitorAnalyticsTable({
           messages={messages}
           labels={labels}
           row={row}
-          now={now}
           onOpenDetail={onOpenDetail}
           columns={columns}
         />
       ),
       props: { className: "cursor-pointer" },
     }),
-    [columns, labels, locale, messages, now, onOpenDetail],
+    [columns, labels, locale, messages, onOpenDetail],
   );
   const renderSkeletonRow = useCallback(
     (index: number) => (
@@ -713,6 +848,7 @@ export const VisitorAnalyticsTable = memo(function VisitorAnalyticsTable({
 
   return (
     <AnalyticsDataTable
+      notice={notice}
       header={header}
       rows={rows}
       renderRow={renderRow}
@@ -739,6 +875,7 @@ export function VisitorsClientPage({
   messages,
   siteId,
   pathname,
+  deferredReads,
 }: VisitorsClientPageProps) {
   const labels = messages.visitors;
   const visitorColumnDefinitions = useMemo(
@@ -753,25 +890,24 @@ export function VisitorsClientPage({
     storageKey: VISITOR_TABLE_COLUMNS_STORAGE_KEY,
     columns: visitorColumnDefinitions,
   });
-  const { filters, window: timeWindow } = useDashboardQuery() as {
+  const {
+    filters,
+    window: timeWindow,
+    queryReady,
+  } = useDashboardQuery() as {
     filters: FilterDocument;
     window: TimeWindow;
+    queryReady: boolean;
   };
+  const transport = useDashboardDeferredReadTransport(deferredReads);
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [sort, setSort] = useState<VisitorSortState>(DEFAULT_VISITOR_SORT);
-  const [now, setNow] = useState(() => Date.now());
   const searchParams = useLiveSearchParams();
   const detailVisitorId = searchParams.get(DETAIL_QUERY_PARAM)?.trim() || "";
   const [nestedDetails, setNestedDetails] = useState<NestedJourneyDetail[]>([]);
   const nestedDetailKeyRef = useRef(0);
   const openedDetailFromListRef = useRef(false);
-  const filtersKey = useMemo(() => filterQueryKey(filters), [filters]);
-
-  useEffect(() => {
-    const interval = window.setInterval(() => setNow(Date.now()), 30_000);
-    return () => window.clearInterval(interval);
-  }, []);
 
   useEffect(() => {
     if (!detailVisitorId) {
@@ -787,6 +923,65 @@ export function VisitorsClientPage({
     return () => window.clearTimeout(timeoutId);
   }, [query]);
 
+  const listGeneration = JSON.stringify([
+    siteId,
+    timeWindow.preset,
+    timeWindow.from,
+    timeWindow.to,
+    timeWindow.timeZone,
+    filterQueryKey(filters),
+    debouncedQuery,
+    sort.key,
+    sort.direction,
+    queryReady,
+  ]);
+  const activityEnabled =
+    queryReady &&
+    !siteId.startsWith("public:") &&
+    filters.root === null &&
+    !query.trim() &&
+    !debouncedQuery &&
+    isLiveListWindow(timeWindow);
+  useLiveListRegistration(
+    siteId,
+    activityEnabled ? "live" : query.trim() || debouncedQuery ? "search" : null,
+  );
+  const activity = useRealtimeListActivity(
+    siteId,
+    "visitor",
+    listGeneration,
+    timeWindow.from,
+    activityEnabled,
+  );
+  const listRefresh = useListActivityRefresh<VisitorsData>({
+    generation: listGeneration,
+    enabled: activityEnabled,
+    baseWindow: timeWindow,
+    queryKey: (window) =>
+      visitorsListQueryOptions({
+        siteId,
+        window,
+        filters,
+        search: debouncedQuery,
+        sort,
+      }).queryKey,
+    fetchFirstPage: (window, signal) =>
+      fetchVisitors(siteId, window, filters, {
+        limit: VISITOR_PAGE_SIZE,
+        sortBy: sort.key,
+        sortDir: sort.direction,
+        search: debouncedQuery,
+        signal,
+        strict: true,
+      }),
+    onRefreshStarted: activity.beginRefresh,
+    onSuccess: (page, window) =>
+      activity.acknowledge(
+        new Map(page.data.items.map((row) => [row.visitorId, row.lastSeenAt])),
+        window.from,
+        window.to,
+      ),
+  });
   const {
     data,
     error: queryError,
@@ -796,35 +991,17 @@ export function VisitorsClientPage({
     isFetching,
     isFetchingNextPage,
     isPending,
-  } = useInfiniteQuery({
-    queryKey: [
-      "dashboard",
-      "visitors",
+  } = useInfiniteQuery(
+    visitorsListQueryOptions({
       siteId,
-      timeWindow.from,
-      timeWindow.to,
-      timeWindow.timeZone,
-      filtersKey,
-      debouncedQuery,
-      sort.key,
-      sort.direction,
-    ],
-    queryFn: ({ pageParam, signal }) =>
-      fetchVisitors(siteId, timeWindow, filters, {
-        cursor: pageParam,
-        limit: VISITOR_PAGE_SIZE,
-        sortBy: sort.key,
-        sortDir: sort.direction,
-        search: debouncedQuery,
-        signal,
-      }),
-    initialPageParam: null as string | null,
-    getNextPageParam: (lastPage) =>
-      lastPage.data.pagination.hasMore
-        ? lastPage.data.pagination.nextCursor
-        : undefined,
-    enabled: typeof window !== "undefined",
-  });
+      window: listRefresh.window,
+      filters,
+      search: debouncedQuery,
+      sort,
+      transport,
+      enabled: queryReady,
+    }),
+  );
   const rows = useMemo(
     () =>
       data?.pages.reduce<VisitorRow[]>(
@@ -840,9 +1017,23 @@ export function VisitorsClientPage({
   const replacingRows = isPending || (isFetching && !isFetchingNextPage);
   const hasMore = hasNextPage ?? false;
   const loadNextPage = useCallback(() => {
-    if (loadingInitial || loadingMore || appendError || !hasMore) return;
+    if (
+      loadingInitial ||
+      loadingMore ||
+      appendError ||
+      !hasMore ||
+      listRefresh.refreshing
+    )
+      return;
     void fetchNextPage();
-  }, [appendError, fetchNextPage, hasMore, loadingInitial, loadingMore]);
+  }, [
+    appendError,
+    fetchNextPage,
+    hasMore,
+    loadingInitial,
+    loadingMore,
+    listRefresh.refreshing,
+  ]);
 
   const toggleSort = useCallback((key: VisitorSortKey) => {
     setSort((current) =>
@@ -955,26 +1146,40 @@ export function VisitorsClientPage({
         }
       />
 
-      <VisitorAnalyticsTable
-        locale={locale}
-        messages={messages}
-        labels={labels}
-        rows={rows}
-        now={now}
-        columns={visitorColumns.visibleIds}
-        sort={sort}
-        onToggleSort={toggleSort}
-        onOpenDetail={stableOpenVisitorDetail}
-        loading={replacingRows}
-        loadingMore={loadingMore}
-        error={error}
-        errorContent={labels.loadError}
-        emptyContent={labels.empty}
-        appendError={appendError}
-        appendErrorContent={labels.loadError}
-        hasMore={hasMore}
-        onLoadMore={loadNextPage}
-      />
+      <div>
+        <VisitorAnalyticsTable
+          notice={
+            <ListActivityNotice
+              messages={messages.realtime}
+              kind="visitor"
+              enabled={activityEnabled}
+              count={activity.count}
+              unknown={activity.unknown}
+              refreshing={listRefresh.refreshing}
+              fetching={isFetching}
+              refreshError={listRefresh.refreshError}
+              onRefresh={() => void listRefresh.refresh()}
+            />
+          }
+          locale={locale}
+          messages={messages}
+          labels={labels}
+          rows={rows}
+          columns={visitorColumns.visibleIds}
+          sort={sort}
+          onToggleSort={toggleSort}
+          onOpenDetail={stableOpenVisitorDetail}
+          loading={replacingRows}
+          loadingMore={loadingMore}
+          error={error}
+          errorContent={labels.loadError}
+          emptyContent={labels.empty}
+          appendError={appendError}
+          appendErrorContent={labels.loadError}
+          hasMore={hasMore}
+          onLoadMore={loadNextPage}
+        />
+      </div>
 
       {detailVisitorId ? (
         <DetailDrawer
@@ -987,6 +1192,7 @@ export function VisitorsClientPage({
         >
           <VisitorDetailClientPage
             locale={locale}
+            timeWindow={listRefresh.window}
             messages={messages}
             siteId={siteId}
             pathname={pathname}
@@ -1013,6 +1219,7 @@ export function VisitorsClientPage({
           {nestedDetail.kind === "visitor" ? (
             <VisitorDetailClientPage
               locale={locale}
+              timeWindow={listRefresh.window}
               messages={messages}
               siteId={siteId}
               pathname={pathname}
@@ -1022,6 +1229,7 @@ export function VisitorsClientPage({
           ) : (
             <SessionDetailClientPage
               locale={locale}
+              timeWindow={listRefresh.window}
               messages={messages}
               siteId={siteId}
               pathname={sessionsPathname}

@@ -5,10 +5,15 @@ import { describe, expect, it, vi } from "vitest";
 import type { FilterDocument } from "@/lib/edge/analytics/contract";
 import { EMPTY_FILTER_DOCUMENT } from "@/lib/edge/analytics/contract";
 import { handlePerformanceContract as handlePerformance } from "@/lib/edge/analytics/interfaces/dashboard/protocol/analysis";
-import type { QueryWindow } from "@/lib/edge/analytics/providers/d1/internal/core";
+import {
+  buildTimeBuckets,
+  type QueryWindow,
+  timeBucketCase,
+} from "@/lib/edge/analytics/providers/d1/internal/core";
 import {
   queryAllPerformanceTrendsFromD1,
   queryPerformanceCountriesFromD1,
+  queryPerformanceDashboardFromD1,
   queryPerformanceRoutesFromD1,
   queryPerformanceSummariesFromD1,
   queryPerformanceTrendFromD1,
@@ -198,7 +203,14 @@ describe("edge query performance D1 helpers", () => {
       inp: { avg: null, p50: null, p75: null, p95: null, samples: 0 },
     });
     expect(calls).toHaveLength(1);
-    expect(calls[0]?.sql).toContain("metric_thresholds AS");
+    expect(calls[0]?.sql).not.toContain("GROUP BY metric");
+    expect(calls[0]?.sql.match(/CUME_DIST\(\) OVER/g)).toHaveLength(5);
+    expect(calls[0]?.sql.match(/HAVING COUNT\(\*\) > 0/g)).toHaveLength(5);
+    expect(calls[0]?.sql).not.toContain("metric_visits AS");
+    expect(calls[0]?.sql).toContain("COUNT(*) AS samples");
+    expect(calls[0]?.sql).toContain("CUME_DIST() OVER");
+    expect(calls[0]?.sql).not.toContain("ROW_NUMBER() OVER");
+    expect(calls[0]?.sql).not.toContain("metric_thresholds AS");
     expect(calls[0]?.sql).toContain("FROM visits");
     expect(calls[0]?.sql).toContain("perf_cls AS metricValue");
     expect(calls[0]?.bindings).toEqual([
@@ -312,7 +324,7 @@ describe("edge query performance D1 helpers", () => {
     ]);
     expect(calls[0]?.sql).toContain("perf_lcp_ms AS metricValue");
     expect(calls[0]?.sql).toContain("perf_lcp_ms IS NOT NULL");
-    expect(calls[0]?.sql).toContain("ORDER BY thresholds.bucket ASC");
+    expect(calls[0]?.sql).toContain("ORDER BY bucket ASC");
     expect(calls[0]?.bindings).toEqual([
       ...visitBindings,
       "/pricing",
@@ -492,6 +504,12 @@ describe("edge query performance D1 helpers", () => {
       },
     });
     expect(calls[0]?.sql).toContain("path_views AS");
+    expect(calls[0]?.sql).toContain("top_metric_visits AS MATERIALIZED");
+    expect(calls[0]?.sql).toContain(
+      "WHERE pathname IN (SELECT pathname FROM path_views)",
+    );
+    expect(calls[0]?.sql).toContain("AND has_any_performance = 1");
+    expect(calls[0]?.sql).toContain("FROM top_metric_visits");
     expect(calls[0]?.sql).toContain("LIMIT ?");
     expect(calls[0]?.bindings).toEqual([
       ...visitBindings,
@@ -645,6 +663,11 @@ describe("edge query performance D1 helpers", () => {
       },
     });
     expect(calls[0]?.sql).toContain("country_views AS");
+    expect(calls[0]?.sql).toContain("top_metric_visits AS MATERIALIZED");
+    expect(calls[0]?.sql).toContain(
+      "WHERE country IN (SELECT country FROM country_views)",
+    );
+    expect(calls[0]?.sql).toContain("AND has_any_performance = 1");
     expect(calls[0]?.sql).toContain("UPPER(TRIM(COALESCE(country, '')))");
     expect(calls[0]?.bindings).toEqual([
       ...visitBindings,
@@ -909,6 +932,260 @@ describe("edge query performance D1 helpers", () => {
       });
       expect(d1.calls[5]?.sql).toContain("ORDER BY views DESC, country ASC");
       expect(d1.calls[5]?.bindings.at(-1)).toBe(1);
+      const focusedCountries = await queryPerformanceCountriesFromD1(
+        env,
+        siteId,
+        window,
+        EMPTY_FILTER_DOCUMENT,
+        1,
+        "lcp",
+      );
+      expect(focusedCountries).toHaveLength(1);
+      expect(focusedCountries[0]).toMatchObject({
+        country: "US",
+        views: 3,
+        metrics: {
+          lcp: { avg: 150, p50: 100, p75: 200, p95: 200, samples: 2 },
+          ttfb: { samples: 0 },
+        },
+      });
+      expect(d1.calls[6]?.sql).not.toContain("UNION ALL");
+      expect(d1.calls[6]?.sql).not.toContain("perf_ttfb_ms AS metricValue");
+      expect(d1.calls[6]?.sql).toContain("perf_lcp_ms AS metricValue");
+      const focusedRoutes = await queryPerformanceRoutesFromD1(
+        env,
+        siteId,
+        window,
+        EMPTY_FILTER_DOCUMENT,
+        1,
+        "lcp",
+      );
+      expect(focusedRoutes[0]).toMatchObject({
+        pathname: "/pricing",
+        views: 3,
+        metrics: {
+          lcp: { avg: 150, p50: 100, p75: 200, p95: 200, samples: 2 },
+          ttfb: { samples: 0 },
+        },
+      });
+      expect(d1.calls[7]?.sql).not.toContain("UNION ALL");
+    } finally {
+      d1.close();
+    }
+  });
+
+  it("keeps dimensions with other vitals but no samples for the requested metric", async () => {
+    const { env, d1 } = createSqlitePerformanceEnv();
+    try {
+      const insert = d1.database.prepare(
+        "INSERT INTO visits (visit_id, site_id, started_at, pathname, country, perf_lcp_ms, perf_fcp_ms) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?)",
+      );
+      insert.run(
+        "with-lcp",
+        siteId,
+        window.startMs + 60_000,
+        "/with-lcp",
+        "US",
+        100,
+        null,
+      );
+      insert.run(
+        "no-lcp",
+        siteId,
+        window.startMs + 120_000,
+        "/no-lcp",
+        "CA",
+        null,
+        200,
+      );
+      const allCountries = await queryPerformanceCountriesFromD1(
+        env,
+        siteId,
+        window,
+        EMPTY_FILTER_DOCUMENT,
+        5,
+      );
+      const focusedCountries = await queryPerformanceCountriesFromD1(
+        env,
+        siteId,
+        window,
+        EMPTY_FILTER_DOCUMENT,
+        5,
+        "lcp",
+      );
+      expect(
+        focusedCountries.map((row) => ({
+          country: row.country,
+          views: row.views,
+          lcp: row.metrics.lcp,
+        })),
+      ).toEqual(
+        allCountries.map((row) => ({
+          country: row.country,
+          views: row.views,
+          lcp: row.metrics.lcp,
+        })),
+      );
+      expect(
+        focusedCountries.find((row) => row.country === "CA")?.metrics.lcp,
+      ).toEqual({
+        avg: null,
+        p50: null,
+        p75: null,
+        p95: null,
+        samples: 0,
+      });
+      const allRoutes = await queryPerformanceRoutesFromD1(
+        env,
+        siteId,
+        window,
+        EMPTY_FILTER_DOCUMENT,
+        5,
+      );
+      const focusedRoutes = await queryPerformanceRoutesFromD1(
+        env,
+        siteId,
+        window,
+        EMPTY_FILTER_DOCUMENT,
+        5,
+        "lcp",
+      );
+      expect(
+        focusedRoutes.map((row) => ({
+          pathname: row.pathname,
+          views: row.views,
+          lcp: row.metrics.lcp,
+        })),
+      ).toEqual(
+        allRoutes.map((row) => ({
+          pathname: row.pathname,
+          views: row.views,
+          lcp: row.metrics.lcp,
+        })),
+      );
+      expect(
+        focusedRoutes.find((row) => row.pathname === "/no-lcp")?.metrics.lcp,
+      ).toEqual({
+        avg: null,
+        p50: null,
+        p75: null,
+        p95: null,
+        samples: 0,
+      });
+    } finally {
+      d1.close();
+    }
+  });
+
+  it("ranks top dimensions by all views before filtering metric samples", async () => {
+    const { env, d1 } = createSqlitePerformanceEnv();
+    try {
+      const insert = d1.database.prepare(
+        "INSERT INTO visits (visit_id, site_id, started_at, pathname, country, perf_lcp_ms, perf_cls) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      );
+      // Most popular dimension has no metrics and must not be backfilled.
+      for (let i = 0; i < 4; i++) {
+        insert.run(
+          "empty-" + i,
+          siteId,
+          window.startMs + i,
+          "/empty",
+          "US",
+          null,
+          null,
+        );
+      }
+      insert.run("top-metric", siteId, window.startMs, "/mixed", "CA", null, 0);
+      insert.run(
+        "top-lcp",
+        siteId,
+        window.startMs + 1,
+        "/mixed",
+        "CA",
+        120,
+        null,
+      );
+      insert.run(
+        "top-null",
+        siteId,
+        window.startMs + 2,
+        "/mixed",
+        "CA",
+        null,
+        null,
+      );
+      insert.run("outside-top", siteId, window.startMs, "/small", "GB", 999, 1);
+      insert.run(
+        "blank-country",
+        siteId,
+        window.startMs,
+        "/small",
+        " ",
+        100,
+        0.5,
+      );
+      for (const limit of [1, 2]) {
+        const routes = await queryPerformanceRoutesFromD1(
+          env,
+          siteId,
+          window,
+          EMPTY_FILTER_DOCUMENT,
+          limit,
+        );
+        const countries = await queryPerformanceCountriesFromD1(
+          env,
+          siteId,
+          window,
+          EMPTY_FILTER_DOCUMENT,
+          limit,
+        );
+        expect(routes.map((r) => [r.pathname, r.views])).toEqual(
+          limit === 1 ? [] : [["/mixed", 3]],
+        );
+        expect(countries.map((r) => [r.country, r.views])).toEqual(
+          limit === 1 ? [] : [["CA", 3]],
+        );
+        if (limit === 2) {
+          expect(routes[0]?.metrics.lcp).toEqual({
+            avg: 120,
+            p50: 120,
+            p75: 120,
+            p95: 120,
+            samples: 1,
+          });
+          expect(countries[0]?.metrics.cls).toEqual({
+            avg: 0,
+            p50: 0,
+            p75: 0,
+            p95: 0,
+            samples: 1,
+          });
+        }
+      }
+      await queryPerformanceRoutesFromD1(
+        env,
+        siteId,
+        window,
+        EMPTY_FILTER_DOCUMENT,
+        2,
+        "lcp",
+      );
+      await queryPerformanceCountriesFromD1(
+        env,
+        siteId,
+        window,
+        EMPTY_FILTER_DOCUMENT,
+        2,
+        "lcp",
+      );
+      expect(
+        d1.calls
+          .slice(-2)
+          .every(
+            (call) => !call.sql.includes("top_metric_visits AS MATERIALIZED"),
+          ),
+      ).toBe(true);
     } finally {
       d1.close();
     }
@@ -929,6 +1206,382 @@ describe("edge query performance D1 helpers", () => {
       error: { message: "Invalid time window" },
     });
     expect(prepare).not.toHaveBeenCalled();
+  });
+
+  it("uses compact uniform buckets for long all-metric trends without changing independent statistics", async () => {
+    const { env, d1 } = createSqlitePerformanceEnv();
+    const longWindow = {
+      ...window,
+      endExclusiveMs: window.startMs + 48 * 3600000,
+    };
+    try {
+      const insert = d1.database.prepare(
+        "INSERT INTO visits(visit_id,site_id,started_at,pathname,country,perf_ttfb_ms,perf_fcp_ms,perf_lcp_ms,perf_cls,perf_inp_ms) VALUES(?,?,?,'/','US',?,?,?,?,?)",
+      );
+      for (let i = 0; i < 100; i++) {
+        insert.run(
+          "compact-" + i,
+          siteId,
+          longWindow.startMs + i * 1700000,
+          i % 7,
+          i % 13,
+          i % 3 === 0 ? null : i % 11,
+          (i % 9) / 1000,
+          i % 4 === 0 ? null : i % 17,
+        );
+      }
+      insert.run(
+        "outside",
+        siteId,
+        longWindow.endExclusiveMs,
+        999,
+        999,
+        999,
+        999,
+        999,
+      );
+      const buckets = buildTimeBuckets(longWindow, "hour");
+      const compact = timeBucketCase(buckets, "started_at", {
+        compactUniform: true,
+      }).sql;
+      const original = timeBucketCase(buckets, "started_at").sql;
+      const baseline = {
+        ...env,
+        DB: {
+          prepare(sql: string) {
+            return d1.prepare(sql.replaceAll(compact, original));
+          },
+        } as unknown as D1Database,
+      };
+      const result = await queryAllPerformanceTrendsFromD1(
+        env,
+        siteId,
+        longWindow,
+        "hour",
+        EMPTY_FILTER_DOCUMENT,
+      );
+      expect(d1.calls[0]?.sql).toContain("CAST(started_at AS INTEGER)");
+      for (const metric of ["ttfb", "fcp", "lcp", "cls", "inp"] as const) {
+        const independent = await queryPerformanceTrendFromD1(
+          env,
+          siteId,
+          longWindow,
+          "hour",
+          EMPTY_FILTER_DOCUMENT,
+          metric,
+        );
+        expect(d1.calls.at(-1)?.sql).toContain(compact);
+        expect(result[metric]).toEqual(independent);
+        expect(independent).toEqual(
+          await queryPerformanceTrendFromD1(
+            baseline,
+            siteId,
+            longWindow,
+            "hour",
+            EMPTY_FILTER_DOCUMENT,
+            metric,
+          ),
+        );
+      }
+      const dashboard = await queryPerformanceDashboardFromD1(
+        env,
+        siteId,
+        longWindow,
+        "hour",
+        EMPTY_FILTER_DOCUMENT,
+        10,
+      );
+      expect(d1.calls.at(-1)?.sql).toContain(compact);
+      expect(dashboard).toEqual(
+        await queryPerformanceDashboardFromD1(
+          baseline,
+          siteId,
+          longWindow,
+          "hour",
+          EMPTY_FILTER_DOCUMENT,
+          10,
+        ),
+      );
+      expect(dashboard.trends).toEqual(result);
+    } finally {
+      d1.close();
+    }
+  });
+
+  it("matches exact nearest ranks at percentile boundaries, ties and sparse samples", async () => {
+    const { env, d1 } = createSqlitePerformanceEnv();
+    try {
+      const insert = d1.database.prepare(
+        "INSERT INTO visits (visit_id, site_id, started_at, pathname, country, perf_ttfb_ms, perf_fcp_ms, perf_lcp_ms, perf_cls, perf_inp_ms) VALUES (?, ?, ?, '/', 'US', ?, ?, ?, ?, ?)",
+      );
+      const ttfb = Array.from({ length: 20 }, (_, i) => i + 1);
+      const fcp = Array.from({ length: 20 }, (_, i) => Math.floor(i / 4));
+      const lcp = Array.from({ length: 20 }, (_, i) => (i < 19 ? i + 1 : null));
+      const cls = Array.from({ length: 20 }, (_, i) => (i < 3 ? 0 : null));
+      for (let i = 0; i < 20; i++) {
+        insert.run(
+          "rank-" + i,
+          siteId,
+          window.startMs + i,
+          ttfb[i]!,
+          fcp[i]!,
+          lcp[i]!,
+          cls[i]!,
+          null,
+        );
+      }
+      const summaries = await queryPerformanceSummariesFromD1(
+        env,
+        siteId,
+        window,
+        EMPTY_FILTER_DOCUMENT,
+      );
+      expect(summaries).toEqual({
+        ttfb: { avg: 10.5, p50: 10, p75: 15, p95: 19, samples: 20 },
+        fcp: { avg: 2, p50: 2, p75: 3, p95: 4, samples: 20 },
+        lcp: { avg: 10, p50: 10, p75: 15, p95: 19, samples: 19 },
+        cls: { avg: 0, p50: 0, p75: 0, p95: 0, samples: 3 },
+        inp: { avg: null, p50: null, p75: null, p95: null, samples: 0 },
+      });
+      const dashboard = await queryPerformanceDashboardFromD1(
+        env,
+        siteId,
+        window,
+        "hour",
+        EMPTY_FILTER_DOCUMENT,
+        10,
+      );
+      expect(dashboard.summaries).toEqual(summaries);
+    } finally {
+      d1.close();
+    }
+  });
+
+  it("prunes entirely missing metrics before materializing summary and trend inputs", async () => {
+    const { env, d1 } = createSqlitePerformanceEnv();
+    try {
+      const insert = d1.database.prepare(
+        "INSERT INTO visits (visit_id, site_id, started_at, pathname, country, perf_lcp_ms, perf_cls) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      );
+      insert.run("null", siteId, window.startMs, "/first", "US", null, null);
+      insert.run("zero", siteId, window.startMs + 1, "/first", "US", null, 0);
+      insert.run("lcp", siteId, window.startMs + 2, "/first", "US", 120, null);
+      insert.run(
+        "other-country",
+        siteId,
+        window.startMs + 3,
+        "/first",
+        "CA",
+        900,
+        0.5,
+      );
+      insert.run(
+        "outside",
+        siteId,
+        window.endExclusiveMs,
+        "/first",
+        "US",
+        999,
+        1,
+      );
+      const filters = filterFixture({ country: "US" });
+      const summary = await queryPerformanceSummariesFromD1(
+        env,
+        siteId,
+        window,
+        filters,
+      );
+      const trends = await queryAllPerformanceTrendsFromD1(
+        env,
+        siteId,
+        window,
+        "hour",
+        filters,
+      );
+      expect(summary.lcp).toEqual({
+        avg: 120,
+        p50: 120,
+        p75: 120,
+        p95: 120,
+        samples: 1,
+      });
+      expect(summary.cls).toEqual({
+        avg: 0,
+        p50: 0,
+        p75: 0,
+        p95: 0,
+        samples: 1,
+      });
+      expect(summary.inp.samples).toBe(0);
+      expect(trends.lcp).toEqual([
+        {
+          bucket: 0,
+          timestampMs: Date.UTC(2026, 0, 2, 1),
+          avg: 120,
+          p50: 120,
+          p75: 120,
+          p95: 120,
+          samples: 1,
+        },
+      ]);
+      expect(trends.cls[0]?.samples).toBe(1);
+      expect(trends.cls[0]?.p95).toBe(0);
+      expect(trends.inp).toEqual([]);
+      for (const call of d1.calls) {
+        expect(call.sql).toMatch(
+          /(?:filtered_visits|bucketed_visits) AS MATERIALIZED \([\s\S]*?\(perf_ttfb_ms IS NOT NULL OR perf_fcp_ms IS NOT NULL OR perf_lcp_ms IS NOT NULL OR perf_cls IS NOT NULL OR perf_inp_ms IS NOT NULL\)\s*\)(?:,|\s*SELECT)/,
+        );
+      }
+      // The dashboard still counts all eligible views, including null metrics.
+      const dashboard = await queryPerformanceDashboardFromD1(
+        env,
+        siteId,
+        window,
+        "hour",
+        filters,
+        10,
+      );
+      expect(dashboard.summaries).toEqual(summary);
+      expect(dashboard.trends).toEqual(trends);
+      expect(dashboard.routes[0]?.views).toBe(3);
+    } finally {
+      d1.close();
+    }
+  });
+
+  it("keeps dashboard percentiles and sample counts identical to independent readers", async () => {
+    const { env, d1 } = createSqlitePerformanceEnv();
+    try {
+      const insert = d1.database.prepare(`
+        INSERT INTO visits (
+          visit_id, site_id, started_at, pathname, country,
+          perf_ttfb_ms, perf_fcp_ms, perf_lcp_ms, perf_cls, perf_inp_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      for (let index = 0; index < 39; index++) {
+        insert.run(
+          "dashboard-" + index,
+          siteId,
+          window.startMs + index * 120000,
+          index % 3 === 0 ? "/second" : "/first",
+          index % 2 === 0 ? "US" : "CA",
+          index % 6 === 0 ? null : 10 * (index % 5),
+          index % 3 === 0 ? null : index * 5,
+          index % 4 === 0 ? null : index * 20,
+          index % 2 === 0 ? 0 : 0.125,
+          index % 7 === 0 ? 0 : null,
+        );
+      }
+      insert.run(
+        "null-metrics",
+        siteId,
+        window.startMs,
+        "/first",
+        "US",
+        null,
+        null,
+        null,
+        null,
+        null,
+      );
+      // Empty countries must not appear in the country rollup, but their
+      // observations still contribute to the page and global metrics.
+      insert.run(
+        "missing-country",
+        siteId,
+        window.startMs + 1,
+        "/other",
+        " ",
+        10,
+        null,
+        100,
+        0,
+        null,
+      );
+      insert.run(
+        "outside-window",
+        siteId,
+        window.endExclusiveMs,
+        "/first",
+        "US",
+        1,
+        1,
+        1,
+        1,
+        1,
+      );
+      const dashboard = await queryPerformanceDashboardFromD1(
+        env,
+        siteId,
+        window,
+        "hour",
+        EMPTY_FILTER_DOCUMENT,
+        1,
+      );
+      expect(d1.calls).toHaveLength(1);
+      const sql = d1.calls[0]?.sql ?? "";
+      expect(sql).not.toContain("_thresholds AS");
+      expect(sql.match(/CUME_DIST\(\) OVER/g)).toHaveLength(4);
+      expect(sql).not.toContain("JOIN summary_ordered_values");
+      expect(sql).toContain(
+        "WHERE metric_visits.pathname IN (SELECT pathname FROM path_views)",
+      );
+      expect(sql).toContain("WHERE metric_visits.country != ''");
+      expect(sql).toContain(
+        "JOIN path_views ON path_views.pathname = route_rows.pathname",
+      );
+      expect(sql).toContain(
+        "JOIN country_views ON country_views.country = country_rows.country",
+      );
+      expect(sql).not.toContain(
+        "JOIN path_views ON path_views.pathname = ordered.pathname",
+      );
+      expect(sql).not.toContain(
+        "JOIN country_views ON country_views.country = ordered.country",
+      );
+      expect(dashboard.summaries).toEqual(
+        await queryPerformanceSummariesFromD1(
+          env,
+          siteId,
+          window,
+          EMPTY_FILTER_DOCUMENT,
+        ),
+      );
+      expect(dashboard.trends).toEqual(
+        await queryAllPerformanceTrendsFromD1(
+          env,
+          siteId,
+          window,
+          "hour",
+          EMPTY_FILTER_DOCUMENT,
+        ),
+      );
+      expect(dashboard.routes).toEqual(
+        await queryPerformanceRoutesFromD1(
+          env,
+          siteId,
+          window,
+          EMPTY_FILTER_DOCUMENT,
+          1,
+        ),
+      );
+      const expectedCountries = await queryPerformanceCountriesFromD1(
+        env,
+        siteId,
+        window,
+        EMPTY_FILTER_DOCUMENT,
+        10,
+      );
+      expect(dashboard.countries).toHaveLength(expectedCountries.length);
+      expect(
+        new Map(dashboard.countries.map((row) => [row.country, row])),
+      ).toEqual(new Map(expectedCountries.map((row) => [row.country, row])));
+      expect(dashboard.summaries.cls.p50).toBe(0);
+      expect(dashboard.summaries.inp.p95).toBe(0);
+      expect(dashboard.routes[0]?.views).toBe(27);
+    } finally {
+      d1.close();
+    }
   });
 
   it("serves the performance dashboard with one shared D1 statement", async () => {

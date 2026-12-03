@@ -33,7 +33,7 @@ vi.mock("@noble/hashes/argon2.js", () => ({
 const FIXED_TIME = 1_800_000_000;
 const databases = new Set<DatabaseSync>();
 const userColumns =
-  "id,username,email,name,password_hash,system_role,timezone,preferred_locale,created_at,updated_at";
+  "id,username,email,name,password_hash,system_role,preferences_json,created_at,updated_at";
 
 function createFixture(
   options: { seedUsers?: boolean; seedGroups?: boolean } = {},
@@ -44,7 +44,7 @@ function createFixture(
 
   if (options.seedUsers !== false) {
     const insertUser = database.prepare(
-      "INSERT INTO users (id,email,name,username,system_role,timezone,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
+      "INSERT INTO users (id,email,name,username,system_role,preferences_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
     );
     insertUser.run(
       "actor",
@@ -52,7 +52,7 @@ function createFixture(
       "Operator",
       "MixedCase",
       "admin",
-      "UTC",
+      JSON.stringify({ timeZone: "UTC" }),
       10,
       10,
     );
@@ -62,7 +62,7 @@ function createFixture(
       "Other Owner",
       "owner2",
       "user",
-      "UTC",
+      JSON.stringify({ timeZone: "UTC" }),
       20,
       20,
     );
@@ -403,7 +403,7 @@ describe("admin auth Typed DAL differential checks", () => {
     expectIndexSearch(plan, "sqlite_autoindex_team_members_1");
   });
 
-  it("matches all session groups and keeps the non-admin query count", async () => {
+  it("matches all session groups in one indexed query", async () => {
     const { database, env, trace } = createFixture();
     const admin = legacyById(database, "actor");
     if (!admin) throw new Error("test actor missing");
@@ -411,14 +411,21 @@ describe("admin auth Typed DAL differential checks", () => {
     await expect(teamGroupsForSession(env, actorFor(admin))).resolves.toEqual(
       legacyTeamGroups(database, actorFor(admin)),
     );
-    expect(trace.preparedSql).toHaveLength(4);
+    expect(trace.preparedSql).toHaveLength(1);
 
     trace.preparedSql.length = 0;
     trace.bindings.length = 0;
     await expect(
       teamGroupsForSession(env, actorFor(admin, false)),
     ).resolves.toEqual(legacyTeamGroups(database, actorFor(admin, false)));
-    expect(trace.preparedSql).toHaveLength(3);
+    expect(trace.preparedSql).toHaveLength(1);
+    const plan = explainQueryPlan(database, {
+      sql: trace.preparedSql[0]!,
+      bindings: trace.bindings[0]!,
+    });
+    expectIndexSearch(plan, "idx_teams_owner_user");
+    expectIndexSearch(plan, "idx_team_members_user");
+    expectIndexSearch(plan, "idx_sites_team");
   });
 
   it("matches existing-team owner upsert and keeps it to two statements", async () => {
@@ -512,7 +519,7 @@ describe("admin auth Typed DAL differential checks", () => {
       for (const fixture of [typed, legacy]) {
         fixture.database
           .prepare(
-            "INSERT INTO users (id,email,name,username,system_role,timezone,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
+            "INSERT INTO users (id,email,name,username,system_role,preferences_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
           )
           .run(
             "existing",
@@ -520,7 +527,7 @@ describe("admin auth Typed DAL differential checks", () => {
             "Old Admin",
             "ADMIN",
             "user",
-            "UTC",
+            JSON.stringify({ timeZone: "UTC" }),
             20,
             20,
           );

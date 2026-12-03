@@ -1,2 +1,3 @@
 #!/bin/sh
-npm run check:verify
+set -e
+node scripts/check-repository-policy.mjs --pre-push "$@"

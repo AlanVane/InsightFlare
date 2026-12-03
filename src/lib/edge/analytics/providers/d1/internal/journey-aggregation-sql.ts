@@ -1,17 +1,26 @@
+import type { SessionListSortKey, VisitorListSortKey } from "./core";
+
 interface VisitorAggregationOptions {
+  pageSortKey?: VisitorListSortKey;
   searchWhere?: string;
   browserVersionExpression?: string;
   orderBy: string;
   cursorWhere?: string;
   limitOffset?: string;
+  pageFirst?: boolean;
+  pagePresenceDetailsCte?: string;
 }
 
 interface SessionAggregationOptions {
+  pageSortKey?: SessionListSortKey;
   searchWhere?: string;
   browserVersionExpression?: string;
   orderBy: string;
   cursorWhere?: string;
   limitOffset?: string;
+  pageFirst?: boolean;
+  pageDetailsCte?: string;
+  pagePresenceCounts?: boolean;
 }
 
 export interface ScopedFactsSqlOptions {
@@ -25,9 +34,42 @@ export interface ScopedFactsSqlOptions {
  * here makes the fact predicates use the same duration/views/events/bounce
  * semantics as the journey session list.
  */
-export function buildSessionFactsSql(options: ScopedFactsSqlOptions): string {
+export function buildSessionFactsSql(
+  options: ScopedFactsSqlOptions,
+  shared = false,
+): string {
   const visits = options.visitsRelation;
   const events = options.eventsRelation;
+  if (shared) {
+    // The separate path can be cheaper for selective event-count predicates.
+    // The shared path preserves event-only entities and site-local identities.
+    return `
+scope_session_totals AS (
+  SELECT site_pk, site_id, session_id,
+    SUM(duration) AS duration, SUM(views) AS views, SUM(events) AS events
+  FROM (
+    SELECT site_pk, site_id, session_id,
+      SUM(COALESCE(duration_ms, 0)) AS duration, COUNT(*) AS views, 0 AS events
+    FROM ${visits}
+    WHERE TRIM(COALESCE(session_id, '')) != ''
+    GROUP BY site_pk, site_id, session_id
+    UNION ALL
+    SELECT site_pk, site_id, session_id, 0, 0, COUNT(*)
+    FROM ${events}
+    WHERE TRIM(COALESCE(session_id, '')) != ''
+    GROUP BY site_pk, site_id, session_id
+  )
+  GROUP BY site_pk, site_id, session_id
+),
+scope_session_facts AS (
+  SELECT site_pk, site_id, session_id,
+    CASE WHEN site_pk IS NOT NULL AND site_id IS NOT NULL THEN duration ELSE 0 END AS session_duration_ms,
+    CASE WHEN site_pk IS NOT NULL AND site_id IS NOT NULL THEN views ELSE 0 END AS session_views,
+    CASE WHEN site_pk IS NOT NULL AND site_id IS NOT NULL THEN events ELSE 0 END AS session_events,
+    CASE WHEN site_pk IS NOT NULL AND site_id IS NOT NULL AND views = 1 THEN 1 ELSE 0 END AS session_bounce
+  FROM scope_session_totals
+)`;
+  }
   return `
 scope_session_visit_facts AS (
   SELECT
@@ -80,9 +122,34 @@ scope_session_facts AS (
  * sessions represented only by an in-window event, matching the existing
  * event-only journey expansion.
  */
-export function buildVisitorFactsSql(options: ScopedFactsSqlOptions): string {
+export function buildVisitorFactsSql(
+  options: ScopedFactsSqlOptions,
+  shared = false,
+): string {
   const visits = options.visitsRelation;
   const events = options.eventsRelation;
+  if (shared) {
+    // Keep exact distinct sessions across both observation types, including
+    // sessions represented only by an event. UNION ALL retains event counts.
+    return `
+scope_visitor_facts AS (
+  SELECT site_pk, site_id, visitor_id,
+    COUNT(DISTINCT CASE WHEN site_pk IS NOT NULL AND site_id IS NOT NULL
+      AND TRIM(COALESCE(session_id, '')) != '' THEN session_id END) AS visitor_sessions,
+    COUNT(CASE WHEN site_pk IS NOT NULL AND site_id IS NOT NULL AND is_visit = 1 THEN 1 END) AS visitor_views,
+    COUNT(CASE WHEN site_pk IS NOT NULL AND site_id IS NOT NULL AND is_visit = 0 THEN 1 END) AS visitor_events
+  FROM (
+    SELECT site_pk, site_id, visitor_id, session_id, 1 AS is_visit
+    FROM ${visits}
+    WHERE TRIM(COALESCE(visitor_id, '')) != ''
+    UNION ALL
+    SELECT site_pk, site_id, visitor_id, session_id, 0 AS is_visit
+    FROM ${events}
+    WHERE TRIM(COALESCE(visitor_id, '')) != ''
+  )
+  GROUP BY site_pk, site_id, visitor_id
+)`;
+  }
   return `
 scope_visitor_visit_facts AS (
   SELECT site_pk, site_id, visitor_id, COUNT(*) AS visitor_views
@@ -144,6 +211,64 @@ scope_visitor_facts AS (
 }
 
 /**
+ * The list sort keys are all aggregate metrics. Resolve the exact page
+ * (including the look-ahead row and cursor) before computing first/latest
+ * attributes, identity ranking, coordinates and custom-event counts.
+ * Detail readers continue to use the unpaged aggregation.
+ */
+function buildPageEntityCtes(
+  options: VisitorAggregationOptions | SessionAggregationOptions,
+  entity: "visitor" | "session",
+  factsRelation: "filtered_visits" | "page_facts" = "filtered_visits",
+  presenceCounts = false,
+): string {
+  if (!options.pageFirst) return "";
+  const id = entity === "visitor" ? "visitor_id" : "session_id";
+  const alias = entity === "visitor" ? "vm" : "sm";
+  const key = entity === "visitor" ? "visitorId" : "sessionId";
+  // The first page only needs the primary sort and its stable time tie-break.
+  // Full metrics are still calculated from the selected entities below.
+  const sortKey = options.pageSortKey;
+  const allMetrics =
+    entity === "visitor"
+      ? {
+          firstSeenAt: "MIN(started_at) AS firstSeenAt",
+          lastSeenAt: "MAX(started_at) AS lastSeenAt",
+          views:
+            "COUNT(CASE WHEN is_visit_observation = 1 THEN 1 END) AS views",
+          sessions:
+            "COUNT(DISTINCT CASE WHEN session_id != '' THEN session_id ELSE NULL END) AS sessions",
+        }
+      : {
+          startedAt: "MIN(started_at) AS startedAt",
+          durationMs: "SUM(COALESCE(duration_ms, 0)) AS totalDurationMs",
+          views:
+            "COUNT(CASE WHEN is_visit_observation = 1 THEN 1 END) AS views",
+        };
+  const tieBreak = entity === "visitor" ? "lastSeenAt" : "startedAt";
+  const metrics = Object.entries(allMetrics)
+    .filter(([key]) => !sortKey || key === sortKey || key === tieBreak)
+    .map(([, expression]) => expression)
+    .join(",\n      ");
+  return `
+page_metrics AS NOT MATERIALIZED (
+  SELECT fv.${id}, ${presenceCounts ? "COALESCE(MIN(CASE WHEN is_visit=1 THEN started_at END), MIN(CASE WHEN is_visit=0 AND TRIM(fv.session_id) != '' THEN started_at END)) AS startedAt, MAX(is_visit) AS hasVisit, COUNT(CASE WHEN is_visit=0 THEN 1 END) AS events" : metrics}
+  FROM ${factsRelation} fv
+  WHERE fv.${id} != ''
+  ${options.searchWhere ?? ""}
+  GROUP BY fv.${id}${presenceCounts ? " HAVING MAX(is_visit)=1 OR TRIM(fv.session_id) != ''" : ""}
+),
+page_entities AS MATERIALIZED (
+  SELECT ${alias}.${id} AS ${key}${presenceCounts ? ", sm.hasVisit, sm.events" : ""}
+  FROM page_metrics ${alias}
+  WHERE 1 = 1
+  ${options.cursorWhere ?? ""}
+  ORDER BY ${options.orderBy}
+  ${options.limitOffset ?? ""}
+),
+`;
+}
+/**
  * Builds the shared set-based visitor aggregation used by list and detail
  * queries. Ranking once lets the aggregate pick first/last values without a
  * correlated ORDER BY/LIMIT subquery for every output row.
@@ -152,8 +277,32 @@ export function buildVisitorAggregationSql(
   options: VisitorAggregationOptions,
 ): string {
   const browserVersion = options.browserVersionExpression ?? "browser_version";
+  // The unfiltered single-site page uses visit timestamps when any visit
+  // exists. Event-only visitors use event timestamps instead; all events
+  // contribute to the count, including legacy whitespace IDs with visits.
+  const pageCtes = options.pagePresenceDetailsCte
+    ? `
+page_metrics AS NOT MATERIALIZED (
+  SELECT fv.visitor_id,
+    COALESCE(MAX(CASE WHEN is_visit=1 THEN started_at END), MAX(CASE WHEN is_visit=0 AND TRIM(fv.visitor_id) != '' THEN started_at END)) AS lastSeenAt,
+    MAX(is_visit) AS hasVisit,
+    COUNT(CASE WHEN is_visit=0 THEN 1 END) AS events
+  FROM page_facts fv
+  WHERE fv.visitor_id != ''
+  GROUP BY fv.visitor_id HAVING MAX(is_visit)=1 OR TRIM(fv.visitor_id) != ''
+),
+page_entities AS MATERIALIZED (
+  SELECT vm.visitor_id AS visitorId, vm.hasVisit, vm.events
+  FROM page_metrics vm
+  WHERE 1 = 1
+  ORDER BY ${options.orderBy}
+  ${options.limitOffset ?? ""}
+),
+${options.pagePresenceDetailsCte},
+`
+    : buildPageEntityCtes(options, "visitor");
   return `
-ranked_visits AS (
+${pageCtes}ranked_visits AS (
   SELECT
     fv.*,
     ROW_NUMBER() OVER (
@@ -174,6 +323,7 @@ ranked_visits AS (
   FROM filtered_visits fv
   WHERE fv.visitor_id != ''
   ${options.searchWhere ?? ""}
+  ${options.pageFirst ? "AND fv.visitor_id IN (SELECT visitorId FROM page_entities)" : ""}
 ),
 visitor_metrics AS (
   SELECT
@@ -201,12 +351,16 @@ visitor_metrics AS (
   FROM ranked_visits
   GROUP BY visitor_id
 ),
-event_counts AS (
+${
+  options.pagePresenceDetailsCte
+    ? "event_counts AS (SELECT visitorId AS visitor_id,events FROM page_entities)"
+    : `event_counts AS (
   SELECT visitor_id, COUNT(*) AS events
   FROM event_source
-  WHERE visitor_id != ''
+  WHERE ${options.pageFirst ? "visitor_id IN (SELECT visitorId FROM page_entities)" : "visitor_id != ''"}
   GROUP BY visitor_id
-)
+)`
+}
 SELECT
   vm.visitor_id AS visitorId,
   COALESCE(vm.sessionId, '') AS sessionId,
@@ -233,9 +387,9 @@ SELECT
 FROM visitor_metrics vm
 LEFT JOIN event_counts ec ON ec.visitor_id = vm.visitor_id
 WHERE 1 = 1
-${options.cursorWhere ?? ""}
+${options.pageFirst ? "" : (options.cursorWhere ?? "")}
 ORDER BY ${options.orderBy}
-${options.limitOffset ?? ""}
+${options.pageFirst ? "" : (options.limitOffset ?? "")}
 `;
 }
 
@@ -248,18 +402,42 @@ export function buildSessionAggregationSql(
   options: SessionAggregationOptions,
 ): string {
   const browserVersion = options.browserVersionExpression ?? "browser_version";
+  const validCoordinates =
+    "latitude IS NOT NULL AND longitude IS NOT NULL AND ABS(latitude)<=90 AND ABS(longitude)<=180";
+  // A paged list can compute both ends from the ascending rank and fold
+  // its first valid coordinate pair into the same aggregate. Keep the
+  // established detail/unpaged path as an independent ordering oracle.
+  const latestWitness = options.pageFirst
+    ? "first_rank = last_rank"
+    : "latest_rank = 1";
   return `
-ranked_visits AS (
+${buildPageEntityCtes(options, "session", options.pageDetailsCte ? "page_facts" : "filtered_visits", options.pagePresenceCounts)}${options.pageDetailsCte ? options.pageDetailsCte + ",\n" : ""}ranked_visits AS (
   SELECT
-    fv.*,
+    fv.*,${
+      options.pageFirst
+        ? `
+    ROW_NUMBER() OVER (
+      PARTITION BY fv.session_id
+      ORDER BY CASE WHEN ${validCoordinates} THEN 0 ELSE 1 END, started_at ASC, visit_id ASC
+    ) AS geo_rank,`
+        : ""
+    }
     ROW_NUMBER() OVER (
       PARTITION BY fv.session_id
       ORDER BY fv.started_at ASC, fv.visit_id ASC
     ) AS first_rank,
-    ROW_NUMBER() OVER (
+    ${
+      options.pageFirst
+        ? `COUNT(*) OVER (
+      PARTITION BY fv.session_id
+      ORDER BY fv.started_at ASC, fv.visit_id ASC
+      ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+    ) AS last_rank`
+        : `ROW_NUMBER() OVER (
       PARTITION BY fv.session_id
       ORDER BY fv.started_at DESC, fv.visit_id DESC
-    ) AS latest_rank,
+    ) AS latest_rank`
+    },
     ROW_NUMBER() OVER (
       PARTITION BY fv.session_id
       ORDER BY
@@ -270,8 +448,12 @@ ranked_visits AS (
   FROM filtered_visits fv
   WHERE fv.session_id != ''
   ${options.searchWhere ?? ""}
+  ${options.pageFirst ? "AND fv.session_id IN (SELECT sessionId FROM page_entities)" : ""}
 ),
-geo_ranked AS (
+${
+  options.pageFirst
+    ? ""
+    : `geo_ranked AS (
   SELECT
     session_id,
     latitude,
@@ -286,10 +468,17 @@ geo_ranked AS (
     AND ABS(latitude) <= 90
     AND ABS(longitude) <= 180
 ),
-session_metrics AS (
+`
+}session_metrics AS (
   SELECT
     session_id,
-    MAX(CASE WHEN first_rank = 1 THEN visitor_id END) AS visitorId,
+    MAX(CASE WHEN first_rank = 1 THEN visitor_id END) AS visitorId,${
+      options.pageFirst
+        ? `
+    MAX(CASE WHEN geo_rank = 1 AND ${validCoordinates} THEN latitude END) AS latitude,
+    MAX(CASE WHEN geo_rank = 1 AND ${validCoordinates} THEN longitude END) AS longitude,`
+        : ""
+    }
     MAX(CASE WHEN identity_rank = 1 THEN user_id END) AS userId,
     MAX(CASE WHEN identity_rank = 1 THEN user_name END) AS userName,
     MIN(started_at) AS startedAt,
@@ -299,7 +488,7 @@ session_metrics AS (
     COUNT(CASE WHEN is_visit_observation = 1 THEN 1 END) AS views,
     CASE WHEN COUNT(CASE WHEN is_visit_observation = 1 THEN 1 END) = 1 THEN 1 ELSE 0 END AS bounce,
     MAX(CASE WHEN first_rank = 1 THEN pathname END) AS entryPath,
-    MAX(CASE WHEN latest_rank = 1 THEN pathname END) AS exitPath,
+    MAX(CASE WHEN ${latestWitness} THEN pathname END) AS exitPath,
     MAX(CASE WHEN first_rank = 1 THEN referrer_host END) AS referrerHost,
     MAX(CASE WHEN first_rank = 1 THEN referrer_url END) AS referrerUrl,
     MAX(CASE WHEN first_rank = 1 THEN country END) AS country,
@@ -316,17 +505,25 @@ session_metrics AS (
   FROM ranked_visits
   GROUP BY session_id
 ),
-event_counts AS (
+${
+  options.pagePresenceCounts
+    ? "event_counts AS (SELECT sessionId AS session_id, events FROM page_entities)"
+    : `event_counts AS (
   SELECT session_id, COUNT(*) AS events
   FROM event_source
-  WHERE session_id != ''
+  WHERE ${options.pageFirst ? "session_id IN (SELECT sessionId FROM page_entities)" : "session_id != ''"}
   GROUP BY session_id
-),
+)`
+}${
+    options.pageFirst
+      ? ""
+      : `,
 geo_first AS (
   SELECT session_id, latitude, longitude
   FROM geo_ranked
   WHERE geo_rank = 1
-)
+)`
+  }
 SELECT
   sm.session_id AS sessionId,
   COALESCE(sm.visitorId, '') AS visitorId,
@@ -347,8 +544,8 @@ SELECT
   COALESCE(sm.region, '') AS region,
   COALESCE(sm.regionCode, '') AS regionCode,
   COALESCE(sm.city, '') AS city,
-  gf.latitude,
-  gf.longitude,
+  ${options.pageFirst ? "sm" : "gf"}.latitude,
+  ${options.pageFirst ? "sm" : "gf"}.longitude,
   COALESCE(sm.browser, '') AS browser,
   COALESCE(sm.browserVersion, '') AS browserVersion,
   COALESCE(sm.os, '') AS os,
@@ -358,10 +555,10 @@ SELECT
   sm.screenHeight
 FROM session_metrics sm
 LEFT JOIN event_counts ec ON ec.session_id = sm.session_id
-LEFT JOIN geo_first gf ON gf.session_id = sm.session_id
+${options.pageFirst ? "" : "LEFT JOIN geo_first gf ON gf.session_id = sm.session_id"}
 WHERE 1 = 1
-${options.cursorWhere ?? ""}
+${options.pageFirst ? "" : (options.cursorWhere ?? "")}
 ORDER BY ${options.orderBy}
-${options.limitOffset ?? ""}
+${options.pageFirst ? "" : (options.limitOffset ?? "")}
 `;
 }

@@ -1,5 +1,6 @@
 import { argon2id } from "@noble/hashes/argon2.js";
 
+import { readAccountPreferences } from "@/lib/account-preferences";
 import { toTeamRole } from "@/lib/dashboard/permissions";
 import {
   aggregate,
@@ -12,11 +13,10 @@ import {
   createD1DatabaseClient,
   eq as queryEq,
   filter,
-  inList,
   insert,
+  inSubquery,
   join,
   limit,
-  neq,
   onConflictDoUpdate,
   or,
   param,
@@ -25,6 +25,7 @@ import {
   scan,
   schema,
   sort,
+  union,
   unixepoch,
   update,
 } from "@/lib/db";
@@ -32,9 +33,9 @@ import type { AnyExpression, SqlExpression } from "@/lib/db/query/expression";
 import type { Relation } from "@/lib/db/query/plan";
 import { uniqueTeamSlug } from "@/lib/edge/admin/access";
 import { requireSession } from "@/lib/edge/auth/session-auth";
+import { memoizeRequestRead } from "@/lib/edge/runtime/request-read-cache";
 import type { Env } from "@/lib/edge/types";
 import { clampString } from "@/lib/edge/utils";
-import { isValidLocale } from "@/lib/i18n/config";
 import { una } from "@/lib/response";
 
 export type UserRow = {
@@ -44,8 +45,7 @@ export type UserRow = {
   name: string | null;
   password_hash: string | null;
   system_role: string;
-  timezone: string;
-  preferred_locale?: string | null;
+  preferences_json: string;
   created_at: number;
   updated_at: number;
 };
@@ -91,8 +91,7 @@ function userQuery() {
     name: users.columns.name,
     password_hash: users.columns.password_hash,
     system_role: users.columns.system_role,
-    timezone: users.columns.timezone,
-    preferred_locale: users.columns.preferred_locale,
+    preferences_json: users.columns.preferences_json,
     created_at: users.columns.created_at,
     updated_at: users.columns.updated_at,
   });
@@ -277,17 +276,21 @@ export async function verifyPassword(
   return false;
 }
 
-export const toPublicUser = (u: UserRow) => ({
-  id: u.id,
-  username: u.username,
-  email: u.email,
-  name: u.name || "",
-  systemRole: u.system_role === "admin" ? "admin" : "user",
-  timeZone: u.timezone || "",
-  preferredLocale: isValidLocale(u.preferred_locale) ? u.preferred_locale : "",
-  createdAt: u.created_at,
-  updatedAt: u.updated_at,
-});
+export const toPublicUser = (u: UserRow) => {
+  const preferences = readAccountPreferences(u.preferences_json);
+  return {
+    id: u.id,
+    username: u.username,
+    email: u.email,
+    name: u.name || "",
+    systemRole: u.system_role === "admin" ? "admin" : "user",
+    timeZone: preferences.timeZone,
+    preferredLocale: preferences.preferredLocale,
+    preferences,
+    createdAt: u.created_at,
+    updatedAt: u.updated_at,
+  };
+};
 
 export async function byId(env: Env, id: string): Promise<UserRow | null> {
   const users = userQuery();
@@ -452,13 +455,15 @@ export async function requireActor(
   env: Env,
   req: Request,
 ): Promise<Actor | Response> {
-  const session = await requireSession(req, env);
-  if (!session) return una();
-  const uid = clampString(session.userId, 120);
-  if (!uid) return una();
-  const user = await byId(env, uid);
-  if (!user) return una("User not found");
-  return { user, isAdmin: user.system_role === "admin" };
+  return memoizeRequestRead(req, "auth:actor", async () => {
+    const session = await requireSession(req, env);
+    if (!session) return una();
+    const uid = clampString(session.userId, 120);
+    if (!uid) return una();
+    const user = await byId(env, uid);
+    if (!user) return una("User not found");
+    return { user, isAdmin: user.system_role === "admin" };
+  });
 }
 
 export async function teamsFor(
@@ -551,134 +556,71 @@ export async function teamGroupsForSession(
   const userId = actor.user.id;
   const teams = scan(schema.teams);
   const members = scan(schema.team_members);
-  const createdJoined = join(
+  // For normal users, construct a small index-backed set of authorized team
+  // IDs before the counts. Admins need all teams, so skip the extra set.
+  const owned = filter(
     teams,
+    queryEq(teams.columns.owner_user_id, param(userId)),
+  );
+  const memberships = filter(
+    members,
+    queryEq(members.columns.user_id, param(userId)),
+  );
+  const ownedIds = project(owned, { id: owned.columns.id });
+  const memberIds = project(memberships, { id: memberships.columns.team_id });
+  const authorizedTeams = actor.isAdmin
+    ? teams
+    : filter(teams, inSubquery(teams.columns.id, union(ownedIds, memberIds)));
+  const joined = join(
+    authorizedTeams,
     members,
     and(
-      queryEq(teams.columns.id, members.columns.team_id),
+      queryEq(authorizedTeams.columns.id, members.columns.team_id),
       queryEq(members.columns.user_id, param(userId)),
     ),
     "left",
   );
-  const createdMatching = filter(
-    createdJoined,
-    queryEq(createdJoined.columns.left_owner_user_id, param(userId)),
-  );
-  const createdSelected = project(createdMatching, {
-    id: createdMatching.columns.left_id,
-    name: createdMatching.columns.left_name,
-    slug: createdMatching.columns.left_slug,
-    ownerUserId: createdMatching.columns.left_owner_user_id,
-    createdAt: createdMatching.columns.left_created_at,
-    updatedAt: createdMatching.columns.left_updated_at,
-    membershipRole: coalesce(
-      createdMatching.columns.right_role,
-      param("owner"),
-    ),
-    siteCount: siteCountFor(createdMatching.columns.left_id),
-    memberCount: memberCountFor(createdMatching.columns.left_id),
+  const selected = project(joined, {
+    id: joined.columns.left_id,
+    name: joined.columns.left_name,
+    slug: joined.columns.left_slug,
+    ownerUserId: joined.columns.left_owner_user_id,
+    createdAt: joined.columns.left_created_at,
+    updatedAt: joined.columns.left_updated_at,
+    membershipRole: joined.columns.right_role,
+    siteCount: siteCountFor(joined.columns.left_id),
+    memberCount: memberCountFor(joined.columns.left_id),
   });
-  const createdRows = await database(env).all(
-    compileD1Query(orderedTeams(createdSelected), { tag: "admin.sites.all" }),
+  const { results } = await database(env).all(
+    compileD1Query(orderedTeams(selected), { tag: "admin.sites.all" }),
   );
-
-  const managedJoined = join(
-    teams,
-    members,
-    queryEq(teams.columns.id, members.columns.team_id),
-  );
-  const managedMatching = filter(
-    managedJoined,
-    and(
-      queryEq(managedJoined.columns.right_user_id, param(userId)),
-      inList(managedJoined.columns.right_role, ["owner", "admin"]),
-      neq(managedJoined.columns.left_owner_user_id, param(userId)),
-    ),
-  );
-  const managedSelected = project(managedMatching, {
-    id: managedMatching.columns.left_id,
-    name: managedMatching.columns.left_name,
-    slug: managedMatching.columns.left_slug,
-    ownerUserId: managedMatching.columns.left_owner_user_id,
-    createdAt: managedMatching.columns.left_created_at,
-    updatedAt: managedMatching.columns.left_updated_at,
-    membershipRole: managedMatching.columns.right_role,
-    siteCount: siteCountFor(managedMatching.columns.left_id),
-    memberCount: memberCountFor(managedMatching.columns.left_id),
-  });
-  const managedRows = await database(env).all(
-    compileD1Query(orderedTeams(managedSelected), {
-      tag: "admin.sites.all",
-    }),
-  );
-
-  const memberJoined = join(
-    teams,
-    members,
-    queryEq(teams.columns.id, members.columns.team_id),
-  );
-  const memberMatching = filter(
-    memberJoined,
-    and(
-      queryEq(memberJoined.columns.right_user_id, param(userId)),
-      neq(memberJoined.columns.right_role, param("owner")),
-      neq(memberJoined.columns.right_role, param("admin")),
-      neq(memberJoined.columns.left_owner_user_id, param(userId)),
-    ),
-  );
-  const memberSelected = project(memberMatching, {
-    id: memberMatching.columns.left_id,
-    name: memberMatching.columns.left_name,
-    slug: memberMatching.columns.left_slug,
-    ownerUserId: memberMatching.columns.left_owner_user_id,
-    createdAt: memberMatching.columns.left_created_at,
-    updatedAt: memberMatching.columns.left_updated_at,
-    membershipRole: memberMatching.columns.right_role,
-    siteCount: siteCountFor(memberMatching.columns.left_id),
-    memberCount: memberCountFor(memberMatching.columns.left_id),
-  });
-  const memberRows = await database(env).all(
-    compileD1Query(orderedTeams(memberSelected), { tag: "admin.sites.all" }),
-  );
-
-  let systemRows: { results: Record<string, unknown>[] } = { results: [] };
-  if (actor.isAdmin) {
-    const systemJoined = join(
-      teams,
-      members,
-      and(
-        queryEq(teams.columns.id, members.columns.team_id),
-        queryEq(members.columns.user_id, param(userId)),
-      ),
-      "left",
-    );
-    const systemSelected = project(systemJoined, {
-      id: systemJoined.columns.left_id,
-      name: systemJoined.columns.left_name,
-      slug: systemJoined.columns.left_slug,
-      ownerUserId: systemJoined.columns.left_owner_user_id,
-      createdAt: systemJoined.columns.left_created_at,
-      updatedAt: systemJoined.columns.left_updated_at,
-      membershipRole: systemJoined.columns.right_role,
-      siteCount: siteCountFor(systemJoined.columns.left_id),
-      memberCount: memberCountFor(systemJoined.columns.left_id),
-    });
-    systemRows = await database(env).all(
-      compileD1Query(orderedTeams(systemSelected), {
-        tag: "admin.sites.all",
-      }),
-    );
-  }
-
   const teamGroups: SessionTeamGroups = {
-    created: mapTeamRows(createdRows.results),
-    managed: mapTeamRows(managedRows.results),
-    member: mapTeamRows(memberRows.results),
-    system: mapTeamRows(systemRows.results),
+    created: mapTeamRows(
+      results
+        .filter((row) => row.ownerUserId === userId)
+        .map((row) => ({
+          ...row,
+          membershipRole: row.membershipRole ?? "owner",
+        })),
+    ),
+    managed: mapTeamRows(
+      results.filter(
+        (row) =>
+          row.ownerUserId !== userId &&
+          (row.membershipRole === "owner" || row.membershipRole === "admin"),
+      ),
+    ),
+    member: mapTeamRows(
+      results.filter(
+        (row) =>
+          row.ownerUserId !== userId &&
+          row.membershipRole !== null &&
+          row.membershipRole !== undefined &&
+          row.membershipRole !== "owner" &&
+          row.membershipRole !== "admin",
+      ),
+    ),
+    system: actor.isAdmin ? mapTeamRows(results) : [],
   };
-
-  return {
-    teams: flattenTeamGroups(teamGroups),
-    teamGroups,
-  };
+  return { teams: flattenTeamGroups(teamGroups), teamGroups };
 }

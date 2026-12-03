@@ -32,6 +32,11 @@
   ],
   "exports": {
     "./styles.css": "./styles.css",
+    "./flag-icon": {
+      "types": "./dist/flag-icon.d.ts",
+      "development": "./src/flag-icon.tsx",
+      "import": "./dist/flag-icon.js"
+    },
     "./goals": {
       "types": "./dist/goals/index.d.ts",
       "development": "./src/goals/index.ts",
@@ -116,6 +121,16 @@
       "types": "./dist/site-scope-selector/index.d.ts",
       "development": "./src/site-scope-selector/index.ts",
       "import": "./dist/site-scope-selector/index.js"
+    },
+    "./icons": {
+      "types": "./dist/icons/index.d.ts",
+      "development": "./src/icons/index.ts",
+      "import": "./dist/icons/index.js"
+    },
+    "./site-icon": {
+      "types": "./dist/site-icon/index.d.ts",
+      "development": "./src/site-icon/index.tsx",
+      "import": "./dist/site-icon/index.js"
     }
   },
   "scripts": {
@@ -135,7 +150,6 @@
     "boring-avatars": "^2.0.4",
     "clsx": "^2.1.1",
     "motion": "^12.43.0",
-    "overlayscrollbars": "^2.17.0",
     "recharts": "^2.15.4",
     "tailwind-merge": "^3.7.0"
   },

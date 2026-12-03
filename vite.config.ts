@@ -8,7 +8,46 @@ import react from "@vitejs/plugin-react";
 import { defineConfig, loadEnv } from "vite";
 import { parse } from "yaml";
 
+import productUiPackage from "./packages/product-ui/package.json" with { type: "json" };
+import uiPackage from "./packages/ui/package.json" with { type: "json" };
+import { generateFlagAssets } from "./scripts/generate-flag-assets";
+import { generateStaticHeaders } from "./scripts/generate-static-headers";
+import { generateTechnologyIconAssets } from "./scripts/generate-technology-icon-assets";
+import { regenerateAppMessages } from "./scripts/i18n-check/prune";
 import packageJson from "./package.json" with { type: "json" };
+
+// The application can tree-shake the original modules instead of consuming
+// esbuild's pre-bundled package chunks, which mix gallery fixtures with UI.
+// Restrict this to workspace exports; published package entrypoints are unchanged.
+function workspaceUiAliases() {
+  return [uiPackage, productUiPackage].flatMap((pkg) =>
+    Object.entries(pkg.exports).flatMap(([subpath, entry]) => {
+      // Styles must follow the same workspace as component source, including
+      // worktrees that reuse another checkout's dependency directory.
+      const source =
+        typeof entry === "string" && subpath.endsWith(".css")
+          ? entry
+          : typeof entry === "object" && "development" in entry
+            ? entry.development
+            : undefined;
+      if (!source) return [];
+      const specifier = pkg.name + subpath.slice(1);
+      return [
+        {
+          find: new RegExp(
+            "^" + specifier.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$",
+          ),
+          replacement: path.resolve(
+            import.meta.dirname,
+            "packages",
+            pkg.name.split("/")[1]!,
+            source,
+          ),
+        },
+      ];
+    }),
+  );
+}
 
 // Vite watches the project root. Keep generated state, reports, and repository
 // metadata out of chokidar so Cloudflare/TanStack SSR restarts do not traverse
@@ -92,7 +131,12 @@ function ssrMapStubs() {
   };
 }
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(async ({ mode }) => {
+  await regenerateAppMessages();
+  const publicDir = path.resolve(import.meta.dirname, "public");
+  const flagAssets = await generateFlagAssets(publicDir);
+  await generateTechnologyIconAssets(publicDir);
+  await generateStaticHeaders(publicDir);
   const env = loadEnv(mode, process.cwd(), "");
   const isE2E = process.env.INSIGHTFLARE_E2E === "1";
   const e2eGithubApiBase = process.env.INSIGHTFLARE_E2E_GITHUB_API_BASE;
@@ -121,6 +165,9 @@ export default defineConfig(({ mode }) => {
 
   return {
     define: {
+      "import.meta.env.VITE_FLAG_ASSETS": JSON.stringify(
+        JSON.stringify(flagAssets),
+      ),
       "import.meta.env.VITE_APP_VERSION": JSON.stringify(packageJson.version),
       "import.meta.env.VITE_COMMIT_SHA": JSON.stringify(resolveCommitSha()),
       "import.meta.env.VITE_DEMO_MODE": JSON.stringify(demoMode),
@@ -136,14 +183,34 @@ export default defineConfig(({ mode }) => {
         JSON.stringify("0"),
     },
     resolve: {
-      alias: {
-        "@": path.resolve(import.meta.dirname, "./src"),
-      },
+      alias: [
+        { find: "@", replacement: path.resolve(import.meta.dirname, "./src") },
+        ...workspaceUiAliases(),
+      ],
     },
     plugins: [
       {
+        name: "insightflare:technology-icon-assets",
+        enforce: "pre" as const,
+        resolveId(source: string) {
+          const match =
+            /^([.][.]\/assets\/)(browser|os)\/([a-z0-9-]+)[.]svg[?]url&no-inline$/.exec(
+              source,
+            );
+          if (match)
+            return "\0technology-icon:" + match[2] + "/" + match[3] + ".svg";
+        },
+        load(id: string) {
+          if (id.startsWith("\0technology-icon:"))
+            return (
+              "export default " +
+              JSON.stringify("/images/" + id.slice("\0technology-icon:".length))
+            );
+        },
+      },
+      {
         name: "yaml-as-json",
-        transform(code, id) {
+        transform(code: string, id: string) {
           if (!/\.ya?ml$/.test(id)) return null;
           return {
             code: `export default ${JSON.stringify(parse(code))};`,

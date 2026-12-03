@@ -44,6 +44,10 @@ export interface PrivateQueryAdapterInput {
   readonly url: URL;
   readonly request?: Request;
   readonly dashboardMode?: boolean;
+  readonly batchExecution?: {
+    readonly capturedAtMs: number;
+    readonly signal?: AbortSignal;
+  };
   readonly deferJsonSerialization?: boolean;
 }
 export interface PrivateTeamDashboardAdapterInput {
@@ -89,6 +93,10 @@ const TECHNOLOGY_HANDLERS: Readonly<Record<string, TechnologyHandlerName>> = {
   "client-cross-breakdown": "handleCrossBreakdownContract",
 };
 const OVERVIEW_TABS: Readonly<Record<string, OverviewTab>> = {
+  "events-compare-name": "event.name",
+  "events-compare-path": "event.page.path",
+  "events-compare-title": "event.page.title",
+  "events-compare-hostname": "event.page.hostname",
   "page-query": "page.query",
   "overview-page-path": "page.path",
   "overview-page-title": "page.title",
@@ -566,6 +574,7 @@ export function executePrivateQuery(
           overviewTab,
           ctx,
           queryContext,
+          input.batchExecution,
         ),
     );
   }

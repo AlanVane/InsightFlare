@@ -31,6 +31,7 @@ import {
 import {
   pageCursorBinding,
   queryPageCardDetailsFromD1,
+  queryPageCardMetricsAndDetailsFromD1,
   queryPageCardMetricsFromD1,
 } from "./pages";
 import { decodePageCursor, encodePageCursor, hasExactKeys } from "./pagination";
@@ -95,7 +96,8 @@ interface PageDashboardComparisonSide {
   readonly ctes: string;
   readonly relation: string;
   readonly filterClause: string;
-  readonly bindings: readonly (string | number | null)[];
+  readonly sourceBindings: readonly (string | number | null)[];
+  readonly filterBindings: readonly (string | number | null)[];
 }
 function renamedPageDashboardScopedDataset(
   dataset: ReturnType<typeof scopedDatasetFor>,
@@ -110,7 +112,8 @@ function renamedPageDashboardScopedDataset(
     ctes: rename(dataset.ctes),
     relation: rename(dataset.visitRelation),
     filterClause: "",
-    bindings: dataset.bindings.map((binding) => binding.value),
+    sourceBindings: dataset.bindings.map((binding) => binding.value),
+    filterBindings: [],
   };
 }
 function pageDashboardComparisonSide(
@@ -130,7 +133,8 @@ function pageDashboardComparisonSide(
     ctes: buildVisitSourceCte().replace(/\bvisit_source\b/g, relation),
     relation,
     filterClause: filter.clause,
-    bindings: [...visitSourceBindings(siteId, window), ...filter.bindings],
+    sourceBindings: visitSourceBindings(siteId, window),
+    filterBindings: filter.bindings,
   };
 }
 function pageDashboardMetricColumn(
@@ -284,6 +288,7 @@ ${prefix}_visits AS MATERIALIZED (
   FROM ${side.relation}
   ${side.filterClause || "WHERE 1 = 1"}
   AND TRIM(COALESCE(pathname, '')) != ''
+  ${searchClause}
 ),
 ${prefix}_path_rollup AS (
   SELECT pathname,
@@ -361,7 +366,6 @@ projected AS (
 )
 SELECT * FROM projected
 WHERE 1 = 1
-${searchClause}
 ${cursorClause}
 ORDER BY ${orderExpression}
 LIMIT ?
@@ -395,8 +399,11 @@ LIMIT ?
         ]
     : [];
   const rows = await queryD1All<Record<string, unknown>>(env, sql, [
-    ...currentSide.bindings,
-    ...referenceSide.bindings,
+    ...currentSide.sourceBindings,
+    ...referenceSide.sourceBindings,
+    ...currentSide.filterBindings,
+    ...searchBindings,
+    ...referenceSide.filterBindings,
     ...searchBindings,
     ...cursorBindings,
     limit + 1,
@@ -445,6 +452,8 @@ export async function queryPagesDashboard(
         filters: comparison.reference.filters ?? filters,
       }
     : null;
+  let sharedCurrentDetails:
+    Awaited<ReturnType<typeof queryPageCardDetailsFromD1>> | undefined;
   let currentRows: PageCardAggregateRow[];
   let hasMore: boolean;
   let nextCursor: string | null;
@@ -539,19 +548,47 @@ export async function queryPagesDashboard(
       "pages-dashboard",
       pageDashboardCursor,
     );
-    const requestedRows = await queryPageCardMetricsFromD1(
-      env,
-      siteId,
-      window,
-      filters,
-      {
+    // Share the measured entity-scoped first-page shapes only. Event
+    // filters can be cheaper as separate scans; other shapes retain the
+    // original path until their costs have been measured.
+    const root = filters.root;
+    const scope = effectiveScopeForPagination(filters);
+    const measuredFilter =
+      (root?.kind === "and" &&
+        root.children.some(
+          (child) => child.kind === "or" || child.kind === "not",
+        )) ||
+      (root?.kind === "condition" &&
+        root.target.kind === "field" &&
+        root.target.field === "geo.country" &&
+        root.operator === "eq");
+    const shareCurrent =
+      !page.cursor &&
+      !input.search?.trim() &&
+      (input.sort?.key ?? "views") === "views" &&
+      (input.sort?.direction ?? "desc") === "desc" &&
+      (scope === "visitor" || scope === "session") &&
+      measuredFilter;
+    const shared = shareCurrent
+      ? await queryPageCardMetricsAndDetailsFromD1(
+          env,
+          siteId,
+          window,
+          interval,
+          filters,
+          page.limit,
+        )
+      : undefined;
+    sharedCurrentDetails = shared?.details;
+    const requestedRows =
+      shared?.metrics ??
+      (await queryPageCardMetricsFromD1(env, siteId, window, filters, {
         limit: page.limit + 1,
         cursor,
         search: input.search,
         sort: input.sort?.key,
         direction: input.sort?.direction,
-      },
-    );
+      }));
     hasMore = requestedRows.length > page.limit;
     currentRows = hasMore ? requestedRows.slice(0, page.limit) : requestedRows;
     const lastRow = currentRows.at(-1);
@@ -580,7 +617,8 @@ export async function queryPagesDashboard(
                             : 0
                           : lastRow.views,
               secondary:
-                input.sort?.key === "views" || input.sort?.key === "bounceRate"
+                (input.sort?.key ?? "views") === "views" ||
+                input.sort?.key === "bounceRate"
                   ? lastRow.sessions
                   : lastRow.views,
               pathname: lastRow.pathname,
@@ -619,15 +657,16 @@ export async function queryPagesDashboard(
       : queryPageCardMetricsFromD1(env, siteId, previousWindow, filters, {
           pathnames,
         }),
-    queryPageCardDetailsFromD1(
-      env,
-      siteId,
-      window,
-      interval,
-      filters,
-      pathnames,
-      3,
-    ),
+    sharedCurrentDetails ??
+      queryPageCardDetailsFromD1(
+        env,
+        siteId,
+        window,
+        interval,
+        filters,
+        pathnames,
+        3,
+      ),
     comparisonReference
       ? queryPageCardDetailsFromD1(
           env,

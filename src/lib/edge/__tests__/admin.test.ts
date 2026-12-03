@@ -65,8 +65,7 @@ type UserRow = {
   name: string | null;
   password_hash: string | null;
   system_role: string;
-  timezone: string;
-  preferred_locale?: string | null;
+  preferences_json: string;
   created_at: number;
   updated_at: number;
 };
@@ -183,7 +182,7 @@ function userRow(overrides: Partial<UserRow> = {}): UserRow {
     name: "Admin User",
     password_hash: argonHash("secret-password"),
     system_role: "admin",
-    timezone: "UTC",
+    preferences_json: JSON.stringify({ timeZone: "UTC" }),
     created_at: 100,
     updated_at: 200,
     ...overrides,
@@ -196,14 +195,8 @@ function publicUser(row: UserRow) {
     email: row.email,
     name: row.name || "",
     systemRole: row.system_role === "admin" ? "admin" : "user",
-    timeZone: row.timezone || "",
-    preferredLocale:
-      row.preferred_locale === "en" ||
-      row.preferred_locale === "zh" ||
-      row.preferred_locale === "zh-tw" ||
-      row.preferred_locale === "ja"
-        ? row.preferred_locale
-        : "",
+    timeZone: JSON.parse(row.preferences_json).timeZone || "",
+    preferredLocale: JSON.parse(row.preferences_json).preferredLocale || "",
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -962,6 +955,7 @@ describe("private admin edge handler", () => {
           name: "Team",
           slug: "team",
           membershipRole: "owner",
+          ownerUserId: actor.id,
           siteCount: 1,
           memberCount: 1,
         },
@@ -972,6 +966,7 @@ describe("private admin edge handler", () => {
           name: "Other",
           slug: "other",
           membershipRole: "admin",
+          ownerUserId: "other-owner",
           siteCount: 0,
           memberCount: 2,
         },
@@ -982,6 +977,7 @@ describe("private admin edge handler", () => {
           name: "Member",
           slug: "member",
           membershipRole: "bogus",
+          ownerUserId: "other-owner",
           siteCount: 0,
           memberCount: 3,
         },
@@ -995,15 +991,13 @@ describe("private admin edge handler", () => {
           name: "System",
           slug: "system",
           membershipRole: null,
+          ownerUserId: "other-owner",
           siteCount: 0,
           memberCount: 1,
         },
       ];
       const { env } = createEnv([
         statement({ first: actor }),
-        statement({ all: createdTeams }),
-        statement({ all: managedTeams }),
-        statement({ all: memberTeams }),
         statement({ all: systemTeams }),
       ]);
 
@@ -1460,6 +1454,11 @@ describe("private admin edge handler", () => {
         statement({ first: userRow() }),
         statement({ first: userRow({ id: "target-1" }) }),
         statement({ first: { count: 0 } }),
+        // Owned-resource cleanup (filters, dashboards) shares the batch.
+        statement(),
+        statement(),
+        statement(),
+        statement(),
         deleteStmt,
       ]).env;
       const success = await dispatch(
@@ -1716,7 +1715,7 @@ describe("private admin edge handler", () => {
         username: "new",
         email: "new@example.test",
         name: "New Name",
-        timezone: "Asia/Shanghai",
+        preferences_json: JSON.stringify({ timeZone: "Asia/Shanghai" }),
         updated_at: 301,
       });
       const update = statement();
@@ -1751,8 +1750,7 @@ describe("private admin edge handler", () => {
         "new@example.test",
         "New Name",
         expect.stringMatching(/^argon2id\$/),
-        "Asia/Shanghai",
-        "",
+        JSON.stringify({ timeZone: "Asia/Shanghai" }),
         "user-1",
       );
     });
@@ -1770,11 +1768,17 @@ describe("private admin edge handler", () => {
         const actor = userRow({
           id: "user-1",
           system_role: "user",
-          preferred_locale: "zh",
+          preferences_json: JSON.stringify({
+            timeZone: "UTC",
+            preferredLocale: "zh",
+          }),
         });
         const updated = userRow({
           ...actor,
-          preferred_locale: savedLocale,
+          preferences_json: JSON.stringify({
+            timeZone: "UTC",
+            preferredLocale: savedLocale,
+          }),
           updated_at: 301,
         });
         const update = statement();
@@ -1798,12 +1802,7 @@ describe("private admin edge handler", () => {
           data: { preferredLocale: expectedLocale },
         });
         expect(update.bind).toHaveBeenCalledWith(
-          "admin",
-          "admin@example.test",
-          "Admin User",
-          actor.password_hash,
-          "UTC",
-          savedLocale,
+          JSON.stringify({ preferredLocale: savedLocale }),
           "user-1",
         );
       }
@@ -2305,13 +2304,19 @@ describe("private admin edge handler", () => {
           domain: "docs.example.test",
         },
       ];
-      const { env } = createEnv([
+      const { env, prepare } = createEnv([
         statement({ first: userRow({ id: "user-1", system_role: "user" }) }),
-        statement({ first: { id: "team-1", ownerUserId: "owner-1" } }),
-        statement({ first: { role: "member" } }),
+        statement({
+          all: [
+            {
+              id: "team-1",
+              ownerUserId: "owner-1",
+              role: "member",
+              siteIdsJson: "[]",
+            },
+          ],
+        }),
         statement({ all: rows }),
-        statement({ first: { id: "team-1", ownerUserId: "owner-1" } }),
-        statement({ first: { role: "member", siteIdsJson: "[]" } }),
       ]);
 
       const response = await dispatch(
@@ -2321,14 +2326,23 @@ describe("private admin edge handler", () => {
 
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({ ok: true, data: rows });
+      expect(prepare).toHaveBeenCalledTimes(3);
     });
 
     it("denies site listing when the team is not readable", async () => {
       setSession(userSession);
       const { env } = createEnv([
         statement({ first: userRow({ id: "user-1", system_role: "user" }) }),
-        statement({ first: { id: "team-1", ownerUserId: "owner-1" } }),
-        statement({ first: null }),
+        statement({
+          all: [
+            {
+              id: "team-1",
+              ownerUserId: "owner-1",
+              role: null,
+              siteIdsJson: null,
+            },
+          ],
+        }),
       ]);
 
       const response = await dispatch(
@@ -2341,6 +2355,48 @@ describe("private admin edge handler", () => {
         ok: false,
         error: { message: "Team access denied" },
       });
+    });
+
+    it("lists only allowed sites for a restricted member with a single team ACL query", async () => {
+      setSession(userSession);
+      const rows = [
+        {
+          id: "site-1",
+          teamId: "team-1",
+          name: "Docs",
+          domain: "docs.example.test",
+        },
+        {
+          id: "site-2",
+          teamId: "team-1",
+          name: "Other",
+          domain: "other.example.test",
+        },
+      ];
+      const { env, prepare } = createEnv([
+        statement({ first: userRow({ id: "user-1", system_role: "user" }) }),
+        statement({
+          all: [
+            {
+              id: "team-1",
+              ownerUserId: "owner-1",
+              role: "member",
+              siteIdsJson: '["site-1"]',
+            },
+          ],
+        }),
+        statement({ all: rows }),
+      ]);
+      const response = await dispatch(
+        "/api/private/admin/sites?teamId=team-1",
+        env,
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        ok: true,
+        data: [rows[0]],
+      });
+      expect(prepare).toHaveBeenCalledTimes(3);
     });
 
     it("creates sites and initializes script settings", async () => {
@@ -2488,6 +2544,9 @@ describe("private admin edge handler", () => {
         statement({ first: { id: "team-1", ownerUserId: "user-1" } }),
         statement({ first: { id: "team-2", ownerUserId: "user-1" } }),
         update,
+        // Moving teams also applies the departure rule to filter owners.
+        statement(),
+        statement(),
       ]);
 
       const response = await dispatch(
@@ -3163,6 +3222,11 @@ describe("private admin edge handler", () => {
         statement({ first: { id: "team-1", ownerUserId: "user-1" } }),
         statement({ first: { id: "team-1", ownerUserId: "user-1" } }),
         statement({ first: { role: "member" } }),
+        // Departure cleanup precedes the membership delete in one batch.
+        statement(),
+        statement(),
+        statement(),
+        statement(),
         remove,
       ]).env;
       const removed = await dispatch(

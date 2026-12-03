@@ -5,6 +5,7 @@ import {
   OverviewMetricsView,
   type OverviewMetricsViewItem,
 } from "@insightflare/product-ui/overview";
+import { AnimatedNumber } from "@insightflare/ui/animated-number";
 import {
   Card,
   CardContent,
@@ -12,19 +13,28 @@ import {
   CardTitle,
 } from "@insightflare/ui/card";
 import { RiLineChartLine } from "@remixicon/react";
+import { useQuery } from "@tanstack/react-query";
 
+import { AnnotationCoverageNotice } from "@/components/dashboard/annotations/annotation-coverage-notice";
+import { SiteAnnotationManager } from "@/components/dashboard/annotations/annotation-manager";
+import { filterQueryKey } from "@/lib/dashboard/filter-query-key";
 import {
   durationFormat,
   intlLocale,
   numberFormat,
   percentFormat,
-  shortDateTime,
 } from "@/lib/dashboard/format";
 import { buildOverviewMetricsLabels } from "@/lib/product-ui-labels/overview";
+import {
+  annotationCoverageQueryOptions,
+  annotationsInRange,
+} from "@/lib/site-annotations/client/query";
 
 import {
+  applyOverviewLiveMetricSeries,
   buildOverviewMetricSeries,
   comparisonLabelForQuery,
+  resolveOverviewMetricsLoading,
   useOverviewComparisonQuery,
   useOverviewSummaryQuery,
 } from "./metrics-data";
@@ -43,20 +53,94 @@ export function OverviewMetricsSection({
   siteId,
   window,
   filters,
+  transport,
+  queryEnabled,
+  liveReport,
 }: OverviewDataSectionProps) {
   const comparisonQuery = useOverviewComparisonQuery(window, filters);
   const {
     data: metricsData,
     isFetching,
     isPending,
+    isPlaceholderData,
+    dataUpdatedAt,
   } = useOverviewSummaryQuery({
     siteId,
     window,
     filters,
     comparisonQuery,
+    transport,
+    queryEnabled,
   });
-  const loading = isPending || isFetching;
+  const loading = resolveOverviewMetricsLoading({
+    isPending,
+    isFetching,
+    isPlaceholderData,
+    capturingBaseline: liveReport?.capturingBaseline,
+    recovering: liveReport?.recovering,
+  });
+  const reportKey = JSON.stringify([
+    siteId,
+    window.from,
+    window.to,
+    window.interval,
+    window.timeZone,
+    filterQueryKey(filters),
+    comparisonQuery && [
+      comparisonQuery.mode,
+      comparisonQuery.window.from,
+      comparisonQuery.window.to,
+      comparisonQuery.window.interval,
+      comparisonQuery.window.timeZone,
+      filterQueryKey(comparisonQuery.filters),
+    ],
+  ]);
   const overview = metricsData?.overview ?? emptyOverviewData();
+  // Only apply projections that survived the shared generation checks.
+  const displayResult = liveReport?.displayResult;
+  const observed = displayResult?.phase === "observed" ? displayResult : null;
+  const currentViews = observed?.views ?? overview.data.views;
+  const currentVisitors =
+    observed?.distinct?.visitors ?? overview.data.visitors;
+  const currentSessions =
+    observed?.distinct?.sessions ?? overview.data.sessions;
+  const currentBounceRate =
+    observed?.distinct?.bounceRate ?? overview.data.bounceRate;
+  const currentAvgDurationMs =
+    observed?.totalDurationMs !== undefined && observed.distinct
+      ? observed.distinct.sessions > 0
+        ? Math.round(observed.totalDurationMs / observed.distinct.sessions)
+        : 0
+      : overview.data.avgDurationMs;
+  // A frozen result is useful for display during recovery, but is not a live
+  // number source. A query refresh/replacement also starts a new number epoch
+  // (including comparison/reference values), so no digits roll across cuts.
+  const realtimeNumberKey =
+    liveReport?.ready &&
+    liveReport.result?.phase === "observed" &&
+    observed === liveReport.result &&
+    !liveReport.recovering &&
+    queryEnabled !== false &&
+    !isFetching &&
+    !isPlaceholderData &&
+    metricsData?.overview.ok === true &&
+    filters.root === null &&
+    !comparisonQuery
+      ? JSON.stringify([
+          liveReport.generationToken.scopeKey,
+          dataUpdatedAt,
+          locale,
+        ])
+      : undefined;
+  const identityNumberKey = observed?.distinct ? realtimeNumberKey : undefined;
+  const bounceNumberKey =
+    observed?.distinct?.bounceRate != null ? realtimeNumberKey : undefined;
+  const pagesNumberKey =
+    observed?.distinct?.viewsPerSession != null ? realtimeNumberKey : undefined;
+  const durationNumberKey =
+    observed?.totalDurationMs !== undefined && observed.distinct
+      ? realtimeNumberKey
+      : undefined;
   const previousOverview = metricsData?.previousOverview ?? emptyOverviewData();
   const detailSeries = metricsData?.trendData.data ?? EMPTY_TREND_POINTS;
   const comparisonOverview = metricsData?.comparisonOverview;
@@ -72,16 +156,24 @@ export function OverviewMetricsSection({
   );
   const previous = previousOverview.data;
   const currentPagesPerSession =
-    overview.data.sessions > 0
+    observed?.distinct?.viewsPerSession ??
+    (overview.data.sessions > 0
       ? overview.data.views / overview.data.sessions
-      : 0;
+      : 0);
   const previousPagesPerSession =
     previous.sessions > 0 ? previous.views / previous.sessions : 0;
 
-  const metricSeries = useMemo(
-    () => buildOverviewMetricSeries(detailSeries),
-    [detailSeries],
-  );
+  const metricSeries = useMemo(() => {
+    return applyOverviewLiveMetricSeries(
+      buildOverviewMetricSeries(detailSeries),
+      liveReport?.displayTrend,
+      liveReport?.displayIdentityTrend,
+    );
+  }, [
+    detailSeries,
+    liveReport?.displayTrend,
+    liveReport?.displayIdentityTrend,
+  ]);
   const comparisonMetricSeries = useMemo(
     () => buildOverviewMetricSeries(comparisonDetailSeries),
     [comparisonDetailSeries],
@@ -123,32 +215,41 @@ export function OverviewMetricsSection({
     return [
       {
         key: "views",
-        value: numberFormat(locale, overview.data.views),
-        delta: toDeltaPercent(overview.data.views, reference.views),
+        realtimeNumberKey,
+        value: numberFormat(locale, currentViews),
+        number: currentViews,
+        delta: toDeltaPercent(currentViews, reference.views),
         trend: metricSeries.views,
         comparisonTrend: comparisonTrend("views"),
         formatTrendValue: formatCount,
       },
       {
         key: "visitors",
-        value: numberFormat(locale, overview.data.visitors),
-        delta: toDeltaPercent(overview.data.visitors, reference.visitors),
+        realtimeNumberKey: identityNumberKey,
+        value: numberFormat(locale, currentVisitors),
+        number: currentVisitors,
+        delta: toDeltaPercent(currentVisitors, reference.visitors),
         trend: metricSeries.visitors,
         comparisonTrend: comparisonTrend("visitors"),
         formatTrendValue: formatCount,
       },
       {
         key: "sessions",
-        value: numberFormat(locale, overview.data.sessions),
-        delta: toDeltaPercent(overview.data.sessions, reference.sessions),
+        realtimeNumberKey: identityNumberKey,
+        value: numberFormat(locale, currentSessions),
+        number: currentSessions,
+        delta: toDeltaPercent(currentSessions, reference.sessions),
         trend: metricSeries.sessions,
         comparisonTrend: comparisonTrend("sessions"),
         formatTrendValue: formatCount,
       },
       {
         key: "bounceRate",
-        value: percentFormat(locale, overview.data.bounceRate),
-        delta: toDeltaPercent(overview.data.bounceRate, reference.bounceRate),
+        realtimeNumberKey: bounceNumberKey,
+        value: percentFormat(locale, currentBounceRate),
+        number: currentBounceRate,
+        numberFormat: { style: "percent", maximumFractionDigits: 1 },
+        delta: toDeltaPercent(currentBounceRate, reference.bounceRate),
         lowerIsBetter: true,
         trend: metricSeries.bounceRate,
         comparisonTrend: comparisonTrend("bounceRate"),
@@ -156,7 +257,10 @@ export function OverviewMetricsSection({
       },
       {
         key: "pagesPerSession",
+        realtimeNumberKey: pagesNumberKey,
         value: pagesPerSessionFormatter.format(currentPagesPerSession),
+        number: currentPagesPerSession,
+        numberFormat: { maximumFractionDigits: 2 },
         delta: toDeltaPercent(currentPagesPerSession, referencePagesPerSession),
         trend: metricSeries.pagesPerSession,
         comparisonTrend: comparisonTrend("pagesPerSession"),
@@ -164,11 +268,26 @@ export function OverviewMetricsSection({
       },
       {
         key: "avgDuration",
-        value: durationFormat(locale, overview.data.avgDurationMs),
-        delta: toDeltaPercent(
-          overview.data.avgDurationMs,
-          reference.avgDurationMs,
-        ),
+        realtimeNumberKey: durationNumberKey,
+        value: durationFormat(locale, currentAvgDurationMs),
+        valueNode: durationNumberKey
+          ? durationFormat(locale, currentAvgDurationMs)
+              .split(/(\d+)/)
+              .map((part, i) =>
+                /^\d+$/.test(part) ? (
+                  <AnimatedNumber
+                    key={i}
+                    value={Number(part)}
+                    locales={intlLocale(locale)}
+                    format={{ useGrouping: false }}
+                    continuous
+                  />
+                ) : (
+                  part
+                ),
+              )
+          : undefined,
+        delta: toDeltaPercent(currentAvgDurationMs, reference.avgDurationMs),
         trend: metricSeries.avgDuration,
         comparisonTrend: comparisonTrend("avgDuration"),
         formatTrendValue: (value) =>
@@ -177,15 +296,20 @@ export function OverviewMetricsSection({
     ];
   }, [
     comparisonMetricSeries,
+    realtimeNumberKey,
+    identityNumberKey,
+    bounceNumberKey,
+    pagesNumberKey,
+    durationNumberKey,
     currentPagesPerSession,
     hasComparisonData,
     locale,
     metricSeries,
-    overview.data.avgDurationMs,
-    overview.data.bounceRate,
-    overview.data.sessions,
-    overview.data.visitors,
-    overview.data.views,
+    currentAvgDurationMs,
+    currentBounceRate,
+    currentSessions,
+    currentVisitors,
+    currentViews,
     pagesPerSessionFormatter,
     reference.avgDurationMs,
     reference.bounceRate,
@@ -196,16 +320,62 @@ export function OverviewMetricsSection({
   ]);
 
   return (
-    <OverviewMetricsView
-      items={items}
-      labels={labels}
-      loading={loading}
-      locale={locale}
-      timeZone={window.timeZone}
-      interval={window.interval}
-      animationKey={metricChartAnimationKey}
-      comparisonLabel={comparisonLabel}
-    />
+    <>
+      <div
+        data-overview-views={currentViews}
+        data-overview-query-loading={loading}
+        data-overview-query-fetching={isFetching}
+        data-overview-live={
+          liveReport?.result?.phase === "observed" ? "true" : "false"
+        }
+        data-overview-recovering={liveReport?.recovering ? "true" : "false"}
+        data-overview-live-visitors={
+          liveReport?.result?.phase === "observed"
+            ? liveReport.result.distinct?.visitors
+            : undefined
+        }
+        data-overview-live-sessions={
+          liveReport?.result?.phase === "observed"
+            ? liveReport.result.distinct?.sessions
+            : undefined
+        }
+        data-overview-live-bounces={
+          liveReport?.result?.phase === "observed"
+            ? liveReport.result.distinct?.bounces
+            : undefined
+        }
+        data-overview-live-duration-ms={
+          liveReport?.result?.phase === "observed"
+            ? liveReport.result.totalDurationMs
+            : undefined
+        }
+        data-overview-live-identity-trend={
+          liveReport?.identityTrend?.length ?? undefined
+        }
+        data-overview-live-bounce-trend={
+          liveReport?.identityTrend?.length
+            ? liveReport.identityTrend[0][4] !== undefined
+            : undefined
+        }
+        data-overview-live-duration-trend={
+          liveReport?.identityTrend?.length
+            ? liveReport.identityTrend[0][5] !== undefined
+            : undefined
+        }
+      >
+        <OverviewMetricsView
+          reportKey={reportKey}
+          items={items}
+          labels={labels}
+          loading={loading}
+          locale={locale}
+          timeZone={window.timeZone}
+          interval={window.interval}
+          animationKey={metricChartAnimationKey}
+          comparisonLabel={comparisonLabel}
+        />
+      </div>
+    </>
   );
 }
 export function OverviewTrendSection({
@@ -214,7 +384,13 @@ export function OverviewTrendSection({
   siteId,
   window,
   filters,
-}: OverviewDataSectionProps) {
+  transport,
+  queryEnabled,
+  liveReport,
+  annotationsAccess,
+}: OverviewDataSectionProps & {
+  annotationsAccess?: { userId: string; canManage: boolean };
+}) {
   const comparisonQuery = useOverviewComparisonQuery(window, filters);
   const currentDataWindow = useMemo(
     () => ({
@@ -234,26 +410,62 @@ export function OverviewTrendSection({
     window,
     filters,
     comparisonQuery,
+    transport,
+    queryEnabled,
   });
-  const loading = isPending || isFetching;
+  const loading = isPending || (isFetching && !trendQueryData);
   const trendData =
     trendQueryData?.trendData ?? emptyTrendData(window.interval);
   const dataWindow = trendQueryData?.dataWindow ?? currentDataWindow;
   const hasTrendData = Boolean(trendQueryData);
+  const annotationQuery = useQuery({
+    ...annotationCoverageQueryOptions(
+      annotationsAccess?.userId ?? "",
+      siteId,
+      currentDataWindow,
+      undefined,
+      transport,
+    ),
+    enabled: Boolean(
+      annotationsAccess?.userId &&
+      !siteId.startsWith("public:") &&
+      queryEnabled !== false,
+    ),
+  });
+  const visibleAnnotations = useMemo(
+    () =>
+      annotationsAccess
+        ? annotationsInRange(annotationQuery.data, dataWindow).filter(
+            (row) => row.occurredAt <= Date.now(),
+          )
+        : [],
+    [annotationsAccess, annotationQuery.data, dataWindow],
+  );
 
   const trendDisplayData = useMemo(() => {
     if (!hasTrendData && isPending) {
       return buildEmptyTrendData(dataWindow);
     }
-    return normalizeTrendData(dataWindow, trendData.data);
+    const ordinary = normalizeTrendData(dataWindow, trendData.data);
+    if (!liveReport?.displayTrend) return ordinary;
+    const byTime = new Map(ordinary.map((row) => [row.timestampMs, row]));
+    const visitors = new Map(
+      liveReport.displayIdentityTrend?.map(([at, , count]) => [at, count]) ??
+        [],
+    );
+    return liveReport.displayTrend.map(([timestampMs, , views]) => ({
+      timestampMs,
+      views,
+      visitors:
+        visitors.get(timestampMs) ?? byTime.get(timestampMs)?.visitors ?? 0,
+    }));
   }, [
-    dataWindow.from,
-    dataWindow.interval,
-    dataWindow.timeZone,
-    dataWindow.to,
+    dataWindow,
     hasTrendData,
     isPending,
     trendData.data,
+    liveReport?.displayTrend,
+    liveReport?.displayIdentityTrend,
   ]);
   const comparisonTrendDisplayData = useMemo(() => {
     if (!comparisonQuery || !trendQueryData?.comparisonTrendData) {
@@ -272,12 +484,31 @@ export function OverviewTrendSection({
           <RiLineChartLine className="size-4" />
           {messages.overview.trendTitle}
         </CardTitle>
-        <span className="text-xs text-muted-foreground">
-          {messages.common.lastUpdated}:{" "}
-          {shortDateTime(locale, Date.now(), dataWindow.timeZone)}
-        </span>
+        {annotationsAccess && !siteId.startsWith("public:") ? (
+          <SiteAnnotationManager
+            key={annotationsAccess.userId + ":" + siteId}
+            {...annotationsAccess}
+            siteId={siteId}
+            range={{ from: window.from, to: window.to }}
+            timeZone={window.timeZone}
+            locale={locale}
+            messages={messages}
+          />
+        ) : null}
       </CardHeader>
       <CardContent>
+        {annotationsAccess ? (
+          <AnnotationCoverageNotice
+            locale={locale}
+            status={
+              annotationQuery.isError
+                ? "error"
+                : annotationQuery.data?.truncated
+                  ? "truncated"
+                  : "ok"
+            }
+          />
+        ) : null}
         <div>
           <TrafficPairBarChart
             data={trendDisplayData}
@@ -295,6 +526,8 @@ export function OverviewTrendSection({
             comparisonRange={comparisonQuery?.window}
             currentPeriodLabel={messages.dashboardHeader.compareCurrentPeriod}
             comparisonLabel={comparisonLabel}
+            annotations={visibleAnnotations}
+            annotationRange={dataWindow}
           />
         </div>
       </CardContent>

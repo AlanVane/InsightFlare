@@ -9,7 +9,10 @@ import {
   analyticsFilterRegistry,
   type FilterDocument,
 } from "@/lib/edge/analytics/contract";
-import { buildTimeBuckets } from "@/lib/edge/analytics/providers/d1/internal/core-time";
+import {
+  buildTimeBuckets,
+  timeBucketCase,
+} from "@/lib/edge/analytics/providers/d1/internal/core-time";
 import type { QueryWindow } from "@/lib/edge/analytics/providers/d1/internal/core-types";
 import { queryGoalSummaryFromD1 } from "@/lib/edge/analytics/providers/d1/internal/goal-summary";
 import { queryGoalTimeseriesFromD1 } from "@/lib/edge/analytics/providers/d1/internal/goal-timeseries";
@@ -167,9 +170,9 @@ describe("Goal D1 performance fixture", () => {
 
     expect(elapsedMs).toBeGreaterThanOrEqual(0);
     expect(d1.calls).toHaveLength(4);
-    expect(d1.calls[0]!.sql).toContain("SELECT COUNT(*) FROM goal_sessions");
-    expect(d1.calls[2]!.sql).toContain("base_bucket_observations");
-    expect(d1.calls[2]!.sql).toContain("goal_bucket_observations");
+    expect(d1.calls[0]!.sql).toContain("site_counts AS (");
+    expect(d1.calls[2]!.sql).toContain("bucketed_observations AS MATERIALIZED");
+    expect(d1.calls[2]!.sql).toContain("entity_counts AS");
     expect(d1.calls[0]!.bindings.length).toBeLessThan(20);
     expect(d1.calls[1]!.bindings.length).toBeGreaterThan(
       d1.calls[0]!.bindings.length,
@@ -249,6 +252,29 @@ describe("Goal D1 performance fixture", () => {
         expect(
           call.sql.match(/CASE WHEN observations\.observed_at >=/g),
         ).toHaveLength(1);
+        const compact = timeBucketCase(
+          calendarBuckets,
+          "observations.observed_at",
+          { compactUniform: true },
+        ).sql;
+        const original = timeBucketCase(
+          calendarBuckets,
+          "observations.observed_at",
+        ).sql;
+        expect(
+          call.sql.includes("CAST(observations.observed_at AS INTEGER)"),
+        ).toBe(bucketCount >= 16);
+        if (bucketCount >= 16) {
+          expect(sqlBytes).toBeLessThan(
+            new TextEncoder().encode(call.sql.replaceAll(compact, original))
+              .length,
+          );
+          expect(d1.database.prepare(call.sql).all(...call.bindings)).toEqual(
+            d1.database
+              .prepare(call.sql.replaceAll(compact, original))
+              .all(...call.bindings),
+          );
+        }
         expect(call.sql.match(/\?/g)?.length ?? 0).toBe(call.bindings.length);
         const plan = d1.database
           .prepare(`EXPLAIN QUERY PLAN ${call.sql}`)

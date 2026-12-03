@@ -3,12 +3,14 @@ import * as productAnalyticsTooltip from "@insightflare/product-ui/analytics-too
 import * as productCharts from "@insightflare/product-ui/charts";
 import * as productDetailDrawer from "@insightflare/product-ui/detail-drawer";
 import * as productEvents from "@insightflare/product-ui/events";
+import * as productFlagIcon from "@insightflare/product-ui/flag-icon";
 import * as productFunnel from "@insightflare/product-ui/funnel";
 import * as productGoals from "@insightflare/product-ui/goals";
 import * as productOverview from "@insightflare/product-ui/overview";
 import * as productRealtime from "@insightflare/product-ui/realtime";
 import * as productRetention from "@insightflare/product-ui/retention";
 import * as productSharing from "@insightflare/product-ui/sharing";
+import * as productSiteIcon from "@insightflare/product-ui/site-icon";
 import * as productSiteScopeSelector from "@insightflare/product-ui/site-scope-selector";
 import * as productTables from "@insightflare/product-ui/tables";
 import * as productTechnology from "@insightflare/product-ui/technology";
@@ -152,6 +154,8 @@ const sourceModules: readonly {
   { source: "@insightflare/product-ui/sharing", exports: productSharing },
   { source: "@insightflare/product-ui/charts", exports: productCharts },
   { source: "@insightflare/product-ui/tables", exports: productTables },
+  { source: "@insightflare/product-ui/flag-icon", exports: productFlagIcon },
+  { source: "@insightflare/product-ui/site-icon", exports: productSiteIcon },
   {
     source: "@insightflare/product-ui/detail-drawer",
     exports: productDetailDrawer,

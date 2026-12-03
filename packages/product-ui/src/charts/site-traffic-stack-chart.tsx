@@ -21,6 +21,7 @@ import { Spinner } from "@insightflare/ui/spinner";
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 
 import { cn } from "../utils/cn";
+import { displayCategoryColor } from "./chart-colors";
 import { intlLocale, numberFormat } from "./chart-format";
 import { formatI18nTemplate } from "./chart-format";
 import {
@@ -44,6 +45,12 @@ export interface SiteTrafficStackChartProps {
       visitors: number;
     }>;
   }>;
+  /** Whole-window metrics. Distinct visitors must not be summed across buckets. */
+  periodTotals?: ReadonlyArray<{
+    siteId: string;
+    views: number;
+    visitors: number;
+  }>;
   sites: Array<{
     id: string;
     name: string;
@@ -58,6 +65,8 @@ export interface SiteTrafficStackChartProps {
   messages: AppMessages;
   axisDateFormat?: ChartAxisDateFormat;
   loading?: boolean;
+  metricsPending?: boolean;
+  metricsUnavailable?: boolean;
   className?: string;
 }
 interface SiteTrafficSeriesItem {
@@ -310,7 +319,12 @@ function buildSiteColorPairs(
     Math.max(count, 2),
   );
   return Array.from({ length: count }, (_, index) => {
-    const views = gradient[index] ?? gradient[gradient.length - 1] ?? "#2dd4bf";
+    const views = displayCategoryColor(
+      gradient[index] ??
+        gradient[gradient.length - 1] ??
+        "var(--color-chart-3)",
+      index,
+    );
     return {
       views,
       visitors: views,
@@ -488,11 +502,12 @@ function useBarLayerTransition(
       // chart hidden if the browser has no rectangle layer to animate.
       revealPendingData();
     }, BAR_LAYER_FADE_FALLBACK_DELAY_MS);
-
-    return () => {
-      clearScheduledTransition();
-    };
   }, [chartData, clearScheduledTransition, revealPendingData, transitionKey]);
+
+  // Data can refresh while the loading-to-ready fade is still pending. Cleaning
+  // up on every chartData change would cancel the only reveal timer while the
+  // next effect sees the same key and returns, stranding the placeholder bars.
+  useLayoutEffect(() => clearScheduledTransition, [clearScheduledTransition]);
 
   return { displayedChartData, barsVisible, onBarLayerTransitionEnd };
 }
@@ -695,6 +710,7 @@ const SiteTrafficStackPlot = memo(function SiteTrafficStackPlot({
 });
 export const SiteTrafficStackChart = memo(function SiteTrafficStackChart({
   data,
+  periodTotals,
   sites,
   from,
   to,
@@ -706,6 +722,8 @@ export const SiteTrafficStackChart = memo(function SiteTrafficStackChart({
   messages,
   axisDateFormat = "regular",
   loading = false,
+  metricsPending = false,
+  metricsUnavailable = false,
   className,
 }: SiteTrafficStackChartProps) {
   const cachedSiteOrderRef = useRef<string[] | null>(null);
@@ -715,7 +733,10 @@ export const SiteTrafficStackChart = memo(function SiteTrafficStackChart({
   );
   const hoveredTimestampRef = useRef<number | null>(null);
 
-  if (!cachedSiteOrderRef.current && sites.length > 0) {
+  // Anonymous SSR inventory is sorted by name before traffic is available.
+  // The first real result establishes the same order as the original chart.
+  const hasTrafficData = data !== undefined;
+  if (!cachedSiteOrderRef.current && sites.length > 0 && hasTrafficData) {
     cachedSiteOrderRef.current = sites.map((site) => site.id);
   } else if (cachedSiteOrderRef.current && sites.length > 0) {
     const knownIds = new Set(cachedSiteOrderRef.current);
@@ -727,8 +748,8 @@ export const SiteTrafficStackChart = memo(function SiteTrafficStackChart({
     }
   }
 
+  const cachedOrder = cachedSiteOrderRef.current;
   const orderedSites = useMemo(() => {
-    const cachedOrder = cachedSiteOrderRef.current;
     if (!cachedOrder || sites.length < 2) {
       return sites;
     }
@@ -749,7 +770,7 @@ export const SiteTrafficStackChart = memo(function SiteTrafficStackChart({
     }
 
     return nextSites;
-  }, [sites]);
+  }, [sites, cachedOrder]);
 
   const { series, config } = useMemo(() => {
     // Mirrors NeutralPress DimensionStats: start from a base color, invert to complementary,
@@ -758,14 +779,19 @@ export const SiteTrafficStackChart = memo(function SiteTrafficStackChart({
     const nextSeries: SiteTrafficSeriesItem[] = orderedSites.map(
       (site, index) => {
         const colors = pairs[index] ?? {
-          views: "#2dd4bf",
-          visitors: "#2dd4bf",
+          views: "var(--color-chart-3)",
+          visitors: "var(--color-chart-3)",
         };
+        const key =
+          "site_" +
+          Array.from(site.id, (char) => char.codePointAt(0)!.toString(16)).join(
+            "_",
+          );
         return {
           siteId: site.id,
           siteName: site.name,
-          visitorsKey: `site${index}Visitors`,
-          viewsKey: `site${index}Views`,
+          visitorsKey: key + "_Visitors",
+          viewsKey: key + "_Views",
           visitorsColor: colors.visitors,
           viewsColor: colors.views,
         };
@@ -825,18 +851,22 @@ export const SiteTrafficStackChart = memo(function SiteTrafficStackChart({
     useBarLayerTransition(chartData, barTransitionKey);
 
   const totals = useMemo(() => {
-    const map = new Map<string, { views: number; visitors: number }>();
-    for (const item of series) {
-      let viewsSum = 0;
-      let visitorsSum = 0;
-      for (const row of displayedChartData) {
-        viewsSum += row[item.viewsKey] ?? 0;
-        visitorsSum += row[item.visitorsKey] ?? 0;
-      }
-      map.set(item.siteId, { views: viewsSum, visitors: visitorsSum });
-    }
-    return map;
-  }, [displayedChartData, series]);
+    const map = new Map(periodTotals?.map((total) => [total.siteId, total]));
+    // The public component also accepts trend-only input. Views are additive,
+    // but without whole-window totals the unique visitor count is unknown.
+    return new Map(
+      series.map((item) => [
+        item.siteId,
+        map.get(item.siteId) ?? {
+          views: displayedChartData.reduce(
+            (sum, row) => sum + (row[item.viewsKey] ?? 0),
+            0,
+          ),
+          visitors: null,
+        },
+      ]),
+    );
+  }, [displayedChartData, periodTotals, series]);
 
   const getSiteValues = (siteId: string, item: (typeof series)[number]) => {
     if (hoveredPoint) {
@@ -844,7 +874,7 @@ export const SiteTrafficStackChart = memo(function SiteTrafficStackChart({
       const visitors = hoveredPoint[item.visitorsKey] ?? 0;
       return { views, visitors };
     }
-    return totals.get(siteId) ?? { views: 0, visitors: 0 };
+    return totals.get(siteId) ?? { views: 0, visitors: null };
   };
   const handleHoverPoint = useCallback((point: SiteTrafficChartRow | null) => {
     const nextTimestamp =
@@ -955,17 +985,35 @@ export const SiteTrafficStackChart = memo(function SiteTrafficStackChart({
                 </div>
                 <AutoTransition>
                   <div
-                    className="flex shrink-0 items-baseline gap-1.5 text-xs"
-                    key={`${views}/${visitors}`}
+                    className="flex h-4 shrink-0 items-baseline gap-1.5 text-xs"
+                    key={
+                      metricsPending
+                        ? "loading"
+                        : metricsUnavailable
+                          ? "unavailable"
+                          : `${views}/${visitors}`
+                    }
                   >
                     <span className="font-mono tabular-nums text-foreground font-semibold">
-                      {numberFormat(locale, views)}
+                      {metricsPending ? (
+                        <Spinner className="size-3" />
+                      ) : metricsUnavailable ? (
+                        "—"
+                      ) : (
+                        numberFormat(locale, views)
+                      )}
                     </span>
                     <span className="text-[10px] text-muted-foreground font-light">
                       /
                     </span>
                     <span className="font-mono tabular-nums text-muted-foreground">
-                      {numberFormat(locale, visitors)}
+                      {metricsPending ? (
+                        <Spinner className="size-3" />
+                      ) : metricsUnavailable || visitors === null ? (
+                        "—"
+                      ) : (
+                        numberFormat(locale, visitors)
+                      )}
                     </span>
                   </div>
                 </AutoTransition>

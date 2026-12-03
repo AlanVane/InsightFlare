@@ -14,7 +14,12 @@ import {
   type QueryTime,
   siteQueryContext,
 } from "@/lib/edge/analytics/contract";
-import type { QueryWindow } from "@/lib/edge/analytics/providers/d1/internal/core";
+import {
+  browserMajorVersionExpr,
+  buildTimeBuckets,
+  type QueryWindow,
+  timeBucketCase,
+} from "@/lib/edge/analytics/providers/d1/internal/core";
 import { queryEventAnalyticsContextCardsFromD1 } from "@/lib/edge/analytics/providers/d1/internal/events-context";
 import { queryEventFieldsFromD1 } from "@/lib/edge/analytics/providers/d1/internal/events-fields";
 import { queryEventTypeOverviewFromD1 } from "@/lib/edge/analytics/providers/d1/internal/events-overview";
@@ -25,9 +30,20 @@ import {
 import { queryEventSummaryMetricsFromD1 } from "@/lib/edge/analytics/providers/d1/internal/events-summary";
 import {
   queryEventsTrendFromD1,
+  queryEventTotalsTrendFromD1,
   queryEventTypeTrendFromD1,
 } from "@/lib/edge/analytics/providers/d1/internal/events-trend";
 import { queryFunnelAnalysis } from "@/lib/edge/analytics/providers/d1/internal/funnels";
+import {
+  buildSessionAggregationSql,
+  buildVisitorAggregationSql,
+} from "@/lib/edge/analytics/providers/d1/internal/journey-aggregation-sql";
+import {
+  mapSessionRow,
+  mapVisitorRow,
+  sessionListOrderBy,
+  visitorListOrderBy,
+} from "@/lib/edge/analytics/providers/d1/internal/journey-helpers";
 import {
   querySessionListPageFromD1,
   querySessionsFromD1,
@@ -592,6 +608,104 @@ describe("event detail D1 SQL", () => {
     }
   });
 
+  it("preserves long compact event buckets across named, shared and totals readers", async () => {
+    const { env, d1 } = createSqliteEventEnv();
+    const buckets = buildTimeBuckets(window, "minute");
+    const compact = timeBucketCase(buckets, "occurred_at", {
+      compactUniform: true,
+    }).sql;
+    const original = timeBucketCase(buckets, "occurred_at").sql;
+    const baseline = {
+      ...env,
+      DB: {
+        prepare(sql: string) {
+          return d1.prepare(sql.replaceAll(compact, original));
+        },
+      } as unknown as D1Database,
+    };
+    const prepared = prepareScopedQuery("event-trend", {
+      context: siteQueryContext(siteId, "private-dashboard"),
+      time: {
+        range: {
+          startMs: window.startMs,
+          endExclusiveMs: window.endExclusiveMs,
+        },
+        reportingTimeZone: "UTC",
+        capturedAtMs: window.nowMs,
+      },
+      filters: filterFixture({ country: "US" }),
+      scopePreference: "visitor",
+    } as QueryInput & { time: QueryTime }).filters!;
+    try {
+      for (const filters of [EMPTY_FILTER_DOCUMENT, prepared]) {
+        for (const name of [undefined, eventName]) {
+          const before = d1.calls.length;
+          const actual = await queryEventsTrendFromD1(
+            env,
+            siteId,
+            window,
+            "minute",
+            filters,
+            1,
+            name,
+          );
+          expect(
+            d1.calls.slice(before).some((call) => call.sql.includes(compact)),
+          ).toBe(true);
+          expect(actual).toEqual(
+            await queryEventsTrendFromD1(
+              baseline,
+              siteId,
+              window,
+              "minute",
+              filters,
+              1,
+              name,
+            ),
+          );
+        }
+        expect(
+          await queryEventTotalsTrendFromD1(
+            env,
+            siteId,
+            window,
+            "minute",
+            filters,
+          ),
+        ).toEqual(
+          await queryEventTotalsTrendFromD1(
+            baseline,
+            siteId,
+            window,
+            "minute",
+            filters,
+          ),
+        );
+        expect(
+          await queryEventTypeTrendFromD1(
+            env,
+            siteId,
+            window,
+            "minute",
+            filters,
+            eventName,
+          ),
+        ).toEqual(
+          await queryEventTypeTrendFromD1(
+            baseline,
+            siteId,
+            window,
+            "minute",
+            filters,
+            eventName,
+          ),
+        );
+      }
+    } finally {
+      d1.close();
+    }
+  });
+
   it("uses the event-name index for the all-events trend source", async () => {
     const { env, d1 } = createSqliteEventEnv();
 
@@ -858,6 +972,11 @@ describe("event detail D1 SQL", () => {
     const { env, d1 } = createSqliteEventEnv();
 
     try {
+      d1.database
+        .prepare(
+          "UPDATE visits SET user_id = ? WHERE visit_id IN (SELECT visit_id FROM custom_events WHERE event_id = ?)",
+        )
+        .run("account-42", "event-1");
       const records = await queryEventRecordPageFromD1(
         env,
         siteId,
@@ -879,6 +998,7 @@ describe("event detail D1 SQL", () => {
       );
 
       expect(records.rows.map((record) => record.eventId)).toEqual(["event-1"]);
+      expect(records.rows[0]?.userId).toBe("account-42");
       const query = d1.calls.at(-1);
       const plan = d1.database
         .prepare(`EXPLAIN QUERY PLAN ${query?.sql ?? "SELECT 1"}`)
@@ -1196,7 +1316,7 @@ describe("event detail D1 SQL", () => {
     }
   });
 
-  it("includes an entity represented only by an in-window custom event", () => {
+  it("includes an entity represented only by an in-window custom event", async () => {
     const { env, d1 } = createSqliteEventEnv();
     const eventOnlyVisitStart = window.startMs - 2 * 60 * 60 * 1000;
     d1.database
@@ -1289,6 +1409,75 @@ describe("event detail D1 SQL", () => {
         sessions: 1,
         visitors: 1,
       });
+
+      const sessionFilters = preparedJourneyFilters(
+        "sessions",
+        prepared.filters!,
+      );
+      const visitorFilters = preparedJourneyFilters(
+        "visitors",
+        prepared.filters!,
+      );
+      const sessions = await querySessionListPageFromD1(
+        env,
+        siteId,
+        window,
+        sessionFilters,
+        {
+          limit: 1,
+          sort: { key: "startedAt", direction: "desc" },
+        },
+      );
+      expect(sessions.rows).toMatchObject([
+        { sessionId: "session-event-only", views: 0, events: 1 },
+      ]);
+      const sessionQuery = d1.calls.at(-1)!;
+      const sessionBaseline =
+        sessionQuery.sql.slice(
+          0,
+          sessionQuery.sql.indexOf("page_metrics AS NOT MATERIALIZED ("),
+        ) +
+        buildSessionAggregationSql({
+          browserVersionExpression: browserMajorVersionExpr(),
+          orderBy: "startedAt DESC, sessionId ASC",
+          limitOffset: "LIMIT ?",
+        });
+      expect(sessions.rows).toEqual(
+        d1.database
+          .prepare(sessionBaseline)
+          .all(...sessionQuery.bindings)
+          .map(mapSessionRow),
+      );
+      const visitors = await queryVisitorListPageFromD1(
+        env,
+        siteId,
+        window,
+        visitorFilters,
+        {
+          limit: 1,
+          sort: { key: "lastSeenAt", direction: "desc" },
+        },
+      );
+      expect(visitors.rows).toMatchObject([
+        { visitorId: "visitor-event-only", views: 0, events: 1 },
+      ]);
+      const visitorQuery = d1.calls.at(-1)!;
+      const visitorBaseline =
+        visitorQuery.sql.slice(
+          0,
+          visitorQuery.sql.indexOf("page_metrics AS NOT MATERIALIZED ("),
+        ) +
+        buildVisitorAggregationSql({
+          browserVersionExpression: browserMajorVersionExpr(),
+          orderBy: "lastSeenAt DESC, visitorId ASC",
+          limitOffset: "LIMIT ?",
+        });
+      expect(visitors.rows).toEqual(
+        d1.database
+          .prepare(visitorBaseline)
+          .all(...visitorQuery.bindings)
+          .map(mapVisitorRow),
+      );
     } finally {
       d1.close();
     }
@@ -1491,6 +1680,74 @@ describe("event detail D1 SQL", () => {
     }
   });
 
+  it("preserves search membership and full entity attributes against the legacy aggregation", async () => {
+    const { env, d1 } = createSqliteEventEnv();
+    try {
+      const filter = filterFixture({ path: "/posts/minecraft-meteor-guide" });
+      const sessionFilters = preparedJourneyFilters("sessions", filter);
+      const visitorFilters = preparedJourneyFilters("visitors", filter);
+      const sessions = await querySessionListPageFromD1(
+        env,
+        siteId,
+        window,
+        sessionFilters,
+        {
+          limit: 1,
+          sort: { key: "views", direction: "desc" },
+          search: "entry",
+        },
+      );
+      expect(sessions.rows).toHaveLength(1);
+      const s = d1.calls.at(-1)!;
+      const oldSessions =
+        s.sql.slice(0, s.sql.indexOf("page_metrics AS NOT MATERIALIZED (")) +
+        buildSessionAggregationSql({
+          searchWhere:
+            "AND fv.session_id IN (SELECT session_id FROM session_search_entities)",
+          browserVersionExpression: browserMajorVersionExpr(),
+          orderBy: sessionListOrderBy({ key: "views", direction: "desc" }),
+          limitOffset: "LIMIT ?",
+        });
+      expect(sessions.rows).toEqual(
+        d1.database
+          .prepare(oldSessions)
+          .all(...s.bindings)
+          .map(mapSessionRow),
+      );
+      expect(sessions.rows[0]?.views).toBe(3);
+      const visitors = await queryVisitorListPageFromD1(
+        env,
+        siteId,
+        window,
+        visitorFilters,
+        {
+          limit: 1,
+          sort: { key: "views", direction: "desc" },
+          search: "entry",
+        },
+      );
+      expect(visitors.rows).toHaveLength(1);
+      const v = d1.calls.at(-1)!;
+      const oldVisitors =
+        v.sql.slice(0, v.sql.indexOf("page_metrics AS NOT MATERIALIZED (")) +
+        buildVisitorAggregationSql({
+          searchWhere:
+            "AND fv.visitor_id IN (SELECT visitor_id FROM visitor_search_entities)",
+          browserVersionExpression: browserMajorVersionExpr(),
+          orderBy: visitorListOrderBy({ key: "views", direction: "desc" }),
+          limitOffset: "LIMIT ?",
+        });
+      expect(visitors.rows).toEqual(
+        d1.database
+          .prepare(oldVisitors)
+          .all(...v.bindings)
+          .map(mapVisitorRow),
+      );
+      expect(visitors.rows[0]?.views).toBe(3);
+    } finally {
+      d1.close();
+    }
+  });
   it("keeps the original journey aggregation path without filters", async () => {
     const { env, d1 } = createSqliteEventEnv();
 
@@ -1523,6 +1780,31 @@ describe("event detail D1 SQL", () => {
           .run(visitId, siteId, visitorId, sessionId, startedAt, "/pricing");
       }
 
+      // The first valid coordinate pair must be taken from one witness,
+      // not from independent min/max values. Include ties, invalid and
+      // partially missing pairs, and a session with no valid pair.
+      d1.database.exec(`
+        UPDATE visits SET latitude=91, longitude=10 WHERE visit_id='visit-2';
+        UPDATE visits SET latitude=0, longitude=180 WHERE visit_id='visit-3';
+        UPDATE visits SET latitude=10, longitude=NULL WHERE visit_id='visit-4';
+      `);
+      d1.database
+        .prepare(
+          "INSERT INTO visits(visit_id,site_id,visitor_id,session_id,started_at,pathname,latitude,longitude,user_id,user_name) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        )
+        .run(
+          "visit-3-tie",
+          siteId,
+          "visitor-2",
+          "session-2",
+          eventTime + 2,
+          "/tie",
+          45,
+          -90,
+          "known",
+          "Named user",
+        );
+
       for (const sort of [
         { key: "firstSeenAt", direction: "asc" },
         { key: "firstSeenAt", direction: "desc" },
@@ -1533,7 +1815,7 @@ describe("event detail D1 SQL", () => {
         { key: "views", direction: "asc" },
         { key: "views", direction: "desc" },
       ] as const) {
-        const expected = await queryVisitorsFromD1(
+        await queryVisitorsFromD1(
           env,
           siteId,
           window,
@@ -1542,6 +1824,34 @@ describe("event detail D1 SQL", () => {
           undefined,
           sort,
         );
+        const captured = d1.calls.at(-1)!;
+        const boundary = captured.sql.indexOf(
+          "page_metrics AS NOT MATERIALIZED (",
+        );
+        expect(boundary).toBeGreaterThan(0);
+        const pageProjection = captured.sql.slice(
+          boundary,
+          captured.sql.indexOf("page_entities AS MATERIALIZED (", boundary),
+        );
+        expect(pageProjection).toContain("MAX(started_at) AS lastSeenAt");
+        expect(pageProjection.includes("MIN(started_at) AS firstSeenAt")).toBe(
+          sort.key === "firstSeenAt",
+        );
+        expect(pageProjection.includes("AS views")).toBe(sort.key === "views");
+        expect(pageProjection.includes("COUNT(DISTINCT")).toBe(
+          sort.key === "sessions",
+        );
+        const baseline =
+          captured.sql.slice(0, boundary) +
+          buildVisitorAggregationSql({
+            browserVersionExpression: browserMajorVersionExpr(),
+            orderBy: visitorListOrderBy(sort),
+            limitOffset: "LIMIT ?",
+          });
+        const expected = d1.database
+          .prepare(baseline)
+          .all(...captured.bindings)
+          .map(mapVisitorRow);
         const received = [];
         let cursor = null;
         do {
@@ -1555,9 +1865,7 @@ describe("event detail D1 SQL", () => {
           received.push(...page.rows);
           cursor = page.nextCursor;
         } while (cursor);
-        expect(received.map((row) => row.visitorId)).toEqual(
-          expected.map((row) => row.visitorId),
-        );
+        expect(received).toEqual(expected);
       }
 
       for (const sort of [
@@ -1568,7 +1876,7 @@ describe("event detail D1 SQL", () => {
         { key: "views", direction: "asc" },
         { key: "views", direction: "desc" },
       ] as const) {
-        const expected = await querySessionsFromD1(
+        await querySessionsFromD1(
           env,
           siteId,
           window,
@@ -1577,6 +1885,31 @@ describe("event detail D1 SQL", () => {
           undefined,
           sort,
         );
+        const captured = d1.calls.at(-1)!;
+        const boundary = captured.sql.indexOf(
+          "page_metrics AS NOT MATERIALIZED (",
+        );
+        expect(boundary).toBeGreaterThan(0);
+        const pageProjection = captured.sql.slice(
+          boundary,
+          captured.sql.indexOf("page_entities AS MATERIALIZED (", boundary),
+        );
+        expect(pageProjection).toContain("MIN(started_at) AS startedAt");
+        expect(pageProjection.includes("AS totalDurationMs")).toBe(
+          sort.key === "durationMs",
+        );
+        expect(pageProjection.includes("AS views")).toBe(sort.key === "views");
+        const baseline =
+          captured.sql.slice(0, boundary) +
+          buildSessionAggregationSql({
+            browserVersionExpression: browserMajorVersionExpr(),
+            orderBy: sessionListOrderBy(sort),
+            limitOffset: "LIMIT ?",
+          });
+        const expected = d1.database
+          .prepare(baseline)
+          .all(...captured.bindings)
+          .map(mapSessionRow);
         const received = [];
         let cursor = null;
         do {
@@ -1590,9 +1923,25 @@ describe("event detail D1 SQL", () => {
           received.push(...page.rows);
           cursor = page.nextCursor;
         } while (cursor);
-        expect(received.map((row) => row.sessionId)).toEqual(
-          expected.map((row) => row.sessionId),
-        );
+        expect(received).toEqual(expected);
+        expect(captured.sql).toContain("AS last_rank");
+        expect(captured.sql).not.toContain("geo_ranked AS");
+        expect(captured.sql).not.toContain("geo_first AS");
+        expect(
+          received.find((row) => row.sessionId === "session-2"),
+        ).toMatchObject({
+          latitude: 0,
+          longitude: 180,
+          exitPath: "/tie",
+          userId: "known",
+          userName: "Named user",
+        });
+        expect(
+          received.find((row) => row.sessionId === "session-3"),
+        ).toMatchObject({
+          latitude: null,
+          longitude: null,
+        });
       }
 
       const cursorQuery = d1.calls.at(-1);

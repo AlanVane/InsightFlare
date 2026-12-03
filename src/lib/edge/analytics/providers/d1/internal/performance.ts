@@ -63,20 +63,76 @@ function performanceVisitSource(
 function performanceMetricVisitsSql(
   source: string,
   dimensions: string[] = [],
+  metrics: readonly PerformanceMetricKey[] = PERFORMANCE_METRIC_KEYS,
 ): string {
   const dimensionSql =
     dimensions.length > 0 ? `${dimensions.join(", ")}, ` : "";
-  return PERFORMANCE_METRIC_KEYS.map((metric) => {
-    const column = PERFORMANCE_METRIC_COLUMNS[metric];
-    return `SELECT ${dimensionSql}'${metric}' AS metric, ${column} AS metricValue
+  return metrics
+    .map((metric) => {
+      const column = PERFORMANCE_METRIC_COLUMNS[metric];
+      return `SELECT ${dimensionSql}'${metric}' AS metric, ${column} AS metricValue
   FROM ${source}
   WHERE ${column} IS NOT NULL`;
-  }).join("\n  UNION ALL\n  ");
+    })
+    .join("\n  UNION ALL\n  ");
+}
+/** Keep ranking and all-visit view counts independent of metric sampling. */
+function performanceDimensionMetricVisitsSql(
+  dimension: "pathname" | "country",
+  views: "path_views" | "country_views",
+  metrics: readonly PerformanceMetricKey[],
+): string {
+  if (metrics.length === 1) {
+    return `metric_visits AS (
+  ${performanceMetricVisitsSql("filtered_visits", [dimension], metrics)}
+),
+scoped_metric_visits AS (
+  SELECT metric_visits.*
+  FROM metric_visits
+  WHERE metric_visits.${dimension} IN (SELECT ${dimension} FROM ${views})
+)`;
+  }
+
+  // Restrict the shared input before the five metric scans. Visits with no
+  // samples still count towards the original top-N view ranking above.
+  return `top_metric_visits AS MATERIALIZED (
+  SELECT *
+  FROM filtered_visits
+  WHERE ${dimension} IN (SELECT ${dimension} FROM ${views})
+    AND has_any_performance = 1
+),
+metric_visits AS (
+  ${performanceMetricVisitsSql("top_metric_visits", [dimension], metrics)}
+),
+scoped_metric_visits AS (
+  SELECT * FROM metric_visits
+)`;
 }
 function performanceMetricPresenceSql(): string {
   return PERFORMANCE_METRIC_KEYS.map(
     (metric) => `${PERFORMANCE_METRIC_COLUMNS[metric]} IS NOT NULL`,
   ).join(" OR ");
+}
+// The empirical CDF reaches p at the value of the ceil(n*p)-th sample.
+// Equal metric values share the same cumulative fraction; choosing the
+// minimum qualifying value preserves the exact nearest-rank percentile.
+// D1-sized partitions are far below the floating-point precision limit
+// at which adjacent empirical fractions could round to the same threshold.
+function performancePercentileValuesSql(alias = ""): string {
+  const prefix = alias ? alias + "." : "";
+  return [50, 75, 95]
+    .map(
+      (percentile) =>
+        "MIN(CASE WHEN " +
+        prefix +
+        "cumulativeFraction >= " +
+        percentile / 100 +
+        " THEN " +
+        prefix +
+        "metricValue END) AS p" +
+        percentile,
+    )
+    .join(",\n  ");
 }
 function emptyPerformanceSummaries(): Record<
   PerformanceMetricKey,
@@ -147,13 +203,15 @@ function mapPerformanceRoutes(
       views: Number(row.views ?? 0),
       metrics: emptyPerformanceRouteMetrics(),
     };
-    current.metrics[metric] = {
-      avg: roundPerformanceValue(row.avgValue),
-      p50: roundPerformanceValue(row.p50),
-      p75: roundPerformanceValue(row.p75),
-      p95: roundPerformanceValue(row.p95),
-      samples: Number(row.samples ?? 0),
-    };
+    if (Number(row.missingMetric ?? 0) !== 1) {
+      current.metrics[metric] = {
+        avg: roundPerformanceValue(row.avgValue),
+        p50: roundPerformanceValue(row.p50),
+        p75: roundPerformanceValue(row.p75),
+        p95: roundPerformanceValue(row.p95),
+        samples: Number(row.samples ?? 0),
+      };
+    }
     byPath.set(pathname, current);
   }
   return [...byPath.values()];
@@ -173,13 +231,15 @@ function mapPerformanceCountries(
       views: Number(row.views ?? 0),
       metrics: emptyPerformanceRouteMetrics(),
     };
-    current.metrics[metric] = {
-      avg: roundPerformanceValue(row.avgValue),
-      p50: roundPerformanceValue(row.p50),
-      p75: roundPerformanceValue(row.p75),
-      p95: roundPerformanceValue(row.p95),
-      samples: Number(row.samples ?? 0),
-    };
+    if (Number(row.missingMetric ?? 0) !== 1) {
+      current.metrics[metric] = {
+        avg: roundPerformanceValue(row.avgValue),
+        p50: roundPerformanceValue(row.p50),
+        p75: roundPerformanceValue(row.p75),
+        p95: roundPerformanceValue(row.p95),
+        samples: Number(row.samples ?? 0),
+      };
+    }
     byCountry.set(country, current);
   }
   return [...byCountry.values()];
@@ -191,6 +251,14 @@ export async function queryPerformanceSummariesFromD1(
   filters: FilterDocument,
 ): Promise<Record<PerformanceMetricKey, PerformanceSummaryRow>> {
   const source = performanceVisitSource(siteId, window, filters);
+  // Neither query counts page views. Prune observations without any
+  // metrics before materialization, without changing the scoped eligibility.
+  const filteredClause = appendSqlConditions(source.filterClause, [
+    "(" + performanceMetricPresenceSql() + ")",
+  ]);
+  // Aggregate each metric before UNION ALL: no combined observation
+  // stream needs to be sorted or grouped. Skip empty branches to retain
+  // the existing absent-metric result mapping.
   const sql = `
 WITH
 ${source.ctes},
@@ -202,41 +270,17 @@ filtered_visits AS MATERIALIZED (
     perf_cls,
     perf_inp_ms
   FROM ${source.relation}
-  ${source.filterClause}
-),
-metric_visits AS (
-  ${performanceMetricVisitsSql("filtered_visits")}
-),
-ordered_values AS (
-  SELECT
-    metric,
-    metricValue,
-    ROW_NUMBER() OVER (PARTITION BY metric ORDER BY metricValue ASC) AS rowNum,
-    COUNT(*) OVER (PARTITION BY metric) AS sampleCount
-  FROM metric_visits
-),
-metric_thresholds AS (
-  SELECT
-    metric,
-    sampleCount,
-    AVG(metricValue) AS avgValue,
-    CAST(((sampleCount * 50) + 99) / 100 AS INTEGER) AS p50Rank,
-    CAST(((sampleCount * 75) + 99) / 100 AS INTEGER) AS p75Rank,
-    CAST(((sampleCount * 95) + 99) / 100 AS INTEGER) AS p95Rank
-  FROM ordered_values
-  GROUP BY metric, sampleCount
+  ${filteredClause}
 )
-SELECT
-  thresholds.metric AS metric,
-  thresholds.sampleCount AS samples,
-  thresholds.avgValue AS avgValue,
-  MIN(CASE WHEN ordered.rowNum >= thresholds.p50Rank THEN ordered.metricValue END) AS p50,
-  MIN(CASE WHEN ordered.rowNum >= thresholds.p75Rank THEN ordered.metricValue END) AS p75,
-  MIN(CASE WHEN ordered.rowNum >= thresholds.p95Rank THEN ordered.metricValue END) AS p95
-FROM metric_thresholds thresholds
-JOIN ordered_values ordered
-  ON ordered.metric = thresholds.metric
-GROUP BY thresholds.metric, thresholds.sampleCount, thresholds.avgValue
+${PERFORMANCE_METRIC_KEYS.map((metric) => {
+  const column = PERFORMANCE_METRIC_COLUMNS[metric];
+  return `SELECT '${metric}' AS metric, COUNT(*) AS samples,
+    AVG(metricValue) AS avgValue, ${performancePercentileValuesSql()}
+    FROM (SELECT ${column} AS metricValue,
+      CUME_DIST() OVER (ORDER BY ${column}) AS cumulativeFraction
+      FROM filtered_visits WHERE ${column} IS NOT NULL)
+    HAVING COUNT(*) > 0`;
+}).join(" UNION ALL ")} ORDER BY metric ASC
 `;
   const rows = await queryD1All<Record<string, unknown>>(env, sql, [
     ...source.bindings,
@@ -254,7 +298,9 @@ export async function queryPerformanceTrendFromD1(
 ): Promise<PerformanceTrendPointRow[]> {
   const source = performanceVisitSource(siteId, window, filters);
   const buckets = buildTimeBuckets(window, interval);
-  const bucket = timeBucketCase(buckets, "started_at");
+  const bucket = timeBucketCase(buckets, "started_at", {
+    compactUniform: true,
+  });
   const column = performanceMetricColumn(metric);
   const filteredClause = appendSqlConditions(source.filterClause, [
     `${column} IS NOT NULL`,
@@ -273,33 +319,17 @@ ordered_values AS (
   SELECT
     bucket,
     metricValue,
-    ROW_NUMBER() OVER (PARTITION BY bucket ORDER BY metricValue ASC) AS rowNum,
-    COUNT(*) OVER (PARTITION BY bucket) AS sampleCount
+    CUME_DIST() OVER (PARTITION BY bucket  ORDER BY metricValue ASC) AS cumulativeFraction
   FROM metric_visits
-),
-bucket_thresholds AS (
-  SELECT
-    bucket,
-    sampleCount,
-    AVG(metricValue) AS avgValue,
-    CAST(((sampleCount * 50) + 99) / 100 AS INTEGER) AS p50Rank,
-    CAST(((sampleCount * 75) + 99) / 100 AS INTEGER) AS p75Rank,
-    CAST(((sampleCount * 95) + 99) / 100 AS INTEGER) AS p95Rank
-  FROM ordered_values
-  GROUP BY bucket, sampleCount
 )
 SELECT
-  thresholds.bucket AS bucket,
-  thresholds.sampleCount AS samples,
-  thresholds.avgValue AS avgValue,
-  MIN(CASE WHEN ordered.rowNum >= thresholds.p50Rank THEN ordered.metricValue END) AS p50,
-  MIN(CASE WHEN ordered.rowNum >= thresholds.p75Rank THEN ordered.metricValue END) AS p75,
-  MIN(CASE WHEN ordered.rowNum >= thresholds.p95Rank THEN ordered.metricValue END) AS p95
-FROM bucket_thresholds thresholds
-JOIN ordered_values ordered
-  ON ordered.bucket = thresholds.bucket
-GROUP BY thresholds.bucket, thresholds.sampleCount, thresholds.avgValue
-ORDER BY thresholds.bucket ASC
+  bucket,
+  COUNT(*) AS samples,
+  AVG(metricValue) AS avgValue,
+  ${performancePercentileValuesSql()}
+FROM ordered_values
+GROUP BY bucket
+ORDER BY bucket ASC
 `;
   return (
     await queryD1All<Record<string, unknown>>(env, sql, [
@@ -326,7 +356,14 @@ export async function queryAllPerformanceTrendsFromD1(
 ): Promise<Record<PerformanceMetricKey, PerformanceTrendPointRow[]>> {
   const source = performanceVisitSource(siteId, window, filters);
   const buckets = buildTimeBuckets(window, interval);
-  const bucket = timeBucketCase(buckets, "started_at");
+  const bucket = timeBucketCase(buckets, "started_at", {
+    compactUniform: true,
+  });
+  // Neither query counts page views. Prune observations without any
+  // metrics before materialization, without changing the scoped eligibility.
+  const filteredClause = appendSqlConditions(source.filterClause, [
+    "(" + performanceMetricPresenceSql() + ")",
+  ]);
   const sql = `
 WITH
 ${source.ctes},
@@ -339,7 +376,7 @@ bucketed_visits AS MATERIALIZED (
     perf_cls,
     perf_inp_ms
   FROM ${source.relation}
-  ${source.filterClause}
+  ${filteredClause}
 ),
 metric_visits AS (
   ${performanceMetricVisitsSql("bucketed_visits", ["bucket"])}
@@ -349,43 +386,17 @@ ordered_values AS (
     metric,
     bucket,
     metricValue,
-    ROW_NUMBER() OVER (
-      PARTITION BY metric, bucket
-      ORDER BY metricValue ASC
-    ) AS rowNum,
-    COUNT(*) OVER (PARTITION BY metric, bucket) AS sampleCount
+    CUME_DIST() OVER (PARTITION BY metric, bucket ORDER BY metricValue ASC) AS cumulativeFraction
   FROM metric_visits
-),
-bucket_thresholds AS (
-  SELECT
-    metric,
-    bucket,
-    sampleCount,
-    AVG(metricValue) AS avgValue,
-    CAST(((sampleCount * 50) + 99) / 100 AS INTEGER) AS p50Rank,
-    CAST(((sampleCount * 75) + 99) / 100 AS INTEGER) AS p75Rank,
-    CAST(((sampleCount * 95) + 99) / 100 AS INTEGER) AS p95Rank
-  FROM ordered_values
-  GROUP BY metric, bucket, sampleCount
 )
 SELECT
-  thresholds.metric AS metric,
-  thresholds.bucket AS bucket,
-  thresholds.sampleCount AS samples,
-  thresholds.avgValue AS avgValue,
-  MIN(CASE WHEN ordered.rowNum >= thresholds.p50Rank THEN ordered.metricValue END) AS p50,
-  MIN(CASE WHEN ordered.rowNum >= thresholds.p75Rank THEN ordered.metricValue END) AS p75,
-  MIN(CASE WHEN ordered.rowNum >= thresholds.p95Rank THEN ordered.metricValue END) AS p95
-FROM bucket_thresholds thresholds
-JOIN ordered_values ordered
-  ON ordered.metric = thresholds.metric
- AND ordered.bucket = thresholds.bucket
-GROUP BY
-  thresholds.metric,
-  thresholds.bucket,
-  thresholds.sampleCount,
-  thresholds.avgValue
-ORDER BY thresholds.metric ASC, thresholds.bucket ASC
+  metric, bucket,
+  COUNT(*) AS samples,
+  AVG(metricValue) AS avgValue,
+  ${performancePercentileValuesSql()}
+FROM ordered_values
+GROUP BY metric, bucket
+ORDER BY metric ASC, bucket ASC
 `;
   const rows = await queryD1All<Record<string, unknown>>(env, sql, [
     ...source.bindings,
@@ -400,8 +411,10 @@ export async function queryPerformanceRoutesFromD1(
   window: QueryWindow,
   filters: FilterDocument,
   limit: number,
+  metric?: PerformanceMetricKey,
 ): Promise<PerformanceRouteRow[]> {
   const source = performanceVisitSource(siteId, window, filters);
+  const selectedMetrics = metric ? [metric] : PERFORMANCE_METRIC_KEYS;
   const pathExpr = "COALESCE(NULLIF(trim(pathname), ''), '/')";
   const sql = `
 WITH
@@ -409,78 +422,59 @@ ${source.ctes},
 filtered_visits AS MATERIALIZED (
   SELECT
     ${pathExpr} AS pathname,
-    perf_ttfb_ms,
-    perf_fcp_ms,
-    perf_lcp_ms,
-    perf_cls,
-    perf_inp_ms
+    ${selectedMetrics.map((key) => performanceMetricColumn(key)).join(",\n    ")},
+    (${performanceMetricPresenceSql()}) AS has_any_performance
   FROM ${source.relation}
   ${source.filterClause}
 ),
 path_views AS (
   SELECT
     pathname,
-    count(*) AS views
+    count(*) AS views,
+    MAX(has_any_performance) AS has_any_performance
   FROM filtered_visits
   GROUP BY pathname
   ORDER BY views DESC, pathname ASC
   LIMIT ?
 ),
-metric_visits AS (
-  ${performanceMetricVisitsSql("filtered_visits", ["pathname"])}
-),
-scoped_metric_visits AS (
-  SELECT metric_visits.*
-  FROM metric_visits
-  JOIN path_views ON path_views.pathname = metric_visits.pathname
-),
+${performanceDimensionMetricVisitsSql("pathname", "path_views", selectedMetrics)},
 ordered_values AS (
   SELECT
     pathname,
     metric,
     metricValue,
-    ROW_NUMBER() OVER (PARTITION BY pathname, metric ORDER BY metricValue ASC) AS rowNum,
-    COUNT(*) OVER (PARTITION BY pathname, metric) AS sampleCount
+    CUME_DIST() OVER (PARTITION BY pathname, metric  ORDER BY metricValue ASC) AS cumulativeFraction
   FROM scoped_metric_visits
 ),
-metric_thresholds AS (
+metric_aggregates AS (
   SELECT
-    pathname,
-    metric,
-    sampleCount,
+    pathname, metric,
+    COUNT(*) AS samples,
     AVG(metricValue) AS avgValue,
-    CAST(((sampleCount * 50) + 99) / 100 AS INTEGER) AS p50Rank,
-    CAST(((sampleCount * 75) + 99) / 100 AS INTEGER) AS p75Rank,
-    CAST(((sampleCount * 95) + 99) / 100 AS INTEGER) AS p95Rank
+    ${performancePercentileValuesSql()}
   FROM ordered_values
-  GROUP BY pathname, metric, sampleCount
+  GROUP BY pathname, metric
 )
 SELECT
-  thresholds.pathname AS pathname,
-  thresholds.metric AS metric,
+  path_views.pathname AS pathname,
+  ${metric ? "?" : "metric_aggregates.metric"} AS metric,
   path_views.views AS views,
-  thresholds.sampleCount AS samples,
-  thresholds.avgValue AS avgValue,
-  MIN(CASE WHEN ordered.rowNum >= thresholds.p50Rank THEN ordered.metricValue END) AS p50,
-  MIN(CASE WHEN ordered.rowNum >= thresholds.p75Rank THEN ordered.metricValue END) AS p75,
-  MIN(CASE WHEN ordered.rowNum >= thresholds.p95Rank THEN ordered.metricValue END) AS p95
-FROM metric_thresholds thresholds
-JOIN ordered_values ordered
-  ON ordered.pathname = thresholds.pathname
- AND ordered.metric = thresholds.metric
-JOIN path_views ON path_views.pathname = thresholds.pathname
-GROUP BY
-  thresholds.pathname,
-  thresholds.metric,
-  path_views.views,
-  thresholds.sampleCount,
-  thresholds.avgValue
-ORDER BY path_views.views DESC, thresholds.pathname ASC, thresholds.metric ASC
+  metric_aggregates.samples AS samples,
+  metric_aggregates.avgValue AS avgValue,
+  metric_aggregates.p50 AS p50,
+  metric_aggregates.p75 AS p75,
+  metric_aggregates.p95 AS p95,
+  CASE WHEN metric_aggregates.metric IS NULL THEN 1 ELSE 0 END AS missingMetric
+FROM path_views
+LEFT JOIN metric_aggregates ON metric_aggregates.pathname = path_views.pathname
+WHERE path_views.has_any_performance = 1
+ORDER BY path_views.views DESC, path_views.pathname ASC, metric_aggregates.metric ASC
 `;
   const rows = await queryD1All<Record<string, unknown>>(env, sql, [
     ...source.bindings,
     ...source.filterBindings,
     limit,
+    ...(metric ? [metric] : []),
   ]);
   return mapPerformanceRoutes(rows);
 }
@@ -490,8 +484,10 @@ export async function queryPerformanceCountriesFromD1(
   window: QueryWindow,
   filters: FilterDocument,
   limit: number,
+  metric?: PerformanceMetricKey,
 ): Promise<PerformanceCountryRow[]> {
   const source = performanceVisitSource(siteId, window, filters);
+  const selectedMetrics = metric ? [metric] : PERFORMANCE_METRIC_KEYS;
   const countryExpr = "UPPER(TRIM(COALESCE(country, '')))";
   const sql = `
 WITH
@@ -499,79 +495,60 @@ ${source.ctes},
 filtered_visits AS MATERIALIZED (
   SELECT
     ${countryExpr} AS country,
-    perf_ttfb_ms,
-    perf_fcp_ms,
-    perf_lcp_ms,
-    perf_cls,
-    perf_inp_ms
+    ${selectedMetrics.map((key) => performanceMetricColumn(key)).join(",\n    ")},
+    (${performanceMetricPresenceSql()}) AS has_any_performance
   FROM ${source.relation}
   ${source.filterClause}
 ),
 country_views AS (
   SELECT
     country,
-    count(*) AS views
+    count(*) AS views,
+    MAX(has_any_performance) AS has_any_performance
   FROM filtered_visits
   WHERE country != ''
   GROUP BY country
   ORDER BY views DESC, country ASC
   LIMIT ?
 ),
-metric_visits AS (
-  ${performanceMetricVisitsSql("filtered_visits", ["country"])}
-),
-scoped_metric_visits AS (
-  SELECT metric_visits.*
-  FROM metric_visits
-  JOIN country_views ON country_views.country = metric_visits.country
-),
+${performanceDimensionMetricVisitsSql("country", "country_views", selectedMetrics)},
 ordered_values AS (
   SELECT
     country,
     metric,
     metricValue,
-    ROW_NUMBER() OVER (PARTITION BY country, metric ORDER BY metricValue ASC) AS rowNum,
-    COUNT(*) OVER (PARTITION BY country, metric) AS sampleCount
+    CUME_DIST() OVER (PARTITION BY country, metric  ORDER BY metricValue ASC) AS cumulativeFraction
   FROM scoped_metric_visits
 ),
-metric_thresholds AS (
+metric_aggregates AS (
   SELECT
-    country,
-    metric,
-    sampleCount,
+    country, metric,
+    COUNT(*) AS samples,
     AVG(metricValue) AS avgValue,
-    CAST(((sampleCount * 50) + 99) / 100 AS INTEGER) AS p50Rank,
-    CAST(((sampleCount * 75) + 99) / 100 AS INTEGER) AS p75Rank,
-    CAST(((sampleCount * 95) + 99) / 100 AS INTEGER) AS p95Rank
+    ${performancePercentileValuesSql()}
   FROM ordered_values
-  GROUP BY country, metric, sampleCount
+  GROUP BY country, metric
 )
 SELECT
-  thresholds.country AS country,
-  thresholds.metric AS metric,
+  country_views.country AS country,
+  ${metric ? "?" : "metric_aggregates.metric"} AS metric,
   country_views.views AS views,
-  thresholds.sampleCount AS samples,
-  thresholds.avgValue AS avgValue,
-  MIN(CASE WHEN ordered.rowNum >= thresholds.p50Rank THEN ordered.metricValue END) AS p50,
-  MIN(CASE WHEN ordered.rowNum >= thresholds.p75Rank THEN ordered.metricValue END) AS p75,
-  MIN(CASE WHEN ordered.rowNum >= thresholds.p95Rank THEN ordered.metricValue END) AS p95
-FROM metric_thresholds thresholds
-JOIN ordered_values ordered
-  ON ordered.country = thresholds.country
- AND ordered.metric = thresholds.metric
-JOIN country_views ON country_views.country = thresholds.country
-GROUP BY
-  thresholds.country,
-  thresholds.metric,
-  country_views.views,
-  thresholds.sampleCount,
-  thresholds.avgValue
-ORDER BY country_views.views DESC, thresholds.country ASC, thresholds.metric ASC
+  metric_aggregates.samples AS samples,
+  metric_aggregates.avgValue AS avgValue,
+  metric_aggregates.p50 AS p50,
+  metric_aggregates.p75 AS p75,
+  metric_aggregates.p95 AS p95,
+  CASE WHEN metric_aggregates.metric IS NULL THEN 1 ELSE 0 END AS missingMetric
+FROM country_views
+LEFT JOIN metric_aggregates ON metric_aggregates.country = country_views.country
+WHERE country_views.has_any_performance = 1
+ORDER BY country_views.views DESC, country_views.country ASC, metric_aggregates.metric ASC
 `;
   const rows = await queryD1All<Record<string, unknown>>(env, sql, [
     ...source.bindings,
     ...source.filterBindings,
     limit,
+    ...(metric ? [metric] : []),
   ]);
   return mapPerformanceCountries(rows);
 }
@@ -585,7 +562,9 @@ export async function queryPerformanceDashboardFromD1(
 ): Promise<PerformanceDashboardResult> {
   const source = performanceVisitSource(siteId, window, filters);
   const buckets = buildTimeBuckets(window, interval);
-  const bucket = timeBucketCase(buckets, "started_at");
+  const bucket = timeBucketCase(buckets, "started_at", {
+    compactUniform: true,
+  });
   const pathExpr = "COALESCE(NULLIF(trim(pathname), ''), '/')";
   const countryExpr = "UPPER(TRIM(COALESCE(country, '')))";
   const sql = `
@@ -628,76 +607,35 @@ summary_ordered_values AS (
   SELECT
     metric,
     metricValue,
-    ROW_NUMBER() OVER (PARTITION BY metric ORDER BY metricValue ASC) AS rowNum,
-    COUNT(*) OVER (PARTITION BY metric) AS sampleCount
+    CUME_DIST() OVER (PARTITION BY metric  ORDER BY metricValue ASC) AS cumulativeFraction
   FROM metric_visits
-),
-summary_thresholds AS (
-  SELECT
-    metric,
-    sampleCount,
-    AVG(metricValue) AS avgValue,
-    CAST(((sampleCount * 50) + 99) / 100 AS INTEGER) AS p50Rank,
-    CAST(((sampleCount * 75) + 99) / 100 AS INTEGER) AS p75Rank,
-    CAST(((sampleCount * 95) + 99) / 100 AS INTEGER) AS p95Rank
-  FROM summary_ordered_values
-  GROUP BY metric, sampleCount
 ),
 summary_rows AS (
   SELECT
-    thresholds.metric AS metric,
-    thresholds.sampleCount AS samples,
-    thresholds.avgValue AS avgValue,
-    MIN(CASE WHEN ordered.rowNum >= thresholds.p50Rank THEN ordered.metricValue END) AS p50,
-    MIN(CASE WHEN ordered.rowNum >= thresholds.p75Rank THEN ordered.metricValue END) AS p75,
-    MIN(CASE WHEN ordered.rowNum >= thresholds.p95Rank THEN ordered.metricValue END) AS p95
-  FROM summary_thresholds thresholds
-  JOIN summary_ordered_values ordered
-    ON ordered.metric = thresholds.metric
-  GROUP BY thresholds.metric, thresholds.sampleCount, thresholds.avgValue
+    ordered.metric,
+    COUNT(*) AS samples,
+    AVG(ordered.metricValue) AS avgValue,
+    ${performancePercentileValuesSql("ordered")}
+  FROM summary_ordered_values ordered
+  GROUP BY ordered.metric
 ),
 trend_ordered_values AS (
   SELECT
     metric,
     bucket,
     metricValue,
-    ROW_NUMBER() OVER (
-      PARTITION BY metric, bucket
-      ORDER BY metricValue ASC
-    ) AS rowNum,
-    COUNT(*) OVER (PARTITION BY metric, bucket) AS sampleCount
+    CUME_DIST() OVER (PARTITION BY metric, bucket ORDER BY metricValue ASC) AS cumulativeFraction
   FROM metric_visits
-),
-trend_thresholds AS (
-  SELECT
-    metric,
-    bucket,
-    sampleCount,
-    AVG(metricValue) AS avgValue,
-    CAST(((sampleCount * 50) + 99) / 100 AS INTEGER) AS p50Rank,
-    CAST(((sampleCount * 75) + 99) / 100 AS INTEGER) AS p75Rank,
-    CAST(((sampleCount * 95) + 99) / 100 AS INTEGER) AS p95Rank
-  FROM trend_ordered_values
-  GROUP BY metric, bucket, sampleCount
 ),
 trend_rows AS (
   SELECT
-    thresholds.metric AS metric,
-    thresholds.bucket AS bucket,
-    thresholds.sampleCount AS samples,
-    thresholds.avgValue AS avgValue,
-    MIN(CASE WHEN ordered.rowNum >= thresholds.p50Rank THEN ordered.metricValue END) AS p50,
-    MIN(CASE WHEN ordered.rowNum >= thresholds.p75Rank THEN ordered.metricValue END) AS p75,
-    MIN(CASE WHEN ordered.rowNum >= thresholds.p95Rank THEN ordered.metricValue END) AS p95
-  FROM trend_thresholds thresholds
-  JOIN trend_ordered_values ordered
-    ON ordered.metric = thresholds.metric
-   AND ordered.bucket = thresholds.bucket
-  GROUP BY
-    thresholds.metric,
-    thresholds.bucket,
-    thresholds.sampleCount,
-    thresholds.avgValue
+    ordered.metric,
+    ordered.bucket,
+    COUNT(*) AS samples,
+    AVG(ordered.metricValue) AS avgValue,
+    ${performancePercentileValuesSql("ordered")}
+  FROM trend_ordered_values ordered
+  GROUP BY ordered.metric, ordered.bucket
 ),
 path_views AS (
   SELECT pathname, count(*) AS views
@@ -711,49 +649,19 @@ route_ordered_values AS (
     metric_visits.pathname,
     metric_visits.metric,
     metric_visits.metricValue,
-    ROW_NUMBER() OVER (
-      PARTITION BY metric_visits.pathname, metric_visits.metric
-      ORDER BY metric_visits.metricValue ASC
-    ) AS rowNum,
-    COUNT(*) OVER (
-      PARTITION BY metric_visits.pathname, metric_visits.metric
-    ) AS sampleCount
+    CUME_DIST() OVER (PARTITION BY metric_visits.pathname, metric_visits.metric ORDER BY metric_visits.metricValue ASC) AS cumulativeFraction
   FROM metric_visits
-  JOIN path_views ON path_views.pathname = metric_visits.pathname
-),
-route_thresholds AS (
-  SELECT
-    pathname,
-    metric,
-    sampleCount,
-    AVG(metricValue) AS avgValue,
-    CAST(((sampleCount * 50) + 99) / 100 AS INTEGER) AS p50Rank,
-    CAST(((sampleCount * 75) + 99) / 100 AS INTEGER) AS p75Rank,
-    CAST(((sampleCount * 95) + 99) / 100 AS INTEGER) AS p95Rank
-  FROM route_ordered_values
-  GROUP BY pathname, metric, sampleCount
+  WHERE metric_visits.pathname IN (SELECT pathname FROM path_views)
 ),
 route_rows AS (
   SELECT
-    thresholds.pathname AS pathname,
-    thresholds.metric AS metric,
-    path_views.views AS views,
-    thresholds.sampleCount AS samples,
-    thresholds.avgValue AS avgValue,
-    MIN(CASE WHEN ordered.rowNum >= thresholds.p50Rank THEN ordered.metricValue END) AS p50,
-    MIN(CASE WHEN ordered.rowNum >= thresholds.p75Rank THEN ordered.metricValue END) AS p75,
-    MIN(CASE WHEN ordered.rowNum >= thresholds.p95Rank THEN ordered.metricValue END) AS p95
-  FROM route_thresholds thresholds
-  JOIN route_ordered_values ordered
-    ON ordered.pathname = thresholds.pathname
-   AND ordered.metric = thresholds.metric
-  JOIN path_views ON path_views.pathname = thresholds.pathname
-  GROUP BY
-    thresholds.pathname,
-    thresholds.metric,
-    path_views.views,
-    thresholds.sampleCount,
-    thresholds.avgValue
+    ordered.pathname,
+    ordered.metric,
+    COUNT(*) AS samples,
+    AVG(ordered.metricValue) AS avgValue,
+    ${performancePercentileValuesSql("ordered")}
+  FROM route_ordered_values ordered
+  GROUP BY ordered.pathname, ordered.metric
 ),
 country_views AS (
   SELECT country, count(*) AS views
@@ -766,49 +674,19 @@ country_ordered_values AS (
     metric_visits.country,
     metric_visits.metric,
     metric_visits.metricValue,
-    ROW_NUMBER() OVER (
-      PARTITION BY metric_visits.country, metric_visits.metric
-      ORDER BY metric_visits.metricValue ASC
-    ) AS rowNum,
-    COUNT(*) OVER (
-      PARTITION BY metric_visits.country, metric_visits.metric
-    ) AS sampleCount
+    CUME_DIST() OVER (PARTITION BY metric_visits.country, metric_visits.metric ORDER BY metric_visits.metricValue ASC) AS cumulativeFraction
   FROM metric_visits
-  JOIN country_views ON country_views.country = metric_visits.country
-),
-country_thresholds AS (
-  SELECT
-    country,
-    metric,
-    sampleCount,
-    AVG(metricValue) AS avgValue,
-    CAST(((sampleCount * 50) + 99) / 100 AS INTEGER) AS p50Rank,
-    CAST(((sampleCount * 75) + 99) / 100 AS INTEGER) AS p75Rank,
-    CAST(((sampleCount * 95) + 99) / 100 AS INTEGER) AS p95Rank
-  FROM country_ordered_values
-  GROUP BY country, metric, sampleCount
+  WHERE metric_visits.country != ''
 ),
 country_rows AS (
   SELECT
-    thresholds.country AS country,
-    thresholds.metric AS metric,
-    country_views.views AS views,
-    thresholds.sampleCount AS samples,
-    thresholds.avgValue AS avgValue,
-    MIN(CASE WHEN ordered.rowNum >= thresholds.p50Rank THEN ordered.metricValue END) AS p50,
-    MIN(CASE WHEN ordered.rowNum >= thresholds.p75Rank THEN ordered.metricValue END) AS p75,
-    MIN(CASE WHEN ordered.rowNum >= thresholds.p95Rank THEN ordered.metricValue END) AS p95
-  FROM country_thresholds thresholds
-  JOIN country_ordered_values ordered
-    ON ordered.country = thresholds.country
-   AND ordered.metric = thresholds.metric
-  JOIN country_views ON country_views.country = thresholds.country
-  GROUP BY
-    thresholds.country,
-    thresholds.metric,
-    country_views.views,
-    thresholds.sampleCount,
-    thresholds.avgValue
+    ordered.country,
+    ordered.metric,
+    COUNT(*) AS samples,
+    AVG(ordered.metricValue) AS avgValue,
+    ${performancePercentileValuesSql("ordered")}
+  FROM country_ordered_values ordered
+  GROUP BY ordered.country, ordered.metric
 ),
 tagged_rows AS (
   SELECT
@@ -843,29 +721,31 @@ tagged_rows AS (
     'route' AS rowType,
     metric,
     NULL AS bucket,
-    pathname,
+    route_rows.pathname,
     NULL AS country,
-    views,
+    path_views.views AS views,
     samples,
     avgValue,
     p50,
     p75,
     p95
   FROM route_rows
+  JOIN path_views ON path_views.pathname = route_rows.pathname
   UNION ALL
   SELECT
     'country' AS rowType,
     metric,
     NULL AS bucket,
     NULL AS pathname,
-    country,
-    views,
+    country_rows.country,
+    country_views.views AS views,
     samples,
     avgValue,
     p50,
     p75,
     p95
   FROM country_rows
+  JOIN country_views ON country_views.country = country_rows.country
 )
 SELECT
   rowType,

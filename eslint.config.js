@@ -26,6 +26,7 @@ export default [
       ".tmp/**",
       "tmp/**",
       "src/routeTree.gen.ts",
+      "src/lib/i18n/generated/**",
       "src/tracker/**",
       "*.tsbuildinfo",
       "coverage/**",
@@ -56,7 +57,7 @@ export default [
     },
     rules: {
       ...reactHooks.configs.recommended.rules,
-      "react-hooks/exhaustive-deps": "off",
+      "react-hooks/exhaustive-deps": "error",
       "@typescript-eslint/no-non-null-assertion": "off",
       "no-empty": ["error", { allowEmptyCatch: true }],
       "no-relative-import-paths/no-relative-import-paths": [
@@ -109,15 +110,7 @@ export default [
     files: ["**/*.{ts,tsx,mts}"],
     languageOptions: {
       parserOptions: {
-        projectService: {
-          allowDefaultProject: [
-            "packages/ui/tests/*.ts",
-            "packages/ui/tests/*.tsx",
-            "packages/product-ui/src/*/*.test.ts",
-            "packages/product-ui/src/*/*.test.tsx",
-          ],
-          defaultProject: "packages/ui/tsconfig.json",
-        },
+        projectService: true,
         tsconfigRootDir: import.meta.dirname,
       },
     },
@@ -156,6 +149,14 @@ export default [
       "@typescript-eslint/no-unused-vars": "off",
       "@typescript-eslint/no-non-null-assertion": "off",
       "@typescript-eslint/no-extraneous-class": "off",
+    },
+  },
+  // Restore dependency checks for the shared packages first. Application
+  // components remain on the legacy policy until their existing issues are fixed.
+  {
+    files: ["packages/**/*.{ts,tsx,mts,js,jsx}"],
+    rules: {
+      "react-hooks/exhaustive-deps": "error",
     },
   },
   {

@@ -233,6 +233,8 @@ conditionDescription:
   filterIsEmpty: "{field} 為空"
   filterNotEmpty: "{field} 不為空"
 filterBuilder:
+  valueLocale: "zh-tw"
+  countrySearchPlaceholder: "搜尋國家/地區名稱或代碼"
   fieldGroups:
     advanced: 高階
     page: 頁面
@@ -384,7 +386,7 @@ filterBuilder:
   expression: 篩選表示式
   expressionPlaceholder: 篩選表示式...
   naturalLanguageDescription: 自然語言描述
-  expressionInvalid: 表示式無效，點選檢視語法幫助
+  expressionInvalid: "表示式無效，請檢查語法。"
   expressionHelpTitle: 篩選表示式語法
   expressionHelpDescription: 可用欄位和運算子由目前篩選契約動態產生。
   expressionHelpSyntax: 語法
@@ -398,7 +400,8 @@ filterBuilder:
   expressionHelpFieldOperators: 運算子
   expressionHelpOtherFields: 其他
   expressionHelpContextTitle: 活動時間與上下文內建值
-  expressionHelpContextDescription: 小寫點分名稱表示已註冊欄位；大寫 PAGE、EVENT、SESSION 和 VISITOR
+  expressionHelpContextDescription:
+    小寫點分名稱表示已註冊欄位；大寫 PAGE、EVENT、SESSION 和 VISITOR
     表示實體集合。在實體篩選器內，$.member 表示目前實體，-> 明確投影集合成員。@ 表示時間錨點；序列和週期篩選器還提供 $span、$gap 和
     $items。
   expressionHelpContextExamples: |-
@@ -488,14 +491,241 @@ filterBuilder:
   savedFiltersLoading: 正在取得已儲存的篩選...
   noSavedFilter: 不使用已儲存的篩選
   systemPresets: 系統預設
+  dslDiagnostics:
+    location: "第 {line} 行，第 {column} 欄"
+    unknown: "表示式無效，請檢查語法及欄位類型。"
+    unterminated_string: "字串缺少結束引號。"
+    invalid_string: "字串格式無效，請檢查引號及跳脫字元。"
+    invalid_number: "請輸入有效且有限的數字。"
+    invalid_token: "此字元不符合表示式語法。"
+    unexpected_token: "表示式已結束，此處不應再有內容。"
+    expected_identifier: "此處需要欄位名稱或運算子。"
+    missing_closing_parenthesis: "缺少右括號「)」。"
+    missing_payload_parenthesis: "缺少右括號「)」。"
+    unknown_operator: "不支援此運算子。"
+    invalid_operator: "不支援此運算子。"
+    missing_selector_brace: "集合篩選缺少右大括號「}」。"
+    expected_payload_path: '請提供有效的 JSON 指標路徑，例如 "/metadata/value"。'
+    invalid_json_path: '請提供有效的 JSON 指標路徑，例如 "/metadata/value"。'
+    explicit_projection_required: "集合成員必須透過投影符號「->」存取。"
+    collection_member_requires_projection: "集合成員必須透過投影符號「->」存取。"
+    expected_target: "此處需要有效的篩選對象，例如欄位或集合。"
+    invalid_target: "此處需要有效的篩選對象，例如欄位或集合。"
+    invalid_member: "此成員在目前實體或上下文中不可用。"
+    invalid_context_member: "此成員在目前實體或上下文中不可用。"
+    unknown_context_intrinsic: "此上下文內建值無效或不適用於目前位置。"
+    invalid_context_intrinsic: "此上下文內建值無效或不適用於目前位置。"
+    invalid_context_intrinsic_condition: "此上下文內建值無效或不適用於目前位置。"
+    invalid_context_root: "此上下文內建值無效或不適用於目前位置。"
+    invalid_context_intrinsic_arguments: "函式參數不正確，請檢查參數數量與括號。"
+    invalid_occurrence_time_arguments: "函式參數不正確，請檢查參數數量與括號。"
+    unexpected_argument: "函式參數不正確，請檢查參數數量與括號。"
+    missing_argument: "函式參數不正確，請檢查參數數量與括號。"
+    invalid_sequence_gap: "步驟間隔必須使用兩個遞增的正整數索引。"
+    expected_sequence_steps: "序列需要至少兩個有效步驟，並以清單形式提供。"
+    invalid_sequence: "序列需要至少兩個有效步驟，並以清單形式提供。"
+    expected_argument_separator: "參數之間缺少逗號。"
+    expected_duration_range: "時間視窗需要兩個有效的時長邊界，例如 [0d, 7d]。"
+    invalid_window: "時間視窗需要兩個有效的時長邊界，例如 [0d, 7d]。"
+    invalid_index: "請檢查序號；第 N 項的序號必須為正整數。"
+    unexpected_index: "請檢查序號；第 N 項的序號必須為正整數。"
+    unknown_function: "不支援此函式或計算方式。"
+    invalid_reducer: "不支援此函式或計算方式。"
+    invalid_arithmetic: "不支援此函式或計算方式。"
+    expected_duration: "需要有效的時長，例如 7d 或 30m。"
+    invalid_duration: "需要有效的時長，例如 7d 或 30m。"
+    invalid_temporal_literal: "需要有效的時長，例如 7d 或 30m。"
+    missing_list_bracket: "清單缺少右方括號「]」。"
+    invalid_range: "範圍必須包含兩個有效的邊界值。"
+    expected_value: "此處缺少比較值。"
+    missing_value: "此處缺少比較值。"
+    unknown_field: "找不到此欄位，請查看可用欄位清單。"
+    invalid_field: "找不到此欄位，請查看可用欄位清單。"
+    field_not_allowed: "目前存取權限不允許使用此欄位。"
+    operator_not_allowed: "此運算子不適用於目前欄位或資料類型。"
+    operator_type_mismatch: "此運算子不適用於目前欄位或資料類型。"
+    invalid_boolean: "請輸入布林值 true 或 false。"
+    invalid_date: "日期或時間表示式無效，或不適用於目前時間上下文。"
+    invalid_datetime: "日期或時間表示式無效，或不適用於目前時間上下文。"
+    invalid_time_anchor: "日期或時間表示式無效，或不適用於目前時間上下文。"
+    invalid_time_scope: "日期或時間表示式無效，或不適用於目前時間上下文。"
+    invalid_condition_value: "比較值的格式或類型與篩選對象不相符。"
+    invalid_canonical_value: "比較值的格式或類型與篩選對象不相符。"
+    invalid_value: "比較值的格式或類型與篩選對象不相符。"
+    invalid_scalar: "比較值的格式或類型與篩選對象不相符。"
+    condition_type_mismatch: "比較值的格式或類型與篩選對象不相符。"
+    invalid_set: "請提供非空且類型相容的值清單。"
+    heterogeneous_set_values: "請提供非空且類型相容的值清單。"
+    reversed_range: "範圍的起始值不能大於結束值。"
+    null_requires_unary_operator: "空值應使用 isNull 或 notNull 進行判斷。"
+    unexpected_value: "此運算子不需要比較值。"
+    number_above_maximum: "數值超過此欄位允許的最大值。"
+    number_below_minimum: "數值低於此欄位允許的最小值。"
+    number_not_on_step: "數值不符合此欄位要求的步進。"
+    too_deep: "表示式巢狀過深，請簡化結構。"
+    too_many_conditions: "表示式超過允許的條件、群組或清單數量限制。"
+    too_many_groups: "表示式超過允許的條件、群組或清單數量限制。"
+    too_many_set_values: "表示式超過允許的條件、群組或清單數量限制。"
+    invalid_limit: "表示式超過允許的條件、群組或清單數量限制。"
+    value_too_long: "比較值過長，請縮短後重試。"
+    invalid_entity_root: "此實體集合無效或不可用。"
+    invalid_group: "表示式結構不完整，請補全條件或群組。"
+    invalid_expression: "表示式結構不完整，請補全條件或群組。"
+    missing_child: "表示式結構不完整，請補全條件或群組。"
+    missing_predicate: "表示式結構不完整，請補全條件或群組。"
+    missing_root: "表示式結構不完整，請補全條件或群組。"
+    unsupported_version: "此表示式版本不受支援。"
+    arithmetic_type_mismatch: "算術運算需要類型相容的數值。"
+    bucket_period_mismatch: "分組週期必須是有效的正整數日曆週期。"
+    period_interval_mismatch: "分組週期必須是有效的正整數日曆週期。"
+    bucket_type_mismatch: "時間分桶需要頁面或事件集合。"
+    calendar_offset_not_supported: "相對時間偏移必須使用固定時長，不能使用月或年。"
+    expected_collection: "此處需要集合，而不是單個值。"
+    expected_sequence: "此處需要行為序列。"
+    occurrence_time_type_mismatch: "此處需要有效的活動時間或時間錨點。"
+    window_anchor_type_mismatch: "此處需要有效的活動時間或時間錨點。"
+    opaque_bucket_value: "時間桶不能直接作為比較值，請使用支援的彙總。"
+    reducer_type_mismatch: "此彙總函式不適用於輸入的集合或數值類型。"
+    relation_requires_session_or_visitor_scope: "此關係篩選需要工作階段或訪客作用域。"
+    same_value_type_mismatch: "各步驟中的共有值必須具有相容類型，並屬於對應實體。"
+    same_value_entity_mismatch: "各步驟中的共有值必須具有相容類型，並屬於對應實體。"
+    sequence_step_type_mismatch: "行為序列中的步驟或排除項必須是頁面或事件集合。"
+    without_type_mismatch: "行為序列中的步驟或排除項必須是頁面或事件集合。"
+    invalid_condition_entity_domain: "目前篩選條件不能用於此實體的作用域。"
+  naturalDescription:
+    namedEvent: "名為 {name} 的事件"
+    singularUnits:
+      ms: "毫秒"
+      s: "秒"
+      m: "分鐘"
+      h: "小時"
+      d: "天"
+      w: "週"
+      mo: "個月"
+      y: "年"
+    all: "同時符合以下條件：{items}"
+    any: "至少符合以下一項：{items}"
+    negate: "不符合以下條件：{description}"
+    separator: "；"
+    nested: "（{description}）"
+    page: "頁面瀏覽"
+    event: "事件"
+    session: "工作階段"
+    visitor: "訪客"
+    current: "目前項目"
+    sequenceContext: "目前行為序列"
+    periodContext: "目前週期"
+    bucketContext: "目前時間桶"
+    payload: "事件屬性「{path}」"
+    member: "{object}的{field}"
+    selector: "{collection}中符合以下條件的項目（{predicate}）"
+    projection: "{collection}各自的{field}"
+    count: "{input}的數量"
+    countDistinct: "{input}的不同值數量"
+    first: "{input}中的第一項"
+    last: "{input}中的最後一項"
+    nth: "{input}中的第 {index} 項"
+    sum: "{input}的總和"
+    avg: "{input}的平均值"
+    min: "{input}的最小值"
+    max: "{input}的最大值"
+    add: "（{left}加上{right}）"
+    sub: "（{left}減去{right}）"
+    mul: "（{left}乘以{right}）"
+    div: "（{left}除以{right}）"
+    duration: "{amount} {unit}"
+    pixels: "{amount} 像素"
+    now: "目前時間"
+    rangeStart: "查詢時間範圍的起點"
+    rangeEnd: "查詢時間範圍的終點"
+    before: "{anchor}之前 {duration}"
+    after: "{anchor}之後 {duration}"
+    occurrenceTime: "{input}發生的時間"
+    span: "從序列第一步到最後一步的時長"
+    gap: "第 {from} 步到第 {to} 步的間隔"
+    same: "各步驟中的{input}相同"
+    items: "每個週期中的項目"
+    bucket: "按 {interval} 劃分的{input}時間桶"
+    periods: "按 {interval} 劃分的{collection}週期"
+    window: "以{anchor}為基準、偏移 {start} 至 {end} 的時段內的{collection}"
+    sequence: "按順序發生的行為（{steps}）"
+    step: "第 {index} 步：{activity}"
+    adjacent: "各步驟連續發生的{sequence}"
+    without: "步驟之間未出現{excluded}的{sequence}"
+    collectionExists: "存在{collection}"
+    collectionNotExists: "沒有{collection}"
+    trueValue: "是"
+    falseValue: "否"
+    nullValue: "空值"
+    namedPage: "路徑為 {path} 的頁面瀏覽"
+    distinctProjection: "{collection}中不同{field}的數量"
+    periodCount: "每個週期中的項目數"
+    ago: "{duration}前"
+    fromNow: "{duration}後"
+    firstTime: "首次{collection}的時間"
+    lastTime: "最近一次{collection}的時間"
+    relationSequence: "依序發生過以下行為：{steps}"
+    thenSeparator: "，隨後"
+    relationConstraint: "{relation}；且該序列符合：{predicate}"
+    relationAdjacent: "{relation}；相鄰步驟之間沒有其他活動"
+    relationWithout: "{relation}；步驟之間沒有出現{excluded}"
+    eventOccurred: "發生過{collection}"
+    eventNotOccurred: "未發生過{collection}"
+    pageOccurred: "有過{collection}"
+    pageNotOccurred: "沒有{collection}記錄"
+    atLeast: "{field}至少為 {value}"
+    atMost: "{field}至多為 {value}"
+    exactly: "{field}恰好為 {value}"
+    moreThan: "{field}超過 {value}"
+    fewerThan: "{field}不足 {value}"
+  dslEditor:
+    title: "DSL 編輯器"
+    description: "編輯篩選表示式，確認後更新篩選器草稿。"
+    help: "語法幫助"
+    valid: "表示式有效"
+    confirm: "確認修改"
+    lines: "行"
+    observationOnly: "此編輯器不支援進階表示式。"
+  filterLibrary:
+    choose: "選擇篩選器"
+    features: "DSL 能力"
+    title: "篩選器資源庫"
+    description: "瀏覽已儲存的篩選器和系統預設，查看 DSL 並套用篩選器。"
+    categories: "篩選器分類"
+    all: "全部"
+    personal: "個人"
+    team: "團隊"
+    search: "搜尋篩選器…"
+    topic: "主題"
+    allTopics: "全部主題"
+    type: "運算式類型"
+    allTypes: "全部類型"
+    standard: "一般"
+    advanced: "進階"
+    scope: "作用域"
+    allScopes: "全部作用域"
+    auto: "自動"
+    currentMatch: "符合目前篩選條件"
+    empty: "沒有符合條件的篩選器"
+    back: "返回"
+    updated: "最後更新"
+    formatted: "格式化"
+    original: "原始"
+    wrap: "換行"
+    copy: "複製"
+    copied: "已複製 DSL"
+    copyFailed: "無法複製 DSL"
+    cancel: "取消"
   systemPresetCategories:
-    acquisition: 獲客
-    device: 裝置
-    visitBehavior: 造訪行為
-    sessionEngagement: 工作階段參與度
-    visitorBehavior: 訪客行為
-    performance: 效能
-    dataQuality: 資料品質
+    acquisition: "流量獲取"
+    device: "裝置與環境"
+    pageContent: "頁面與內容"
+    eventConversion: "事件與轉換"
+    sessionEngagement: "工作階段與參與"
+    visitorBehavior: "訪客與留存"
+    userJourney: "使用者路徑"
+    performance: "效能"
+    dataQuality: "資料品質"
   systemPresetScopes:
     preserve: 保留目前範圍
     event: 事件範圍
@@ -616,9 +846,237 @@ filterBuilder:
     slowFcp:
       name: FCP 較慢
       description: FCP 超過 1.8 秒的造訪。
+    paidSearch:
+      name: "付費搜尋流量"
+      description: "篩選符合「付費搜尋流量」條件的目前作用域的資料。"
+    emailTraffic:
+      name: "電子郵件行銷流量"
+      description: "篩選符合「電子郵件行銷流量」條件的目前作用域的資料。"
+    campaignNoSource:
+      name: "有 Campaign 但無來源標籤"
+      description: "篩選符合「有 Campaign 但無來源標籤」條件的事件或頁面活動。"
+    externalWithUtmMedium:
+      name: "含媒介標籤的外部引薦工作階段"
+      description: "篩選符合「含媒介標籤的外部引薦工作階段」條件的工作階段。"
+    multiReferrerVisitor:
+      name: "具有至少兩個引薦網域值的訪客"
+      description: "篩選符合「具有至少兩個引薦網域值的訪客」條件的訪客。"
+    multiCampaignVisitor:
+      name: "接觸多個行銷活動的訪客"
+      description: "篩選符合「接觸多個行銷活動的訪客」條件的訪客。"
+    mobileDesktopVisitor:
+      name: "同時使用行動端和桌面端"
+      description: "篩選符合「同時使用行動端和桌面端」條件的訪客。"
+    multiDeviceVisitor:
+      name: "跨裝置類型訪客"
+      description: "篩選符合「跨裝置類型訪客」條件的訪客。"
+    multiBrowserVisitor:
+      name: "使用多個瀏覽器的訪客"
+      description: "篩選符合「使用多個瀏覽器的訪客」條件的訪客。"
+    multiOsVisitor:
+      name: "使用多個作業系統的訪客"
+      description: "篩選符合「使用多個作業系統的訪客」條件的訪客。"
+    mobileLandscape:
+      name: "寬螢幕行動裝置造訪"
+      description: "篩選符合「寬螢幕行動裝置造訪」條件的事件或頁面活動。"
+    multiLanguageVisitor:
+      name: "使用多種瀏覽器語言的訪客"
+      description: "篩選符合「使用多種瀏覽器語言的訪客」條件的訪客。"
+    distinctPagesSession:
+      name: "瀏覽至少四個不同頁面的工作階段"
+      description: "篩選符合「瀏覽至少四個不同頁面的工作階段」條件的工作階段。"
+    docsDeepSession:
+      name: "深入閱讀文件（三次瀏覽）"
+      description: "篩選符合「深入閱讀文件（三次瀏覽）」條件的工作階段。 此為分析範例，請依站點實際路徑、事件名稱、Payload 屬性與閾值調整。"
+    avgPageDuration:
+      name: "平均頁面停留至少一分鐘"
+      description: "篩選符合「平均頁面停留至少一分鐘」條件的工作階段。"
+    maxPageDuration:
+      name: "至少一次長時間閱讀（兩分鐘）"
+      description: "篩選符合「至少一次長時間閱讀（兩分鐘）」條件的工作階段。"
+    totalPageDuration:
+      name: "累計頁面停留至少三分鐘"
+      description: "篩選符合「累計頁面停留至少三分鐘」條件的工作階段。"
+    firstPricingPage:
+      name: "定價頁作為首次頁面"
+      description: "篩選符合「定價頁作為首次頁面」條件的工作階段。 此為分析範例，請依站點實際路徑、事件名稱、Payload 屬性與閾值調整。 以查詢可用的活動歷史與時間範圍為準，不代表完整生命週期。"
+    lastPricingPage:
+      name: "定價頁作為末次頁面"
+      description: "篩選符合「定價頁作為末次頁面」條件的工作階段。 此為分析範例，請依站點實際路徑、事件名稱、Payload 屬性與閾值調整。 以查詢可用的活動歷史與時間範圍為準，不代表完整生命週期。"
+    secondDocsPage:
+      name: "第二次頁面瀏覽是文件"
+      description: "篩選符合「第二次頁面瀏覽是文件」條件的工作階段。 此為分析範例，請依站點實際路徑、事件名稱、Payload 屬性與閾值調整。"
+    pageQueryActivity:
+      name: "含查詢參數的頁面"
+      description: "篩選符合「含查詢參數的頁面」條件的事件或頁面活動。"
+    multiHostname:
+      name: "造訪多個主機名稱的訪客"
+      description: "篩選符合「造訪多個主機名稱的訪客」條件的訪客。"
+    purchaseCount:
+      name: "重複購買（至少兩次）"
+      description: "篩選符合「重複購買（至少兩次）」條件的訪客。 此為分析範例，請依站點實際路徑、事件名稱、Payload 屬性與閾值調整。"
+    purchaseAmount:
+      name: "累計購買金額至少100"
+      description: "篩選符合「累計購買金額至少100」條件的訪客。 此為分析範例，請依站點實際路徑、事件名稱、Payload 屬性與閾值調整。"
+    avgPurchaseAmount:
+      name: "平均購買金額至少50"
+      description: "篩選符合「平均購買金額至少50」條件的訪客。 此為分析範例，請依站點實際路徑、事件名稱、Payload 屬性與閾值調整。"
+    distinctPurchasedSku:
+      name: "購買至少三種商品"
+      description: "篩選符合「購買至少三種商品」條件的訪客。 此為分析範例，請依站點實際路徑、事件名稱、Payload 屬性與閾值調整。"
+    morePurchasesThanRefunds:
+      name: "購買次數多於退款次數"
+      description: "篩選符合「購買次數多於退款次數」條件的訪客。 此為分析範例，請依站點實際路徑、事件名稱、Payload 屬性與閾值調整。"
+    eventNamesSession:
+      name: "三種以上自訂事件的工作階段"
+      description: "篩選符合「三種以上自訂事件的工作階段」條件的工作階段。"
+    eventWithPayload:
+      name: "含 ID 屬性的事件"
+      description: "篩選符合「含 ID 屬性的事件」條件的事件或頁面活動。 此為分析範例，請依站點實際路徑、事件名稱、Payload 屬性與閾值調整。"
+    successfulEvent:
+      name: "成功狀態的事件"
+      description: "篩選符合「成功狀態的事件」條件的事件或頁面活動。 此為分析範例，請依站點實際路徑、事件名稱、Payload 屬性與閾值調整。"
+    largeTransaction:
+      name: "單筆購買金額至少100"
+      description: "篩選符合「單筆購買金額至少100」條件的事件或頁面活動。 此為分析範例，請依站點實際路徑、事件名稱、Payload 屬性與閾值調整。"
+    errorEvents:
+      name: "多次錯誤事件的工作階段"
+      description: "篩選符合「多次錯誤事件的工作階段」條件的工作階段。 此為分析範例，請依站點實際路徑、事件名稱、Payload 屬性與閾值調整。"
+    signupNoPurchase:
+      name: "註冊但未購買"
+      description: "篩選符合「註冊但未購買」條件的訪客。 此為分析範例，請依站點實際路徑、事件名稱、Payload 屬性與閾值調整。"
+    purchaseWithoutRefund:
+      name: "購買但無退款記錄"
+      description: "篩選符合「購買但無退款記錄」條件的訪客。 此為分析範例，請依站點實際路徑、事件名稱、Payload 屬性與閾值調整。"
+    pageAndEventSession:
+      name: "同時包含瀏覽和自訂事件"
+      description: "篩選符合「同時包含瀏覽和自訂事件」條件的工作階段。"
+    repeatedPathSession:
+      name: "多次瀏覽同一路徑"
+      description: "篩選符合「多次瀏覽同一路徑」條件的工作階段。"
+    eventHeavySession:
+      name: "事件數多於頁面數的工作階段"
+      description: "篩選符合「事件數多於頁面數的工作階段」條件的工作階段。"
+    longNoEventSession:
+      name: "較長但無自訂事件的工作階段"
+      description: "篩選符合「較長但無自訂事件的工作階段」條件的工作階段。"
+    shortDeepSession:
+      name: "一分鐘內瀏覽至少五頁"
+      description: "篩選符合「一分鐘內瀏覽至少五頁」條件的工作階段。"
+    highEventRatio:
+      name: "平均每次瀏覽至少兩個事件"
+      description: "篩選符合「平均每次瀏覽至少兩個事件」條件的工作階段。"
+    singlePageWithEvent:
+      name: "單頁瀏覽但有事件"
+      description: "篩選符合「單頁瀏覽但有事件」條件的工作階段。"
+    recentPageVisitor:
+      name: "最近七天有頁面瀏覽"
+      description: "篩選符合「最近七天有頁面瀏覽」條件的訪客。 以查詢可用的活動歷史與時間範圍為準，不代表完整生命週期。"
+    inactivePageVisitor:
+      name: "最後頁面瀏覽距今超過30天"
+      description: "篩選符合「最後頁面瀏覽距今超過30天」條件的訪客。 以查詢可用的活動歷史與時間範圍為準，不代表完整生命週期。"
+    activeFiveDays:
+      name: "至少五個自然日活躍"
+      description: "篩選符合「至少五個自然日活躍」條件的訪客。 以查詢可用的活動歷史與時間範圍為準，不代表完整生命週期。"
+    activeThreeWeeks:
+      name: "至少三個週期各有三次瀏覽"
+      description: "篩選符合「至少三個週期各有三次瀏覽」條件的訪客。 以查詢可用的活動歷史與時間範圍為準，不代表完整生命週期。"
+    weeklyBurst:
+      name: "至少一週瀏覽十次"
+      description: "篩選符合「至少一週瀏覽十次」條件的訪客。 以查詢可用的活動歷史與時間範圍為準，不代表完整生命週期。"
+    monthActivity:
+      name: "在至少兩個月份活躍"
+      description: "篩選符合「在至少兩個月份活躍」條件的訪客。 以查詢可用的活動歷史與時間範圍為準，不代表完整生命週期。"
+    longActivitySpan:
+      name: "頁面活動跨度至少30天"
+      description: "篩選符合「頁面活動跨度至少30天」條件的訪客。 以查詢可用的活動歷史與時間範圍為準，不代表完整生命週期。"
+    recentEventVisitor:
+      name: "最近七天有自訂事件"
+      description: "篩選符合「最近七天有自訂事件」條件的訪客。 以查詢可用的活動歷史與時間範圍為準，不代表完整生命週期。"
+    recentFirstPage:
+      name: "查詢範圍末尾七天內的首次瀏覽"
+      description: "篩選符合「查詢範圍末尾七天內的首次瀏覽」條件的訪客。 以查詢可用的活動歷史與時間範圍為準，不代表完整生命週期。"
+    signupToPurchase14d:
+      name: "註冊後十四天內購買"
+      description: "篩選符合「註冊後十四天內購買」條件的訪客。 此為分析範例，請依站點實際路徑、事件名稱、Payload 屬性與閾值調整。 以查詢可用的活動歷史與時間範圍為準，不代表完整生命週期。"
+    pricingAdjacentPurchase:
+      name: "定價頁後緊接購買"
+      description: "篩選符合「定價頁後緊接購買」條件的工作階段。 此為分析範例，請依站點實際路徑、事件名稱、Payload 屬性與閾值調整。 以查詢可用的活動歷史與時間範圍為準，不代表完整生命週期。"
+    signupPurchaseNoCancel:
+      name: "註冊到購買七天內無取消"
+      description: "篩選符合「註冊到購買七天內無取消」條件的訪客。 此為分析範例，請依站點實際路徑、事件名稱、Payload 屬性與閾值調整。 以查詢可用的活動歷史與時間範圍為準，不代表完整生命週期。"
+    sameProductPurchase:
+      name: "瀏覽後七天內購買同一商品"
+      description: "篩選符合「瀏覽後七天內購買同一商品」條件的訪客。 此為分析範例，請依站點實際路徑、事件名稱、Payload 屬性與閾值調整。 以查詢可用的活動歷史與時間範圍為準，不代表完整生命週期。"
+    purchaseNoRefundWindow:
+      name: "首次購買後一週內無退款"
+      description: "篩選符合「首次購買後一週內無退款」條件的訪客。 此為分析範例，請依站點實際路徑、事件名稱、Payload 屬性與閾值調整。 以查詢可用的活動歷史與時間範圍為準，不代表完整生命週期。"
+    homeDocsJourney:
+      name: "首頁後瀏覽文件"
+      description: "篩選符合「首頁後瀏覽文件」條件的工作階段。 此為分析範例，請依站點實際路徑、事件名稱、Payload 屬性與閾值調整。 以查詢可用的活動歷史與時間範圍為準，不代表完整生命週期。"
+    docsPricingJourney:
+      name: "文件後造訪定價頁"
+      description: "篩選符合「文件後造訪定價頁」條件的工作階段。 此為分析範例，請依站點實際路徑、事件名稱、Payload 屬性與閾值調整。 以查詢可用的活動歷史與時間範圍為準，不代表完整生命週期。"
+    docsPricingQuick:
+      name: "五分鐘內從文件到定價頁"
+      description: "篩選符合「五分鐘內從文件到定價頁」條件的工作階段。 此為分析範例，請依站點實際路徑、事件名稱、Payload 屬性與閾值調整。 以查詢可用的活動歷史與時間範圍為準，不代表完整生命週期。"
+    signupActivationPurchase:
+      name: "註冊、啟用、購買三步路徑"
+      description: "篩選符合「註冊、啟用、購買三步路徑」條件的訪客。 此為分析範例，請依站點實際路徑、事件名稱、Payload 屬性與閾值調整。 以查詢可用的活動歷史與時間範圍為準，不代表完整生命週期。"
+    cartPurchaseJourney:
+      name: "加入購物車後完成購買"
+      description: "篩選符合「加入購物車後完成購買」條件的工作階段。 此為分析範例，請依站點實際路徑、事件名稱、Payload 屬性與閾值調整。 以查詢可用的活動歷史與時間範圍為準，不代表完整生命週期。"
+    signupLaterVisit:
+      name: "註冊一至七天後再次瀏覽"
+      description: "篩選符合「註冊一至七天後再次瀏覽」條件的訪客。 此為分析範例，請依站點實際路徑、事件名稱、Payload 屬性與閾值調整。 以查詢可用的活動歷史與時間範圍為準，不代表完整生命週期。"
+    purchaseFollowup:
+      name: "首次購買後一至三十天回購"
+      description: "篩選符合「首次購買後一至三十天回購」條件的訪客。 此為分析範例，請依站點實際路徑、事件名稱、Payload 屬性與閾值調整。 以查詢可用的活動歷史與時間範圍為準，不代表完整生命週期。"
+    slowPagesSession:
+      name: "多次遭遇較慢 LCP 的工作階段"
+      description: "篩選符合「多次遭遇較慢 LCP 的工作階段」條件的工作階段。"
+    avgLcpSession:
+      name: "平均 LCP 超過2.5秒的工作階段"
+      description: "篩選符合「平均 LCP 超過2.5秒的工作階段」條件的工作階段。"
+    worstInpSession:
+      name: "存在嚴重 INP 問題的工作階段（>500ms）"
+      description: "篩選符合「存在嚴重 INP 問題的工作階段（>500ms）」條件的工作階段。"
+    avgClsSession:
+      name: "平均 CLS 超過0.1的工作階段"
+      description: "篩選符合「平均 CLS 超過0.1的工作階段」條件的工作階段。"
+    severalSlowTtfb:
+      name: "兩次以上慢 TTFB 頁面"
+      description: "篩選符合「兩次以上慢 TTFB 頁面」條件的工作階段。"
+    goodMeasuredVitals:
+      name: "三項已測核心指標均良好"
+      description: "篩選符合「三項已測核心指標均良好」條件的事件或頁面活動。"
+    mobileSlowLcp:
+      name: "行動端慢 LCP"
+      description: "篩選符合「行動端慢 LCP」條件的事件或頁面活動。"
+    emptyPageTitle:
+      name: "存在空頁面標題的工作階段"
+      description: "篩選符合「存在空頁面標題的工作階段」條件的工作階段。"
+    eventOnlySession:
+      name: "僅有自訂事件的工作階段"
+      description: "篩選符合「僅有自訂事件的工作階段」條件的工作階段。"
+    missingPerformance:
+      name: "核心 Web 指標均缺失"
+      description: "篩選符合「核心 Web 指標均缺失」條件的事件或頁面活動。"
+    missingDevice:
+      name: "裝置類型或瀏覽器資訊缺失"
+      description: "篩選符合「裝置類型或瀏覽器資訊缺失」條件的事件或頁面活動。"
+    missingCampaignMedium:
+      name: "Campaign 有值但媒介缺失"
+      description: "篩選符合「Campaign 有值但媒介缺失」條件的事件或頁面活動。"
+    missingPayloadAmount:
+      name: "購買事件缺少金額欄位"
+      description: "篩選符合「購買事件缺少金額欄位」條件的事件或頁面活動。 此為分析範例，請依站點實際路徑、事件名稱、Payload 屬性與閾值調整。"
+    countryChanges:
+      name: "記錄中出現多個國家值"
+      description: "篩選符合「記錄中出現多個國家值」條件的訪客。"
   savedFiltersPersonal: 個人篩選
   savedFiltersTeam: 團隊篩選
-  savedFiltersAuthor: "作者：{name}"
+  savedFiltersAuthor: "擁有者：{name}"
   savedFiltersPrivate: 個人
   savedFiltersTeamShared: 已共享給團隊
   saveThisFilter: 儲存此篩選
@@ -637,12 +1095,14 @@ filterBuilder:
   savedFilterVisibility: 可見性
   savedFilterVisibilityPrivate: 僅自己可見
   savedFilterVisibilityTeam: 與團隊共享
+  savedFilterVisibilityTeamHint: 名稱、備註與篩選條件將對團隊成員可見，之後的修改也會同步給他們。
   savedFilterCreateDescription: 儲存目前的篩選表示式，以便之後再次套用。
   savedFilterManageDescription: 更新此篩選的基本資訊，或開始編輯篩選條件。
   editSavedFilter: 修改此篩選
   deleteSavedFilter: 刪除此篩選
   deleteSavedFilterTitle: 刪除此篩選？
   deleteSavedFilterDescription: 刪除後無法恢復，團隊成員也將無法再使用它。
+  deleteSharedSavedFilterDescription: 這是「{name}」共享給團隊的篩選。刪除後無法恢復，團隊成員也將無法再使用它。
   savedFilterCancel: 取消
   savedFilterSave: 儲存
   savedFilterSaving: 正在儲存...
@@ -659,6 +1119,57 @@ filterBuilder:
   addGroup: 新增分組
   invalid: 請先完成每一條篩選條件。
 realtime:
+  listVisitorsActivity: "{count} 位訪客有新活動"
+  listSessionsActivity: "{count} 個工作階段有新活動"
+  listEventsActivity: "收到 {count} 個新事件"
+  listActivityUnknown: "可能有新活動"
+  listRefresh: "重新整理"
+  listRefreshing: "重新整理中…"
+  listRefreshError: "重新整理失敗，已保留目前清單。"
+  panelTitle: "即時狀態"
+  panelDescription: "查看目前線上訪客與全站即時活動。"
+  panelVisitors30m: "近 30 分鐘訪客"
+  panelViews30m: "近 30 分鐘瀏覽量"
+  presenceUnavailable: "目前在線人數無法由已收到的活動記錄確認。"
+  retentionLimited: "已達本機即時活動記錄上限。仍可查看近期記錄，受影響的統計將在資料視窗完整後恢復。"
+  snapshotLimited: "初始活動快照超出資源預算。仍可查看近期記錄，但暫時無法提供完整即時統計。"
+  panelViewsTrend: "每分鐘瀏覽量 · 最近 30 分鐘"
+  panelOpenRealtime: "開啟即時分析"
+  panelOnlineVisitors: "線上訪客"
+  panelOnlineEmpty: "過去 5 分鐘內暫無線上訪客。"
+  panelBreakdownPages: "頁面"
+  panelBreakdownSources: "來源"
+  panelBreakdownCountries: "國家/地區"
+  panelBreakdownDevices: "裝置"
+  panelBreakdownVisitors: "線上"
+  panelEntry: "入口"
+  panelSessionViews: "{count} 次瀏覽"
+  panelSessionEvents: "{count} 個事件"
+  panelShowMore: "顯示更多"
+  panelTrendStart: "30 分鐘前"
+  panelTrendEnd: "現在"
+  liveDashboardTitle: "即時儀表板"
+  liveStatusLive: "更新中"
+  liveStatusOff: "未開啟"
+  liveStatusConnecting: "連線中"
+  liveStatusRecovering: "恢復中"
+  liveStatusLimited: "受限"
+  liveStatusFailed: "連線失敗"
+  liveMessageLive: "頁面資料正隨造訪即時更新。"
+  liveMessageList: "有新活動時，列表頂部會提示更新。"
+  liveMessageUnsupported: "此頁面不支援即時更新。"
+  liveMessageFiltered: "已套用篩選，資料不會自動更新。"
+  liveMessageComparison: "比較模式下資料不會自動更新。"
+  liveMessageRange: "所選時間段不會繼續增長，資料不會自動更新。"
+  liveMessageSearch: "搜尋時列表不會提示新活動。"
+  liveMessageConnecting: "正在連線即時資料，稍後會自動開始更新。"
+  liveMessageReconnecting: "連線中斷，正在重新連線。恢復後資料會自動補齊，無需重新整理頁面。"
+  liveMessageFailed: "無法連線即時資料，請重新整理頁面後重試。"
+  liveMessageBusy: "目前造訪量較大，暫時無法即時統計。"
+  liveLastUpdate: "最近更新"
+  liveClearFilters: "清除篩選"
+  liveCloseComparison: "關閉比較"
+  liveViewToday: "查看今天"
   title: 即時
   subtitle: 檢視最近 30 分鐘的造訪情況
   logTitleSeparator: "："
@@ -1652,6 +2163,21 @@ siteSettings:
     deleteFailed: 刪除站點失敗。
     invalidInput: 請填寫有效的站點名稱和網域。
 accountSettings:
+  displayPreferencesTitle: "輔助顯示"
+  displayPreferencesDescription: "調整介面與資料圖表的可辨識度，設定隨帳戶在裝置間同步。"
+  adaptiveIconInversionLabel: "圖示自動反轉"
+  adaptiveIconInversionDescription: "在深色模式下自動調整較暗的圖示，提高辨識度。"
+  adaptiveIconInversionEnabled: "開啟"
+  adaptiveIconInversionDisabled: "關閉"
+  colorVisionLabel: "色覺適配"
+  colorVisionAccessible: "色覺輔助"
+  colorVisionDescription: "改善紅綠色覺辨識困難時的資料及狀態區分。"
+  contrastLabel: "對比度"
+  displaySystem: "跟隨系統"
+  displayStandard: "標準"
+  contrastHigh: "增強"
+  displayPreferencesSaved: "輔助顯示設定已儲存。"
+  displayPreferencesSaveFailed: "儲存輔助顯示設定失敗。"
   title: 帳戶設定
   subtitle: 管理你的個人資訊、登入密碼和儀表盤時區。
   profileTitle: 個人資訊
@@ -2008,7 +2534,7 @@ teamManagement:
     ownerTransferFailed: 轉移所有權失敗。
     invalidTransferTarget: 請選擇新的所有者。
   sites:
-    title: 站點儀表盤
+    title: 站點總覽
     subtitle: 聚合檢視該團隊下所有站點的造訪表現。
     aggregateTitle: 總造訪量
     pagesPerSession: 每工作階段頁面數
@@ -2342,6 +2868,7 @@ teamManagement:
     remove: 移除成員
     removeMemberAction: 移除成員「{target}」
     removeMemberConfirm: 確認將「{target}」從該團隊移除嗎？移除後將立即失去存取權限。
+    removeMemberImpact: 其在本團隊的 {deleted} 個私人篩選或儀表板將被刪除，{transferred} 個共享項目將轉交給團隊擁有者。
     noMembers: 目前團隊暫無成員。
     invitesTitle: 建立邀請連結
     invitesSubtitle: 使用者接受邀請後才會加入此團隊。
@@ -2429,6 +2956,8 @@ managementPages:
     source: 資料來源
     loadFailed: 載入版本索引失敗。
     unknown: 未知
+    oneClickUpdate: 一鍵更新
+    oneClickUpdateHint: 透過 InsightFlare Deploy 更新至最新官方建置
   scheduledTasks:
     subtitle: 檢視和管理系統排程任務。
     empty: 暫無排程任務。
@@ -2522,7 +3051,7 @@ adminUsers:
   creating: 建立中...
   delete: 刪除
   deleting: 刪除中...
-  deleteConfirm: 確認刪除該使用者帳號嗎？
+  deleteConfirm: 確認刪除該使用者帳號嗎？其私人篩選與儀表板將被刪除，共享項目將轉交給對應團隊的擁有者。
   deleteSuccess: 使用者已刪除。
   deleteFailed: 刪除使用者失敗。
   generateResetLink: 產生重設密碼連結
@@ -2638,7 +3167,8 @@ requestObservation:
   notConfiguredTitle: 尚未設定 Analytics Engine 讀取憑據
   notConfiguredDescription: 請先在系統設定中填寫 Cloudflare Account ID 和 API Token，用於讀取請求觀測 Analytics Engine 資料集。
   analyticsEngineDisabledTitle: Analytics Engine 尚未啟用
-  analyticsEngineDisabledDescription: 目前部署未繫結 Analytics Engine，因為 Cloudflare
+  analyticsEngineDisabledDescription:
+    目前部署未繫結 Analytics Engine，因為 Cloudflare
     帳戶尚未啟用 Analytics Engine。請先在 Cloudflare 中啟用，然後重新部署以採集請求觀測資料。
   openAnalyticsEngine: 開啟 Analytics Engine
   openSettings: 開啟設定
@@ -2746,7 +3276,8 @@ systemSettings:
   analyticsEngineDeleteFailed: 刪除分析引擎設定失敗。
   analyticsEngineDeleteConfirm: 確認刪除分析引擎讀取憑據嗎？刪除後，依賴 Analytics Engine 的功能將顯示為未設定。
   analyticsEngineDisabledTitle: Analytics Engine 尚未啟用
-  analyticsEngineDisabledDescription: 目前部署已自動停用 Analytics Engine 繫結，因為 Cloudflare
+  analyticsEngineDisabledDescription:
+    目前部署已自動停用 Analytics Engine 繫結，因為 Cloudflare
     帳戶尚未啟用 Analytics Engine。請先在 Cloudflare 中啟用 Analytics Engine，然後重新部署
     InsightFlare 以啟用相關分析功能。
   analyticsEngineDisabledHint: 在啟用 Analytics Engine 並重新部署 Worker 前，分析引擎設定不可修改。
@@ -2841,92 +3372,202 @@ systemSettings:
   testFailed: 測試郵件傳送失敗。
   loadFailed: 載入郵件設定失敗。
 systemPerformance:
-  title: 系統效能
-  subtitle: 基於 Analytics Engine v2 呼叫記錄，分析 Worker 與 DO 的效能熱點及資源使用。
-  refresh: 重新整理
-  loadFailed: 載入系統效能資料失敗。
-  noData: 目前時間視窗內暫無系統效能資料。
-  range15m: 最近 15 分鐘
-  range1h: 最近 1 小時
-  range6h: 最近 6 小時
-  range24h: 最近 24 小時
-  totalEvents: 已接收事件
-  p95Latency: P95 估算延遲
-  p50Latency: P50
-  p75Latency: P75
-  p50Label: P50
-  p75Label: P75
-  p95Label: P95
-  dataFreshness: 資料新鮮度
-  noRecentWrite: 暫無最近寫入
-  clockAnomalies: 時鐘/延遲異常
-  delayed: 延遲
-  future: 未來時間戳
-  latencyPercentileTrend: 延遲分位趨勢
-  latencyPercentileTrendDescription: 檢視接收事件的 P50、P75、P95 估算延遲。
-  throughputTrend: 已接收事件吞吐
-  throughputTrendDescription: 檢視接收事件的吞吐情況。
-  visits: 造訪
-  customEvents: 自訂事件
-  anomalyBucket: 異常分桶
-  openVisitHealth: 未關閉造訪堆積
-  openVisitHealthDescription: 尚未被離開事件、路由切換或超時收尾關閉的造訪行。
-  open: 未關閉
-  stale: 停滯
-  timedOut: 已超時
-  oldestOpen: 最早未關閉
-  latestActivity: 最近活動
-  latencySampleHealth: 延遲樣本健康度
-  latencySampleHealthDescription: 檢視可信事件的延遲情況。
-  trustedSamples: 可信樣本
-  topSitesTitle: 系統負載最高的站點
-  topSitesDescription: 目前接收事件數量最多的站點。
-  events: 事件
-  avgLatency: 平均延遲
-  slowestEventsTitle: 估算最慢事件
-  slowestEventsDescription: 目前視窗內伺服器端寫入時間與事件時間正向差值最大的記錄。
-  eventTime: 事件時間
-  serverTime: 伺服器端寫入時間
-  estimatedDelay: 估算延遲
-  doDiagnosticTitle: DO 內部緩衝診斷
-  doDiagnosticDescription: 診斷每個站點的專用 Durable Object 中的資料停滯情況。
-  doDiagnosticLoadFailed: 載入 DO 診斷資料失敗。
-  doDiagnosticLoading: 正在拉取每個 DO 的狀態…
-  doDiagnosticRun: 執行 DO 診斷
-  doDiagnosticEmpty: 暫無站點 DO 狀態。
-  doDiagnosticUnreachable: 部分站點 DO 不可達
-  doDiagnosticReachableSites: 可達 DO
-  doDiagnosticTotalSites: 總站點
-  doDiagnosticActiveAlarms: 活躍 Alarm 定時器
-  doDiagnosticBufferedVisits: 緩衝造訪
-  doDiagnosticOpenVisits: 緩衝未關閉造訪行
-  doDiagnosticOpenStale: 未關閉且停滯 >30 分鐘
-  doDiagnosticOpenTimedOut: 未關閉且停滯 >12 小時
-  doDiagnosticOpenHardAged: 開始時間超過 36 小時
-  doDiagnosticOpenFutureSkew: 未來時間戳
-  doDiagnosticStuckDirty: 未重新整理且卡住
-  doDiagnosticMaxFlushAttempts: 最大重試次數
-  doDiagnosticBufferedCustomEvents: 緩衝自訂事件
-  doDiagnosticOldestOpen: 最早未關閉起始
-  doDiagnosticFutureMaxActivity: 最晚的未來活動時間
-  doDiagnosticSiteList: 風險最高的站點
-  doDiagnosticSiteListDescription: 按風險評分排序，前 20 個站點的 DO 內部緩衝快照。
-  doDiagnosticSiteFailed: 不可達
-  doDiagnosticSiteOpen: 未關閉
-  doDiagnosticSiteStuck: 卡滯
-  doDiagnosticSiteFuture: 未來時間戳
-  doDiagnosticSiteHardAged: 超齡
-  doDiagnosticSiteAlarm: Alarm 狀態
-  doDiagnosticSiteAlarmNone: 無
-  doDiagnosticSiteAlarmDue: 到期
-  doDiagnosticSiteNextDue: 下一次到期
-  doDiagnosticSiteNextDueFlush: Flush
-  doDiagnosticSiteNextDueHidden: 隱藏回退
-  doDiagnosticSiteNextDueTimeout: 造訪超時
-  doDiagnosticSiteResponseMs: 響應耗時
-  doDiagnosticThresholdsHint: 閾值：stale {stale}，timeout {timeout}，hardAged
-    {hardAged}，stuck flush_attempts ≥ {stuck}
-  doDiagnosticHealthy: 目前未發現異常緩衝行。
+  title: "系統效能"
+  subtitle: "Worker 與 Durable Object 的呼叫耗時、D1 開銷與錯誤。"
+  sampledHint: "資料來自 Analytics Engine 抽樣，次數與開銷皆為估算值。"
+  refresh: "重新整理"
+  loading: "載入中…"
+  emptyValue: "—"
+  tabs:
+    overview: "總覽"
+    hotspots: "慢查詢"
+    errors: "錯誤"
+    samples: "呼叫樣本"
+    durableObjects: "Durable Objects"
+  sources:
+    all: "全部來源"
+    worker: "Worker"
+    do: "Durable Object"
+  triggers:
+    request: "請求"
+    alarm: "Alarm"
+    scheduled: "排程工作"
+    websocket: "WebSocket"
+  results:
+    ok: "成功"
+    client_error: "用戶端錯誤"
+    failure: "失敗"
+    canceled: "已取消"
+  categories:
+    database: "資料庫"
+    application: "應用程式"
+    infrastructure: "基礎設施"
+    unknown: "未知"
+  status:
+    readerNotConfigured: "尚未設定 Analytics Engine 讀取權杖，暫時無法檢視效能資料。"
+    writerNotBound: "目前部署未繫結效能資料集，不會記錄呼叫資料。"
+    disabled: "效能資料收集已關閉。"
+    queryFailed: "查詢 Analytics Engine 失敗，請稍後再試。"
+    noData: "所選時間範圍內沒有呼叫紀錄。"
+    partial: "部分呼叫缺少開銷資料，標示 ≥ 的數值為下限。"
+    limited: "結果較多，僅顯示前面的部分。"
+  filters:
+    route: "路由"
+    version: "版本"
+    query: "查詢"
+    errorCode: "錯誤碼"
+    result: "結果"
+    trigger: "觸發方式"
+    source: "來源"
+    clearAll: "清除篩選"
+    remove: "移除篩選：{label}"
+  metrics:
+    invocations: "呼叫次數"
+    invocationsDetail: "{samples} 筆樣本"
+    handlerP95: "處理耗時 P95"
+    handlerP95Detail: "P50 {p50} · P99 {p99}"
+    d1Rows: "D1 讀取列數"
+    d1RowsDetail: "{statements} 條陳述式"
+    failureRate: "失敗率"
+    failureRateDetail: "{count} 次失敗"
+  trend:
+    title: "處理耗時"
+    description: "請求處理耗時的百分位數變化。"
+    p50: "P50"
+    p95: "P95"
+    p99: "P99"
+    empty: "所選時間範圍內沒有耗時資料。"
+  cost:
+    title: "資源開銷"
+    description: "所選時間範圍內的累計值。"
+    d1Rows: "D1 讀取列數"
+    d1Engine: "D1 SQL 執行"
+    d1Api: "D1 呼叫等待"
+    doFetch: "DO 呼叫耗時"
+    doRows: "DO SQLite 讀取列數"
+    notRecorded: "未記錄"
+  routes:
+    title: "路由"
+    description: "依呼叫次數排序，點選一列檢視詳情。"
+    empty: "所選時間範圍內沒有路由資料。"
+  columns:
+    route: "路由"
+    source: "來源"
+    version: "版本"
+    invocations: "呼叫次數"
+    p95: "P95"
+    d1Rows: "D1 讀取列數"
+    time: "時間"
+    result: "結果"
+    duration: "總耗時"
+    handler: "處理耗時"
+    dominantPhase: "主要階段"
+    query: "查詢"
+    filterShape: "篩選條件"
+    errorCode: "錯誤碼"
+    category: "類別"
+    operation: "操作"
+    total: "累計"
+    average: "平均每次"
+  hotspots:
+    title: "慢查詢"
+    kinds:
+      api-hot: "等待耗時"
+      sql-engine-fallback: "執行耗時"
+      scan: "讀取列數"
+    kindDescriptions:
+      api-hot: "從發出 D1 呼叫到取得結果的時間，包含網路往返。"
+      sql-engine-fallback: "D1 回報的 SQL 執行時間。"
+      scan: "每次呼叫中讀取列數最多的查詢。"
+    empty: "沒有可排序的查詢。"
+  errors:
+    title: "錯誤"
+    description: "依發生次數排序。"
+    empty: "所選時間範圍內沒有錯誤。"
+  samples:
+    title: "呼叫樣本"
+    description: "最近抽樣到的 50 次呼叫。"
+    empty: "沒有符合條件的呼叫樣本。"
+  actions:
+    viewSamples: "檢視樣本"
+    viewHotspots: "檢視慢查詢"
+    filterVersion: "只看此版本"
+    filterRoute: "只看此路由"
+  detail:
+    sampleTitle: "呼叫詳情"
+    routeTitle: "路由詳情"
+    hotspotTitle: "查詢詳情"
+    errorTitle: "錯誤詳情"
+    summary: "概況"
+    phases: "耗時階段"
+    phasesHint: "各階段可能重疊，加總不等於總耗時。"
+    errorDiagnostics: "錯誤診斷"
+    diagnosticId: "診斷 ID"
+    diagnosticHint: "僅顯示受限的安全診斷資訊。可使用此 ID 搜尋 Workers Logs；對應日誌可能已過期或未被取樣保留。"
+    errorMessageUnavailable: "原始錯誤訊息無法安全寫入 Analytics Engine。"
+    fingerprint: "錯誤指紋"
+    errorStack: "堆疊框架（記錄位置）"
+    errorCauses: "異常原因摘要"
+    queries: "D1 查詢"
+    noDetails: "這次呼叫沒有記錄階段明細。"
+    truncated: "明細過長，有 {count} 項未記錄。"
+    sampleWeight: "抽樣權重"
+    sampleWeightValue: "每筆約代表 {count} 次呼叫"
+    httpStatus: "HTTP 狀態"
+    variant: "執行方式"
+    apiWait: "等待"
+    engine: "執行"
+    rowsRead: "讀取"
+    rowsWritten: "寫入"
+    attempts: "嘗試"
+    failed: "失敗"
+    calls: "{count} 次"
+    owner: "程式位置"
+    granularity: "統計粒度"
+    granularities:
+      provider-family: "查詢族"
+      query-operation: "查詢操作"
+      sql-template: "SQL 範本"
+      unknown: "未知"
+    lowerBound: "部分呼叫未記錄，實際值不低於此數。"
+  durableObjects:
+    snapshotTitle: "網站快照"
+    snapshotDescription: "讀取單一網站 Durable Object 目前的緩衝狀態。"
+    chooseTeam: "選擇團隊"
+    chooseSite: "選擇網站"
+    inspect: "讀取快照"
+    idle: "選擇網站後讀取快照。"
+    failed: "讀取失敗：{reason}"
+    snapshotAt: "快照時間"
+    responseTime: "回應耗時"
+    bufferedVisits: "緩衝造訪"
+    pendingWrites: "待寫入"
+    openVisits: "未結束造訪"
+    stale: "停滯超過 {duration}"
+    timedOut: "超過 {duration} 未結束"
+    hardAged: "開始超過 {duration}"
+    futureSkew: "時間戳超前"
+    stuck: "寫入卡住"
+    maxAttempts: "最大重試次數"
+    customEvents: "緩衝自訂事件"
+    nextAlarm: "下次 Alarm"
+    none: "無"
+    healthy: "沒有異常的緩衝資料。"
+    scanTitle: "批次掃描"
+    scanDescription: "依序讀取所有網站的 Durable Object，每批 {count} 個。"
+    scan: "開始掃描"
+    rescan: "重新掃描"
+    continue: "繼續掃描"
+    scanProgress: "已掃描 {done} / {total} 個網站"
+    scanUnreachable: "{count} 個無法連線"
+    scanEmpty: "尚無掃描結果。"
+    site: "網站"
+    state: "狀態"
+    reachable: "正常"
+    unreachable: "無法連線"
+    attention: "需要留意"
+    invocationsHint: "Durable Object 的呼叫耗時與錯誤可在呼叫樣本中依來源篩選檢視。"
+    viewSamples: "檢視 DO 呼叫樣本"
 loginForm:
   signingIn: 登入中...
   verifyingSecurity: 正在安全驗證...
@@ -2943,6 +3584,441 @@ sidebarFooter:
   loggingOut: 退出中...
   logoutSuccess: 已登出。
   logoutFailed: 登出失敗，請稍後重試。
-teamEntry:
-  title: 選擇團隊
-  description: 你目前可存取多個團隊，請先選擇要進入的團隊。
+onboarding:
+  aeRequestReaderMissing: "尚未設定 Analytics Engine 讀取憑證，暫時無法查看請求觀測資料。"
+  requestNormalDescription: "瞭解正常請求及其分類情況。"
+  requestBotDescription: "識別機器人流量與自動化請求。"
+  requestGeoDescription: "瞭解請求的全球地理分布。"
+  requestLatencyDescription: "查看 Worker 處理請求的耗時趨勢。"
+  aeDeployAction: "前往 Deploy 一鍵啟用"
+  aeDeployDescription: "建議使用 InsightFlare Deploy 為目前執行個體一鍵啟用 Analytics Engine 並設定存取權限。"
+  aeManual: "手動設定"
+  aeManualDescription: "如果自行管理部署，也可以手動啟用並設定 Analytics Engine。"
+  welcome: "歡迎使用 InsightFlare，連接你的第一個網站。"
+  firstSite: "新增你的第一個站點"
+  firstSiteDescription: "連接網站，瞭解訪問趨勢、訪客與轉換行為。"
+  noPermission: "你沒有建立站點的權限，請聯絡團隊管理員。"
+  explore: "探索 InsightFlare"
+  traffic: "流量分析"
+  trafficDescription: "瞭解訪問趨勢與流量來源。"
+  realtime: "即時分析"
+  realtimeDescription: "查看目前在線訪客與訪問活動。"
+  conversion: "轉換分析"
+  conversionDescription: "透過目標與漏斗衡量轉換。"
+  dashboards: "自訂儀表板"
+  dashboardsDescription: "組合你所關注的資料。"
+  quickStart: "快速入門"
+  install: "安裝追蹤指令碼"
+  analyze: "開始分析資料"
+  resources: "資源與說明"
+  docs: "使用文件"
+  demo: "線上示範"
+  preview: "引導預覽模式 · 不會提交真實變更。"
+  guide: "設定指南"
+  featurePreview: "功能預覽"
+  aeEnable: "啟用 Analytics Engine"
+  aeConnect: "連接 Analytics Engine"
+  aeBinding: "檢查部署繫結"
+  deployDocs: "查看部署文件"
+workspace:
+  title: 工作台
+  pulseTitle: "網站脈搏"
+  pulseHint: "每格對比該網站訪客與它自己的平常水準。"
+  pulse:
+    usual: "平常水準"
+    above: "高於平常"
+    below: "低於平常"
+    versusUsual: "比平常 {percent}"
+  greetings:
+    morning: "早安，{name}"
+    afternoon: "午安，{name}"
+    evening: "晚安，{name}"
+  allSitesTitle: "全部網站"
+  totalsTitle: "我的網站合計"
+  totalsHint: "你能存取的所有網站，與上一週期相比"
+  summary: "{teams} 個團隊 · {sites} 個網站"
+  recentSites: 繼續工作
+  attention: 待處理
+  noAttention: 沒有需要處理的通知
+  viewAllNotifications: 全部通知
+  searchSites: 搜尋網站…
+  columns:
+    site: 網站
+    team: 團隊
+    change: 環比
+    trend: 趨勢
+  noSites: 還沒有可以存取的網站
+  noMatch: 沒有符合的網站
+  changesTitle: 明顯變化
+  changesHint: "橫軸為訪客規模，縱軸為較上一週期的變化，超過 ±{percent}% 的網站會被標出。"
+  noChanges: 與上一週期相比，各網站訪客沒有明顯變化
+  partial: "部分團隊的資料暫時無法載入：{teams}"
+  limited: "只顯示前 {count} 個團隊的資料"
+  backToWorkspace: 返回個人工作台
+  personal: 個人
+  personalDashboards: 個人儀表盤
+  teamDashboards: 團隊儀表盤
+  newDashboard: 新增儀表盤
+  systemManagement: 系統管理
+  help: 說明
+  documentation: 文件中心
+  apiReference: API 參考
+  github: GitHub
+  feedback: 問題回饋
+customDashboards:
+  showMore: "展開另外 {count} 個"
+  showLess: 收合
+  shared: 已共享給團隊
+  owner: "擁有者：{name}"
+  loadFailed: 無法載入儀表板，請稍後再試。
+  notFound: 儀表板不存在，或你已無權存取。
+  empty: 這個儀表板還沒有卡片。
+  emptyList: 尚無儀表板
+  comparedToPrevious: 較上一週期
+  card:
+    filterUnsupported: "團隊來源不支援篩選條件"
+    error: 資料暫時無法載入
+    unavailable: 來源不可用或無權存取
+    unsupported: 暫不支援此資料
+    noData: 暫無資料
+    expand: 放大檢視
+    activeHours: 活躍時段
+    currentPeriod: 本期
+  definitions:
+    traffic.visitors: 訪客
+    traffic.views: 瀏覽量
+    traffic.sessions: 工作階段
+    traffic.bounces: 跳出次數
+    traffic.bounce-rate: 跳出率
+    traffic.avg-duration: 平均造訪時長
+    traffic.views-per-session: 每個工作階段瀏覽量
+    event.count: "事件次數"
+    event.types: "事件類型數"
+    event.sessions: "觸發事件的工作階段"
+    event.visitors: "觸發事件的訪客"
+    event.avg-per-session: "每個工作階段事件數"
+    goal.conversion-rate: "目標轉換率"
+    goal.converted: "目標轉換數"
+    goal.total: "目標基數"
+    funnel.steps: "漏斗步驟"
+    performance.lcp: "LCP 最大內容繪製"
+    performance.fcp: "FCP 首次內容繪製"
+    performance.ttfb: "TTFB 首位元組時間"
+    performance.inp: "INP 互動延遲"
+    performance.cls: "CLS 累積版面位移"
+    realtime.active-visitors: "即時線上訪客"
+    retention.cohorts: "留存"
+    calculated: "計算指標"
+  other: "其他"
+  returnedCategoryShare: "已傳回分類計數的占比（分類可能重疊）"
+  fullCategoryOther: "其他 / 未分類"
+  dimensions:
+    site: "網站"
+    page.path: "頁面路徑"
+    page.title: "頁面標題"
+    page.hostname: "主機名稱"
+    page.entry: "入口頁面"
+    page.exit: "離開頁面"
+    source.domain: "來源網域"
+    source.link: "來源連結"
+    source.channel: "來源管道"
+    client.browser: "瀏覽器"
+    client.osVersion: "作業系統版本"
+    client.deviceType: "裝置類型"
+    client.language: "語言"
+    client.screenSize: "螢幕尺寸"
+    geo.country: "國家/地區"
+    geo.region: "省/州"
+    geo.city: "城市"
+    geo.continent: "洲"
+    geo.timezone: "時區"
+    geo.organization: "組織"
+    event.name: "事件名稱"
+  visualizations:
+    metric: "數值指標"
+    metric-list: "指標組"
+    time-series: "時間趨勢"
+    category-bar: "分類長條圖"
+    ranking: "排行榜"
+    donut: "環形圖"
+    ratio-bar: "比例條"
+    table: "資料表格"
+    funnel: "漏斗"
+    geo-map: "地圖"
+    heatmap: "熱力圖"
+    retention: "留存"
+    radar: "雷達圖"
+    text: "文字"
+  sizes:
+    cube: "方塊 1×1"
+    fat: "寬 2×1"
+    tall: "高 1×2"
+    bigCube: "大方塊 2×2"
+  actions:
+    saveDefaultRange: "設為預設時間範圍"
+    saveDefaultFilters: "將目前篩選設為預設"
+    edit: "編輯"
+    more: "更多操作"
+    settings: "儀表板設定"
+    duplicate: "複製儀表板"
+    delete: "刪除儀表板"
+    addCard: "新增卡片"
+    save: "儲存"
+    saving: "正在儲存..."
+    cancel: "取消"
+    resetLayout: "恢復自動版面"
+    undo: "復原"
+    redo: "重做"
+    addCardTile: "新增卡片"
+    done: "完成"
+  editing: "正在編輯 · {columns} 欄版面（{mode}）"
+  layoutAuto: "自動"
+  layoutCustom: "自訂"
+  editingHint: "拖曳卡片可調整順序；在 2 欄或 4 欄下所做的調整只影響該欄數。"
+  cardActions:
+    edit: "編輯卡片"
+    size: "尺寸"
+    moveEarlier: "前移"
+    moveLater: "後移"
+    duplicate: "複製卡片"
+    remove: "刪除卡片"
+  editor:
+    multipleSites: "多個網站…"
+    sitesNotice: "多個網站的資料為各網站獨立統計之和，同一訪客造訪多個網站會被重複計入。"
+    calculation: "計算"
+    operands: "運算元"
+    addOperand: "新增運算元"
+    operandSource: "來源"
+    operandInherit: "跟隨所在來源"
+    formula: "公式"
+    formulaHint: "可使用 A–F、數字、+ − × ÷ 與括號。"
+    formulaInvalid: "公式無效"
+    presets: "常用"
+    presetRatio: "比率"
+    presetShare: "佔比"
+    presetDifference: "差值"
+    presetSum: "合計"
+    presetRelativeChange: "相對差"
+    format: "顯示格式"
+    formatNumber: "整數"
+    formatPercent: "百分比"
+    formatDuration: "時長"
+    formatDecimal: "小數"
+    decimals: "小數位"
+    polarity: "漲跌含義"
+    polarityHigher: "越高越好"
+    polarityLower: "越低越好"
+    polarityNeutral: "中性"
+    goal: "目標"
+    goalPlaceholder: "選擇目標"
+    funnel: "漏斗"
+    funnelPlaceholder: "選擇漏斗"
+    basis: "統計口徑"
+    basisSessions: "依工作階段"
+    basisVisitors: "依訪客"
+    statistic: "統計量"
+    granularity: "粒度"
+    granularityDay: "依日"
+    granularityWeek: "依週"
+    wholeTeam: "整個團隊（可存取的網站）"
+    teamNotice: "團隊資料為各網站獨立統計之和，同一訪客造訪多個網站會被重複計入。"
+    realtimeNotice: "即時資料不受日期範圍影響，且有效篩選必須為空。"
+    dateRange: "日期範圍"
+    dateInherit: "繼承儀表板日期"
+    dateFrom: "開始日期"
+    dateTo: "結束日期（含當日）"
+    dateInvalid: "請選擇有效的日期範圍，最長 366 天。"
+    dateAxisMismatch: "同一趨勢插槽必須使用一致的日期範圍。"
+    heatmapNotice: "將所選範圍內每小時的資料依星期 × 小時彙總。"
+    addTitle: "新增卡片"
+    editTitle: "編輯卡片"
+    description: "選擇圖表並設定資料，右側會即時預覽。"
+    type: "圖表類型"
+    titleLabel: "標題"
+    titlePlaceholder: "留空則自動產生"
+    data: "資料"
+    metric: "指標"
+    dimension: "維度"
+    source: "來源"
+    sourcePlaceholder: "選擇網站"
+    addSource: "新增來源"
+    removeSource: "移除來源"
+    seriesLabel: "顯示名稱"
+    filterMode: "篩選"
+    filterInherit: "繼承儀表板篩選"
+    filterIndependent: "獨立篩選"
+    filterDsl: "附加篩選條件"
+    filterDslPlaceholder: '例如 geo.country eq "cn"'
+    filterInvalid: "篩選運算式無效"
+    sectionBasics: "基本資訊"
+    sectionSources: "資料來源"
+    filterAdd: "新增篩選"
+    filterEdit: "編輯篩選（{count}）"
+    filterClear: "清除篩選"
+    filterApply: "套用"
+    display: "顯示"
+    trend: "趨勢"
+    trendArea: "面積圖"
+    trendSparkline: "迷你趨勢"
+    trendOff: "不顯示"
+    style: "樣式"
+    styleLine: "折線"
+    styleArea: "面積"
+    styleBar: "長條"
+    text: "內容"
+    size: "尺寸"
+    preview: "預覽"
+    configure: "設定"
+    incomplete: "請先完成必填的資料設定。"
+    cancel: "取消"
+    add: "新增卡片"
+    apply: "完成"
+  settings:
+    title: "儀表板設定"
+    name: "名稱"
+    description: "說明"
+    visibility: "可見性"
+    private: "僅自己可見"
+    team: "與團隊共享"
+    teamHint: "儀表板的全部設定（卡片、篩選條件、名稱）將對團隊成員可見，之後的修改也會同步給他們。"
+    save: "儲存"
+  create:
+    templates: "範本"
+    templateCount: "{count} 個範本"
+    details: "詳細資訊"
+    sourcesRequired: "為每個資料來源預留位置選擇來源後即可建立。"
+    title: "新增儀表板"
+    subtitle: "從範本開始，或從空白儀表板開始。"
+    sources: "資料來源"
+    create: "建立並編輯"
+    creating: "正在建立..."
+    defaultName: "新儀表板"
+  templates:
+    blank: "空白"
+    traffic-overview: "網站概覽"
+    content: "內容表現"
+    acquisition: "獲客與來源"
+    audience: "受眾與裝置"
+    engagement: "互動與留存"
+    web-vitals: "效能體驗"
+    site-comparison: "網站比較"
+    team-overview: "團隊總覽"
+  templateDescriptions:
+    blank: "從零開始新增卡片"
+    traffic-overview: "核心指標、訪客趨勢、熱門頁面與來源、裝置、地圖與造訪時段"
+    content: "瀏覽與停留、頁面明細表、入口頁、離開頁、標題與來源"
+    acquisition: "管道構成、來源網域、到達頁、訪客趨勢與地區分布"
+    audience: "裝置與瀏覽器、作業系統、螢幕、語言、地區與活躍時段"
+    engagement: "事件與參與率、熱門事件、留存群組與即時線上"
+    web-vitals: "LCP、INP、CLS、FCP、TTFB 的 p75 數值與趨勢"
+    site-comparison: "兩個網站的訪客、瀏覽、跳出率與裝置、管道、地區比較"
+    team-overview: "團隊所有網站的合計趨勢、核心指標與各網站占比"
+  templateCardTitles:
+    viewsPerVisitor: "人均瀏覽量"
+    mobileShare: "行動裝置訪客占比"
+    eventParticipation: "事件參與率"
+  sourceSlots:
+    primary: "網站"
+    secondary: "比較網站"
+    team: "團隊"
+  deleteDialog:
+    title: "刪除儀表板？"
+    description: "刪除後無法復原。"
+    sharedDescription: "刪除後無法復原，團隊成員也將無法再檢視它。"
+    confirm: "刪除"
+  toasts:
+    defaultRangeSaved: "預設時間範圍已更新"
+    defaultFiltersSaved: "預設篩選已更新"
+    saved: "儀表板已儲存"
+    conflict: "儀表板已在其他地方被修改，請重新載入後再儲存。"
+    reload: "重新載入"
+    saveFailed: "儲存失敗，請稍後再試。"
+    created: "儀表板已建立"
+    deleted: "儀表板已刪除"
+    duplicated: "已複製儀表板"
+    outOfScope: "包含目前範圍內無法使用的資料來源。"
+    incomplete: "有卡片尚未設定完成。"
+  unsavedChanges: "有未儲存的修改，確定要離開嗎？"
+  copySuffix: "{name}（副本）"
+  copyDialog:
+    description: "批次替換相同的資料來源，原儀表板保持不變。"
+    invalidSource: "網站集合不能包含重複網站。"
+    resources: "請重新選擇新來源中的目標和漏斗。"
+    incompatibleResource: "此資源需要一個相容的單網站來源。"
+search:
+  title: 搜尋
+  description: 搜尋分析頁面、指標、網站和資料。
+  trigger: 搜尋
+  placeholders:
+    root: 搜尋團隊…
+    team: 搜尋網站…
+    site: 搜尋頁面、指標或資料…
+  groups:
+    recent: 最近造訪
+    teams: 團隊
+    sites: 網站
+    sections: 分析頁面
+    metrics: 指標
+    data: 資料
+    actions: 操作
+  types:
+    all: 全部
+    page: 頁面
+    event: 事件
+    referrer: 來源
+    visitor: 訪客
+    session: 工作階段
+    eventRecord: 事件記錄
+    id: 訪客或事件記錄
+    campaign: 推廣
+    browser: 瀏覽器
+  lookup:
+    value: 在 {site} 中查找「{value}」
+    retry: 重新查找「{value}」
+    searching: 查找中…
+    noMatch: 找不到符合的資料
+    failed: 查找失敗
+    enterValue: 輸入要查找的內容
+    invalid: 無法依這個值查找
+  actions:
+    switchSite: 切換網站
+    switchTeam: 切換團隊
+    back: 返回
+  range:
+    label: 查找範圍
+    apply: 套用
+    cancel: 取消
+  keys:
+    select: 選擇
+    open: 開啟
+    close: 關閉
+  empty: 沒有符合的結果
+  unavailable: 目標已不存在，或你已無權存取。
+siteAnnotations:
+  title: "站點標註"
+  description: "記錄發布、故障等事件，為分析資料提供歷史背景。"
+  currentRange: "目前範圍"
+  allHistory: "全部歷史"
+  create: "新增標註"
+  edit: "編輯標註"
+  deleteTitle: "刪除標註"
+  name: "標題"
+  occurredAt: "發生時間"
+  notes: "描述（選填）"
+  emptyRange: "目前範圍內沒有標註。"
+  loadError: "無法載入標註。"
+  saveError: "無法儲存標註。"
+  confirmDelete: "確定刪除此標註？此操作無法復原。"
+  cancel: "取消"
+  save: "儲存"
+  delete: "刪除"
+  back: "返回"
+  previous: "上一頁"
+  next: "下一頁"
+  retry: "重試"
+  invalidTime: "請輸入有效的本地日期與時間。"
+  loading: "正在載入標註"
+  readOnly: "唯讀權限"
+  emptyAll: "尚無標註。"
+  truncated: "部分標註未顯示，請開啟標註管理查看完整歷史。"
+  ambiguousTime: "此本地時間出現兩次，請選擇對應的 UTC 偏移。"

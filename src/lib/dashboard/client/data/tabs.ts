@@ -78,7 +78,11 @@ export async function fetchOverviewPageCardTab(
         sortBy: options?.comparisonSortBy,
       },
     ),
-    { signal: options?.signal },
+    {
+      signal: options?.signal,
+      batchOverview: options?.batchOverview,
+      transport: options?.transport,
+    },
   ).catch(emptyOverviewTabUnlessAborted);
   const data = normalizePaginatedCollection<
     OverviewTabData["data"]["items"][number]
@@ -185,7 +189,11 @@ export async function fetchOverviewSourceCardTab(
         sortBy: options?.comparisonSortBy,
       },
     ),
-    { signal: options?.signal },
+    {
+      signal: options?.signal,
+      batchOverview: options?.batchOverview,
+      transport: options?.transport,
+    },
   ).catch(emptyOverviewTabUnlessAborted);
   const data = normalizePaginatedCollection<
     OverviewTabData["data"]["items"][number]
@@ -258,7 +266,11 @@ export async function fetchOverviewClientDimensionTab(
         sortBy: options?.comparisonSortBy,
       },
     ),
-    { signal: options?.signal },
+    {
+      signal: options?.signal,
+      batchOverview: options?.batchOverview,
+      transport: options?.transport,
+    },
   ).catch(emptyOverviewTabUnlessAborted);
   const data = normalizePaginatedCollection<
     OverviewTabData["data"]["items"][number]
@@ -276,6 +288,10 @@ export async function fetchFilterValues(
     search?: string;
     signal?: AbortSignal;
     resolvedScope?: FilterScope;
+    /** Keep the selected field constraint for exact first-party lookup only. */
+    exactMatch?: boolean;
+    /** Re-throw transport errors for explicit, user-triggered lookups. */
+    preserveErrors?: boolean;
   },
 ): Promise<DashboardFilterOptionsData["data"]> {
   const payload = await fetchPrivateJson<DashboardFilterOptionsData>(
@@ -288,6 +304,7 @@ export async function fetchFilterValues(
           to: window.to,
           timeZone: window.timeZone,
           filterKey,
+          ...(options?.exactMatch ? { exact: "true" } : {}),
           ...(options?.search?.trim() ? { search: options.search.trim() } : {}),
         },
         options,
@@ -297,7 +314,10 @@ export async function fetchFilterValues(
       options?.resolvedScope,
     ),
     { signal: options?.signal },
-  ).catch(() => emptyDashboardFilterOptions());
+  ).catch((error) => {
+    if (options?.preserveErrors) throw error;
+    return emptyDashboardFilterOptions();
+  });
   return normalizePaginatedCollection<
     DashboardFilterOptionsData["data"]["items"][number]
   >(payload.data);

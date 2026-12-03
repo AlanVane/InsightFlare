@@ -30,12 +30,10 @@ import {
   type AsyncDimensionBreakdownTab,
 } from "@/components/dashboard/common/async-dimension-breakdown-card";
 import { GeoPointsMapIsland } from "@/components/dashboard/geo/geo-points-map-island";
-import { useDashboardQuery } from "@/components/dashboard/shell/dashboard-query-provider";
+import { useDashboardTimeWindow } from "@/components/dashboard/shell/dashboard-query-provider";
 import { numberFormat, percentFormat } from "@/lib/dashboard/format";
 import { formatI18nTemplate } from "@/lib/i18n/template";
-import Link from "@/lib/router";
 import { useSearchParams } from "@/lib/router";
-import { cn } from "@/lib/utils";
 
 import { BlockedRequestsTable } from "./blocked-requests-table";
 import {
@@ -71,13 +69,14 @@ import {
   SUSPECTED_BOT_TRAFFIC_COLOR,
   type TargetDimensionTab,
 } from "./model";
+import { RequestObservationSetup } from "./setup";
 export function RequestObservationClient({
   locale,
   messages,
 }: RequestObservationClientProps) {
   const copy = messages.requestObservation;
   const queryClient = useQueryClient();
-  const { window: timeWindow } = useDashboardQuery();
+  const timeWindow = useDashboardTimeWindow();
   const searchParams = useSearchParams();
   const activeTab = normalizeRequestObservationTab(
     searchParams.get("requestTab"),
@@ -354,32 +353,8 @@ export function RequestObservationClient({
   const analyticsEngineDisabled =
     data?.config?.analyticsEngineDisabled === true;
   const configured = !analyticsEngineDisabled && data?.configured !== false;
-  const showDemoOverlay =
+  const needsSetup =
     Boolean(data) && !loading && (analyticsEngineDisabled || !configured);
-  const overlayTitle = analyticsEngineDisabled
-    ? copy.analyticsEngineDisabledTitle
-    : copy.notConfiguredTitle;
-  const overlayDescription = analyticsEngineDisabled
-    ? copy.analyticsEngineDisabledDescription
-    : copy.notConfiguredDescription;
-  const overlayAction = analyticsEngineDisabled ? (
-    <Button asChild>
-      <a
-        href={data?.config?.analyticsEngineEnableUrl || "#"}
-        target="_blank"
-        rel="noreferrer"
-      >
-        {copy.openAnalyticsEngine}
-      </a>
-    </Button>
-  ) : (
-    <Button asChild>
-      <Link href={`/${locale}/app/manage/system-settings`}>
-        {copy.openSettings}
-      </Link>
-    </Button>
-  );
-
   const detectionTabs = useMemo(
     () =>
       [
@@ -417,7 +392,7 @@ export function RequestObservationClient({
         AsyncDimensionBreakdownTab<DetectionDimensionTab>,
         ...AsyncDimensionBreakdownTab<DetectionDimensionTab>[],
       ],
-    [copy],
+    [copy, ui.blockedRequests],
   );
   const targetTabs = useMemo(
     () =>
@@ -547,7 +522,7 @@ export function RequestObservationClient({
         AsyncDimensionBreakdownTab<ClientDimensionTab>,
         ...AsyncDimensionBreakdownTab<ClientDimensionTab>[],
       ],
-    [copy],
+    [copy, ui.blockedRequests],
   );
 
   const loadBlockedDimensionRows = useMemo(
@@ -580,7 +555,7 @@ export function RequestObservationClient({
                   }
                 : undefined,
         ),
-    [copy.emptyValue, locale, timeWindow],
+    [copy, locale, timeWindow],
   );
   const loadIncludedDimensionRows = useMemo(
     () =>
@@ -877,16 +852,23 @@ export function RequestObservationClient({
     </div>
   );
 
+  if (needsSetup)
+    return (
+      <RequestObservationSetup
+        locale={locale}
+        messages={messages}
+        setup={{
+          reason: analyticsEngineDisabled
+            ? "disabled"
+            : "reader_not_configured",
+          enableUrl: data?.config?.analyticsEngineEnableUrl ?? "",
+        }}
+      />
+    );
   return (
     <div className="space-y-6 pb-6">
       <div className="relative">
-        <div
-          aria-hidden={showDemoOverlay}
-          className={cn(
-            "space-y-6 transition duration-200",
-            showDemoOverlay && "pointer-events-none select-none blur-sm",
-          )}
-        >
+        <div className="space-y-6">
           {renderMap(renderedMap.points, renderedMap.pointColor, {
             collapseOverlappingPointColors:
               renderedMap.collapseOverlappingPointColors,
@@ -1158,30 +1140,6 @@ export function RequestObservationClient({
             </AutoTransition>
           </AutoResizer>
         </div>
-
-        {showDemoOverlay ? (
-          <div className="absolute inset-0 z-30 bg-background/30 px-4">
-            <div className="sticky top-[calc(50svh-8rem)] mx-auto flex w-full max-w-lg justify-center py-10">
-              <Card
-                role="dialog"
-                aria-modal="true"
-                aria-labelledby="request-observation-overlay-title"
-                aria-describedby="request-observation-overlay-description"
-                className="w-full border-border/80 bg-background/95 shadow-2xl backdrop-blur"
-              >
-                <CardHeader>
-                  <CardTitle id="request-observation-overlay-title">
-                    {overlayTitle}
-                  </CardTitle>
-                  <CardDescription id="request-observation-overlay-description">
-                    {overlayDescription}
-                  </CardDescription>
-                </CardHeader>
-                <CardContent>{overlayAction}</CardContent>
-              </Card>
-            </div>
-          </div>
-        ) : null}
       </div>
     </div>
   );

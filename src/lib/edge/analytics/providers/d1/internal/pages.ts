@@ -29,7 +29,11 @@ import {
   visitSourceBindings,
 } from "./core";
 import type { D1ReadDiagnostics } from "./diagnostics";
-import { queryPageTabsFromD1, queryVisitDimensionFromD1 } from "./dimensions";
+import {
+  queryPageTabsFromD1,
+  queryVisitDimensionFromD1,
+  sessionEdgeRankingSql,
+} from "./dimensions";
 import { type PageDashboardCursor } from "./pages-dashboard";
 import {
   decodePageCursor,
@@ -438,25 +442,14 @@ ranked_session_visits AS (
     vs.session_id,
     vs.visitor_id,
     TRIM(COALESCE(vs.pathname, '')) AS pathname,
-    ROW_NUMBER() OVER (
-      PARTITION BY vs.session_id
-      ORDER BY vs.started_at ASC, vs.visit_id ASC
-    ) AS first_rank,
-    ROW_NUMBER() OVER (
-      PARTITION BY vs.session_id
-      ORDER BY vs.started_at DESC, vs.visit_id DESC
-    ) AS latest_rank
+    ${sessionEdgeRankingSql(true)}
   FROM ${edgeVisitRelation} vs
   WHERE vs.session_id != '' AND TRIM(COALESCE(vs.pathname, '')) != ''
 ),
 session_edges AS (
-  SELECT
-    session_id,
-    MAX(CASE WHEN first_rank = 1 THEN visitor_id END) AS visitor_id,
-    MAX(CASE WHEN first_rank = 1 THEN pathname END) AS entry,
-    MAX(CASE WHEN latest_rank = 1 THEN pathname END) AS exit
+  SELECT session_id, visitor_id, pathname AS entry, last_path AS exit
   FROM ranked_session_visits
-  GROUP BY session_id
+  WHERE first_rank = 1
 ),
 card_rows AS (
   SELECT
@@ -628,20 +621,21 @@ ORDER BY rowType ASC, cardType ASC, rowRank ASC, value ASC
     },
   };
 }
-export async function queryPageCardMetricsFromD1(
-  env: Env,
+type PageCardMetricsOptions = {
+  pathnames?: string[];
+  limit?: number;
+  cursor?: PageDashboardCursor | null;
+  search?: string;
+  sort?: PagesDashboardMetric;
+  direction?: SortDirection;
+};
+function buildPageCardMetricsQuery(
   siteId: string,
   window: QueryWindow,
   filters: FilterDocument,
-  options?: {
-    pathnames?: string[];
-    limit?: number;
-    cursor?: PageDashboardCursor | null;
-    search?: string;
-    sort?: PagesDashboardMetric;
-    direction?: SortDirection;
-  },
-): Promise<PageCardAggregateRow[]> {
+  options?: PageCardMetricsOptions,
+  includeDetailFacts = false,
+) {
   const scopedDataset = scopedDatasetFor(siteId, window, filters);
   const filter = scopedDataset
     ? null
@@ -660,6 +654,7 @@ export async function queryPageCardMetricsFromD1(
   const filteredClause = appendSqlConditions(filter?.clause ?? "", [
     `TRIM(COALESCE(pathname, '')) != ''`,
     pathnameCondition,
+    options?.search?.trim() ? "LOWER(pathname) LIKE ? ESCAPE '\\'" : "",
   ]);
   const hasLimit = typeof options?.limit === "number";
   const cursor = options?.cursor;
@@ -678,9 +673,6 @@ export async function queryPageCardMetricsFromD1(
   };
   const { primary, secondary } = sortColumns[sort];
   const operator = direction === "asc" ? ">" : "<";
-  const searchClause = options?.search?.trim()
-    ? `AND LOWER(pr.pathname) LIKE ? ESCAPE '\\'`
-    : "";
   const cursorClause = cursor
     ? `AND (
         pr.${primary} ${operator} ?
@@ -688,7 +680,7 @@ export async function queryPageCardMetricsFromD1(
         OR (pr.${primary} = ? AND pr.${secondary} = ? AND pr.pathname > ?)
       )`
     : "";
-  const sql = `
+  const ctes = `
 WITH
 ${scopedDataset?.ctes ?? buildVisitSourceCte()},
 filtered_visits AS MATERIALIZED (
@@ -696,7 +688,7 @@ filtered_visits AS MATERIALIZED (
     pathname,
     session_id AS sessionId,
     visitor_id AS visitorId,
-    duration_ms AS durationMs
+    duration_ms AS durationMs${includeDetailFacts ? ", title, started_at AS startedAt" : ""}
   FROM ${scopedDataset?.visitRelation ?? "visit_source"}
   ${filteredClause}
 ),
@@ -744,7 +736,8 @@ path_metrics AS (
       ELSE pr.totalDuration * 1.0 / pr.sessions END AS avgDurationMs
   FROM path_rollup pr
   LEFT JOIN path_bounce_rollup pb ON pb.pathname = pr.pathname
-)
+)`;
+  const selection = `
 SELECT
   pr.pathname AS pathname,
   pr.views AS views,
@@ -755,7 +748,6 @@ SELECT
   pr.durationViews AS durationViews
 FROM path_metrics pr
 WHERE 1 = 1
-${searchClause}
 ${cursorClause}
 ORDER BY pr.${primary} ${direction}, pr.${secondary} ${direction}, pr.pathname ASC
 ${hasLimit ? "LIMIT ?" : ""}
@@ -770,8 +762,10 @@ ${hasLimit ? "LIMIT ?" : ""}
           .replaceAll("_", "\\_")}%`,
       ]
     : [];
-  return (
-    await queryD1All<Record<string, unknown>>(env, sql, [
+  return {
+    ctes,
+    selection,
+    bindings: [
       ...(scopedDataset
         ? scopedDataset.bindings.map((binding) => binding.value)
         : [
@@ -791,8 +785,13 @@ ${hasLimit ? "LIMIT ?" : ""}
           ]
         : []),
       ...(hasLimit ? [options?.limit ?? 0] : []),
-    ])
-  ).map((row) => ({
+    ],
+  };
+}
+function mapPageCardAggregate(
+  row: Record<string, unknown>,
+): PageCardAggregateRow {
+  return {
     pathname: String(row.pathname ?? ""),
     views: Number(row.views ?? 0),
     sessions: Number(row.sessions ?? 0),
@@ -800,7 +799,141 @@ ${hasLimit ? "LIMIT ?" : ""}
     bounces: Number(row.bounces ?? 0),
     totalDuration: Number(row.totalDuration ?? 0),
     durationViews: Number(row.durationViews ?? 0),
-  }));
+  };
+}
+export async function queryPageCardMetricsFromD1(
+  env: Env,
+  siteId: string,
+  window: QueryWindow,
+  filters: FilterDocument,
+  options?: PageCardMetricsOptions,
+): Promise<PageCardAggregateRow[]> {
+  const query = buildPageCardMetricsQuery(siteId, window, filters, options);
+  return (
+    await queryD1All<Record<string, unknown>>(
+      env,
+      query.ctes + query.selection,
+      query.bindings,
+    )
+  ).map(mapPageCardAggregate);
+}
+/**
+ * Only used for a measured, default-order first page without a search filter.
+ * One materialized scoped fact relation supplies page selection and details.
+ * The extra metric row remains a pagination sentinel, not a detail candidate.
+ */
+export async function queryPageCardMetricsAndDetailsFromD1(
+  env: Env,
+  siteId: string,
+  window: QueryWindow,
+  interval: Interval,
+  filters: FilterDocument,
+  limit: number,
+): Promise<{
+  metrics: PageCardAggregateRow[];
+  details: { titles: PageCardTitleRow[]; trend: PageCardTrendRow[] };
+}> {
+  const query = buildPageCardMetricsQuery(
+    siteId,
+    window,
+    filters,
+    { limit: limit + 1 },
+    true,
+  );
+  const buckets = buildTimeBuckets(window, interval);
+  const bucket = timeBucketCase(buckets, "startedAt", { compactUniform: true });
+  const sql = `${query.ctes},
+page_rows AS MATERIALIZED (
+  ${query.selection}
+),
+selected_paths AS MATERIALIZED (
+  SELECT TRIM(pathname) AS pathname FROM page_rows
+  ORDER BY views DESC, sessions DESC, pathname ASC LIMIT ?
+),
+detail_visits AS MATERIALIZED (
+  SELECT pathname, title, startedAt, visitorId
+  FROM filtered_visits
+  WHERE TRIM(pathname) IN (SELECT pathname FROM selected_paths)
+),
+title_rollup AS (
+  SELECT pathname, TRIM(COALESCE(title, '')) AS title, count(*) AS views
+  FROM detail_visits
+  WHERE TRIM(COALESCE(title, '')) != ''
+  GROUP BY pathname, TRIM(COALESCE(title, ''))
+),
+ranked_titles AS (
+  SELECT pathname, title, views,
+    ROW_NUMBER() OVER (PARTITION BY pathname ORDER BY views DESC, title ASC) AS titleRank
+  FROM title_rollup
+),
+trend_rollup AS (
+  SELECT pathname, ${bucket.sql} AS bucket, count(*) AS views,
+    count(DISTINCT CASE WHEN visitorId != '' THEN visitorId ELSE NULL END) AS visitors
+  FROM detail_visits
+  GROUP BY pathname, bucket
+),
+tagged AS (
+  SELECT 'metric' AS rowKind, pathname, views, sessions, visitors, bounces,
+    totalDuration, durationViews, NULL AS title, NULL AS bucket,
+    ROW_NUMBER() OVER (ORDER BY views DESC, sessions DESC, pathname ASC) AS rowOrder
+  FROM page_rows
+  UNION ALL
+  SELECT 'title', pathname, views, NULL, NULL, NULL, NULL, NULL, title, NULL, titleRank
+  FROM ranked_titles WHERE titleRank <= ?
+  UNION ALL
+  SELECT 'trend', pathname, views, NULL, visitors, NULL, NULL, NULL, NULL, bucket, bucket
+  FROM trend_rollup
+)
+SELECT * FROM tagged
+ORDER BY rowKind, CASE WHEN rowKind = 'metric' THEN rowOrder ELSE 0 END, pathname, rowOrder
+`;
+  const rows = await queryD1All<Record<string, unknown>>(env, sql, [
+    ...query.bindings,
+    limit,
+    ...bucket.bindings,
+    3,
+  ]);
+  const metrics = rows
+    .filter((row) => row.rowKind === "metric")
+    .map(mapPageCardAggregate);
+  const paths = metrics.slice(0, limit).map((row) => row.pathname);
+  // SQLite TRIM and JS trim differ for some legacy whitespace. Preserve the
+  // original reader's normalization rather than guessing a new contract.
+  if (paths.some((path) => path !== path.trim())) {
+    return {
+      metrics,
+      details: await queryPageCardDetailsFromD1(
+        env,
+        siteId,
+        window,
+        interval,
+        filters,
+        paths,
+        3,
+      ),
+    };
+  }
+  const titles: PageCardTitleRow[] = [];
+  const trend: PageCardTrendRow[] = [];
+  for (const row of rows) {
+    if (row.rowKind === "title")
+      titles.push({
+        pathname: String(row.pathname ?? ""),
+        title: String(row.title ?? ""),
+        views: Number(row.views ?? 0),
+      });
+    if (row.rowKind === "trend") {
+      const index = Number(row.bucket ?? 0);
+      trend.push({
+        pathname: String(row.pathname ?? ""),
+        bucket: index,
+        timestampMs: timeBucketTimestamp(buckets, index),
+        views: Number(row.views ?? 0),
+        visitors: Number(row.visitors ?? 0),
+      });
+    }
+  }
+  return { metrics, details: { titles, trend } };
 }
 export async function queryPageCardTitlesFromD1(
   env: Env,
@@ -898,7 +1031,7 @@ export async function queryPageCardTrendFromD1(
     ? null
     : buildVisitFilterSql(filters, "visit_source", { window });
   const buckets = buildTimeBuckets(window, interval);
-  const bucket = timeBucketCase(buckets, "startedAt");
+  const bucket = timeBucketCase(buckets, "startedAt", { compactUniform: true });
   const filteredClause = appendSqlConditions(filter?.clause ?? "", [
     `TRIM(COALESCE(pathname, '')) IN (${requestedPathnames.map(() => "?").join(", ")})`,
   ]);
@@ -950,6 +1083,22 @@ export async function queryPageCardDetailsFromD1(
   pathnames: string[],
   titleLimit: number,
 ): Promise<{ titles: PageCardTitleRow[]; trend: PageCardTrendRow[] }> {
+  // Comparison reference cards only need the trend. Reuse the existing
+  // single-pass reader instead of materializing visits and ranking titles
+  // that would all be discarded by a zero title limit.
+  if (titleLimit === 0) {
+    return {
+      titles: [],
+      trend: await queryPageCardTrendFromD1(
+        env,
+        siteId,
+        window,
+        interval,
+        filters,
+        pathnames,
+      ),
+    };
+  }
   const requestedPathnames = Array.from(
     new Set(
       pathnames
@@ -964,7 +1113,7 @@ export async function queryPageCardDetailsFromD1(
     ? null
     : buildVisitFilterSql(filters, "visit_source", { window });
   const buckets = buildTimeBuckets(window, interval);
-  const bucket = timeBucketCase(buckets, "startedAt");
+  const bucket = timeBucketCase(buckets, "startedAt", { compactUniform: true });
   const filteredClause = appendSqlConditions(filter?.clause ?? "", [
     `TRIM(COALESCE(pathname, '')) IN (${requestedPathnames.map(() => "?").join(", ")})`,
   ]);

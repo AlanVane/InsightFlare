@@ -173,24 +173,131 @@ const EVENT_ONLY_VISIT_PROJECTION = `
     NULL,
     NULL,
     0 AS is_visit_observation`;
+// Default session pages without search consume only these fields after
+// scope qualification. Keep the Visit and Event-only projections aligned;
+// the latter preserves the established event timestamp and null semantics.
+const SESSION_LIST_FACT_COLUMNS = [
+  "visit_id",
+  "session_id",
+  "visitor_id",
+  "started_at",
+  "last_activity_at",
+  "ended_at",
+  "duration_ms",
+  "status",
+  "pathname",
+  "referrer_host",
+  "referrer_url",
+  "country",
+  "region",
+  "region_code",
+  "city",
+  "latitude",
+  "longitude",
+  "browser",
+  "browser_version",
+  "os",
+  "os_version",
+  "device_type",
+  "screen_width",
+  "screen_height",
+  "user_id",
+  "user_name",
+] as const;
+const SESSION_LIST_VISIT_PROJECTION = SESSION_LIST_FACT_COLUMNS.map(
+  (column) => "v." + column,
+).join(", ");
+const SESSION_LIST_EVENT_PROJECTION =
+  SESSION_LIST_FACT_COLUMNS.map((column) => {
+    switch (column) {
+      case "started_at":
+      case "last_activity_at":
+      case "ended_at":
+        return "e.occurred_at";
+      case "duration_ms":
+      case "status":
+      case "latitude":
+      case "longitude":
+        return "NULL";
+      default:
+        return "e." + column;
+    }
+  }).join(", ") + ", 0 AS is_visit_observation";
+// The canonical unfiltered dataset is single-site (site_id is unique in
+// site_identities). Page times prefer visits; events are fallback observations
+// only for sessions without visits. Count all events, including events for
+// legacy whitespace IDs with visits, but never admit whitespace-only events.
+function sessionPagePresenceFactsCte(dataset: ScopedDatasetSql): string {
+  return `page_facts AS NOT MATERIALIZED (
+  SELECT v.session_id, v.started_at, 1 AS is_visit
+  FROM ${dataset.visitRelation} v
+  UNION ALL
+  SELECT e.session_id, e.occurred_at AS started_at, 0 AS is_visit
+  FROM ${dataset.eventRelation} e
+  WHERE e.site_pk IS NOT NULL AND COALESCE(e.session_id, '') != ''
+)`;
+}
+function sessionPagePresenceDetailsCte(dataset: ScopedDatasetSql): string {
+  return `filtered_visits AS (
+  SELECT ${SESSION_LIST_VISIT_PROJECTION}, 1 AS is_visit_observation
+  FROM ${dataset.visitRelation} v
+  WHERE v.session_id IN (SELECT sessionId FROM page_entities)
+  UNION ALL
+  SELECT ${SESSION_LIST_EVENT_PROJECTION}
+  FROM ${dataset.eventRelation} e
+  WHERE e.session_id IN (SELECT sessionId FROM page_entities WHERE hasVisit=0)
+    AND e.site_pk IS NOT NULL AND TRIM(COALESCE(e.session_id, '')) != ''
+)`;
+}
 function scopedAggregationFilteredVisitsCte(
   dataset: ScopedDatasetSql,
   entity: "visitor" | "session",
   targetClause: string,
+  omitRedundantSessionMembership = false,
+  compactSessionFacts = false,
+  pageMode?: "time" | "details",
 ): string {
   const column = entity === "visitor" ? "visitor_id" : "session_id";
-  const eventTargetClause = targetClause || "";
-  return `filtered_visits AS (
-  SELECT v.*, 1 AS is_visit_observation
+  const eventTargetClause = targetClause.replace(
+    /^WHERE\s+(session_id|visitor_id)\s*=/i,
+    "WHERE e.$1 =",
+  );
+  const visitProjection =
+    pageMode === "time"
+      ? "v.session_id, v.started_at"
+      : (compactSessionFacts ? SESSION_LIST_VISIT_PROJECTION : "v.*") +
+        ", 1 AS is_visit_observation";
+  const eventProjection =
+    pageMode === "time"
+      ? "e.session_id, e.occurred_at AS started_at"
+      : compactSessionFacts
+        ? SESSION_LIST_EVENT_PROJECTION
+        : EVENT_ONLY_VISIT_PROJECTION;
+  const pageVisitWhere =
+    pageMode === "details"
+      ? "WHERE v.session_id IN (SELECT sessionId FROM page_entities)"
+      : targetClause;
+  const pageEventWhere =
+    pageMode === "details"
+      ? "e.session_id IN (SELECT sessionId FROM page_entities) AND "
+      : "";
+  return `${pageMode === "time" ? "page_facts AS NOT MATERIALIZED" : "filtered_visits AS"} (
+  SELECT ${visitProjection}
   FROM ${dataset.visitRelation} v
-  ${targetClause}
+  ${pageVisitWhere}
   UNION ALL
-  SELECT ${EVENT_ONLY_VISIT_PROJECTION}
+  SELECT ${eventProjection}
   FROM ${dataset.eventRelation} e
-  INNER JOIN ${entity === "visitor" ? dataset.visitorRelation : dataset.sessionRelation} entity_ids
+  ${
+    omitRedundantSessionMembership
+      ? "WHERE " +
+        pageEventWhere +
+        "e.site_pk IS NOT NULL AND TRIM(COALESCE(e.session_id, '')) != '' AND"
+      : `INNER JOIN ${entity === "visitor" ? dataset.visitorRelation : dataset.sessionRelation} entity_ids
     ON entity_ids.site_pk = e.site_pk
    AND entity_ids.${column} = e.${column}
-  WHERE NOT EXISTS (
+  WHERE`
+  } NOT EXISTS (
     SELECT 1
     FROM ${dataset.visitRelation} existing_visit
     WHERE existing_visit.site_pk = e.site_pk
@@ -351,35 +458,37 @@ export async function queryJourneyTargetExistsFromD1(
   target: { readonly type: "visitor" | "session"; readonly value: string },
   window: QueryWindow,
 ): Promise<boolean> {
+  const targetColumn = target.type === "visitor" ? "visitor_id" : "session_id";
   const rows = await queryD1All<{ present: number }>(
     env,
     `
-WITH entity_universe AS (
-  SELECT ${target.type === "visitor" ? "visitor_id" : "session_id"} AS entity_id
+SELECT 1 AS present
+WHERE EXISTS (
+  SELECT 1
   FROM visits
   WHERE site_pk = ${SITE_PK_FROM_SITE_ID_SQL}
+    AND ${targetColumn} = ?
     AND started_at >= ? AND started_at < ?
-  UNION
-  SELECT v.${target.type === "visitor" ? "visitor_id" : "session_id"} AS entity_id
-  FROM custom_events ce
-  INNER JOIN visits v
-    ON v.site_pk = ce.site_pk AND v.visit_id = ce.visit_id
-  WHERE ce.site_pk = ${SITE_PK_FROM_SITE_ID_SQL}
+)
+OR EXISTS (
+  SELECT 1
+  FROM visits v
+  INNER JOIN custom_events ce
+    ON ce.site_pk = v.site_pk AND ce.visit_id = v.visit_id
+  WHERE v.site_pk = ${SITE_PK_FROM_SITE_ID_SQL}
+    AND v.${targetColumn} = ?
     AND ce.occurred_at >= ? AND ce.occurred_at < ?
 )
-SELECT 1 AS present
-FROM entity_universe
-WHERE entity_id = ?
-LIMIT 1
 `,
     [
       siteId,
+      target.value,
       window.startMs,
       window.endExclusiveMs,
       siteId,
+      target.value,
       window.startMs,
       window.endExclusiveMs,
-      target.value,
     ],
   );
   return rows.length > 0;
@@ -506,6 +615,56 @@ export async function queryVisitorsFromD1(
   }
   return rows;
 }
+// Only fields consumed by the visitor aggregation after page selection.
+const VISITOR_LIST_FACT_COLUMNS = [
+  "visit_id",
+  "visitor_id",
+  "session_id",
+  "started_at",
+  "country",
+  "region",
+  "region_code",
+  "city",
+  "referrer_host",
+  "referrer_url",
+  "browser",
+  "browser_version",
+  "os",
+  "os_version",
+  "device_type",
+  "screen_width",
+  "screen_height",
+  "user_id",
+  "user_name",
+] as const;
+function visitorPagePresenceFactsCte(dataset: ScopedDatasetSql): string {
+  return `page_facts AS NOT MATERIALIZED (
+  SELECT v.visitor_id, v.started_at, 1 AS is_visit
+  FROM ${dataset.visitRelation} v
+  UNION ALL
+  SELECT e.visitor_id, e.occurred_at AS started_at, 0 AS is_visit
+  FROM ${dataset.eventRelation} e
+  WHERE e.site_pk IS NOT NULL AND COALESCE(e.visitor_id, '') != ''
+)`;
+}
+function visitorPagePresenceDetailsCte(dataset: ScopedDatasetSql): string {
+  const visits = VISITOR_LIST_FACT_COLUMNS.map((column) => "v." + column).join(
+    ", ",
+  );
+  const events = VISITOR_LIST_FACT_COLUMNS.map((column) =>
+    column === "started_at" ? "e.occurred_at" : "e." + column,
+  ).join(", ");
+  return `filtered_visits AS (
+  SELECT ${visits}, 1 AS is_visit_observation
+  FROM ${dataset.visitRelation} v
+  WHERE v.visitor_id IN (SELECT visitorId FROM page_entities)
+  UNION ALL
+  SELECT ${events}, 0 AS is_visit_observation
+  FROM ${dataset.eventRelation} e
+  WHERE e.visitor_id IN (SELECT visitorId FROM page_entities WHERE hasVisit=0)
+    AND e.site_pk IS NOT NULL AND TRIM(COALESCE(e.visitor_id, '')) != ''
+)`;
+}
 export async function queryVisitorListPageFromD1(
   env: Env,
   siteId: string,
@@ -542,13 +701,30 @@ visitor_search_entities AS (
   const cursor = options.cursor
     ? visitorCursorFilter(options.cursor, options.sort)
     : { clause: "", bindings: [] };
+  // A canonical dataset is single-site (site_identities.site_id is unique).
+  // Restrict the shared page metrics to the measured default UI shape.
+  const windowMs = window.endExclusiveMs - window.startMs;
+  const pagePresenceCounts =
+    !options.analysis &&
+    !options.cursor &&
+    !options.search?.trim() &&
+    options.sort.key === "lastSeenAt" &&
+    options.sort.direction === "desc" &&
+    scopedDataset?.scope === "event" &&
+    scopedDataset.visitorRelation === "scope_final_visitors" &&
+    filters.root === null &&
+    options.limit === 50 &&
+    windowMs >= 7 * 86_400_000 &&
+    windowMs <= 30 * 86_400_000;
   const sql = `
 WITH
 ${scopedDataset?.ctes ?? `${buildVisitSourceCte()},\n${buildCustomEventSourceCte()}`},
 ${scopedDataset ? `event_source AS (SELECT * FROM ${scopedDataset.eventRelation}),` : ""}
 ${
   scopedDataset
-    ? scopedAggregationFilteredVisitsCte(scopedDataset, "visitor", "")
+    ? pagePresenceCounts
+      ? visitorPagePresenceFactsCte(scopedDataset)
+      : scopedAggregationFilteredVisitsCte(scopedDataset, "visitor", "")
     : expandEntities
       ? entityFilterCtes("visitor", filter?.clause ?? "", searchSql?.condition)
       : `filtered_visits AS (
@@ -564,6 +740,12 @@ ${buildVisitorAggregationSql({
   cursorWhere: cursor.clause,
   orderBy: visitorListOrderBy(options.sort),
   limitOffset: "LIMIT ?",
+  pageFirst: true,
+  pageSortKey: options.sort.key,
+  pagePresenceDetailsCte:
+    pagePresenceCounts && scopedDataset
+      ? visitorPagePresenceDetailsCte(scopedDataset)
+      : undefined,
 })}`;
   const records = await queryD1All<Record<string, unknown>>(env, sql, [
     ...(scopedDataset
@@ -671,13 +853,67 @@ session_search_entities AS (
           value: options.target.value,
         })
     : (filter?.clause ?? "");
+  // The canonical session relation is the distinct union of scoped
+  // visits and events. A nonblank event session already belongs to it.
+  // Keep other datasets and query shapes on the original path.
+  const root = filters.root;
+  const defaultScopedSessionPage =
+    !options.analysis &&
+    !options.target &&
+    !options.cursor &&
+    !options.search?.trim() &&
+    options.sort.key === "startedAt" &&
+    options.sort.direction === "desc" &&
+    scopedDataset?.sessionRelation === "scope_final_sessions";
+  const omitRedundantSessionMembership =
+    defaultScopedSessionPage &&
+    (scopedDataset?.scope === "visitor" ||
+      scopedDataset?.scope === "session") &&
+    root?.kind === "and" &&
+    root.children.some((child) => child.kind === "or" || child.kind === "not");
+  const compactSessionFacts =
+    defaultScopedSessionPage &&
+    (omitRedundantSessionMembership ||
+      (scopedDataset?.scope === "event" && root === null));
+  // A narrow time scan plus indexed detail reads is cheaper for measured
+  // small, long-window unfiltered pages. Do not repeat expensive entity
+  // qualification or apply it to larger pages / short windows.
+  const windowMs = window.endExclusiveMs - window.startMs;
+  const narrowDefaultPage =
+    defaultScopedSessionPage &&
+    scopedDataset?.scope === "event" &&
+    root === null &&
+    Number.isInteger(options.limit) &&
+    options.limit >= 10 &&
+    options.limit <= 20 &&
+    windowMs >= 7 * 86_400_000 &&
+    windowMs <= 30 * 86_400_000;
+  // The dashboard's 50-row page benefits from retaining the visit-presence
+  // flag and event count in the same time aggregation. Smaller/shorter
+  // unmeasured shapes and the legacy 80-row API page keep their old paths.
+  const pagePresenceCounts =
+    defaultScopedSessionPage &&
+    scopedDataset?.scope === "event" &&
+    root === null &&
+    options.limit === 50 &&
+    windowMs >= 7 * 86_400_000 &&
+    windowMs <= 30 * 86_400_000;
   const sql = `
 WITH
 ${scopedDataset?.ctes ?? `${buildVisitSourceCte()},\n${buildCustomEventSourceCte()}`},
 ${scopedDataset ? `event_source AS (SELECT * FROM ${scopedDataset.eventRelation}),` : ""}
 ${
   scopedDataset
-    ? scopedAggregationFilteredVisitsCte(scopedDataset, "session", targetClause)
+    ? pagePresenceCounts
+      ? sessionPagePresenceFactsCte(scopedDataset)
+      : scopedAggregationFilteredVisitsCte(
+          scopedDataset,
+          "session",
+          targetClause,
+          omitRedundantSessionMembership || narrowDefaultPage,
+          compactSessionFacts,
+          narrowDefaultPage ? "time" : undefined,
+        )
     : expandEntities
       ? entityFilterCtes("session", targetClause, searchSql?.condition)
       : `filtered_visits AS (
@@ -693,6 +929,22 @@ ${buildSessionAggregationSql({
   cursorWhere: cursor.clause,
   orderBy: sessionListOrderBy(options.sort),
   limitOffset: "LIMIT ?",
+  pageFirst: true,
+  pageSortKey: options.sort.key,
+  pagePresenceCounts,
+  pageDetailsCte:
+    pagePresenceCounts && scopedDataset
+      ? sessionPagePresenceDetailsCte(scopedDataset)
+      : narrowDefaultPage && scopedDataset
+        ? scopedAggregationFilteredVisitsCte(
+            scopedDataset,
+            "session",
+            "",
+            true,
+            true,
+            "details",
+          )
+        : undefined,
 })}`;
   const records = await queryD1All<Record<string, unknown>>(env, sql, [
     ...(scopedDataset
@@ -730,7 +982,7 @@ export async function queryJourneyEventsPageFromD1(
   limit: number,
   cursor?: JourneyEventCursor | null,
 ): Promise<JourneyEventPage> {
-  const scopedDataset = scopedDatasetFor(siteId, window, filters);
+  const scopedDataset = scopedDatasetFor(siteId, window, filters, target);
   const filter = scopedDataset
     ? null
     : buildVisitFilterSql(filters, "visit_source", { window });
@@ -847,8 +1099,7 @@ custom_event_rows AS (
     es.visit_id AS visitId,
     ${customEventProjection}
   FROM event_source es
-  ${scopedDataset ? "LEFT JOIN" : "INNER JOIN"} filtered_visits fv
-    ON fv.visit_id = es.visit_id
+  ${scopedDataset ? "" : "INNER JOIN filtered_visits fv ON fv.visit_id = es.visit_id"}
   ${eventTargetClause}
 )
 SELECT *

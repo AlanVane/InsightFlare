@@ -1,4 +1,9 @@
 import {
+  DIMENSION_BATCH_OUTCOMES,
+  type DimensionBatchSummary,
+} from "@/lib/edge/analytics-engine/hotspot-collector";
+import { isInvocationRouteKey } from "@/lib/edge/analytics-engine/invocation-schema";
+import {
   v2BooleanFlag,
   type V2Coverage,
 } from "@/lib/edge/analytics-engine/invocation-schema-v2";
@@ -8,6 +13,12 @@ import {
   type QueryVariant,
   UNKNOWN_QUERY_ID,
 } from "@/lib/edge/analytics-engine/query-registry";
+import {
+  decodeErrorDiagnostics,
+  ERROR_DETAILS_BYTES,
+  type ErrorDiagnostics,
+  NORMAL_DETAILS_BYTES,
+} from "@/lib/edge/observability/error-diagnostics";
 
 import {
   HOTSPOT_KINDS,
@@ -114,6 +125,9 @@ export type InvocationSafePhase =
   | "page.handler"
   | "page.middleware"
   | "server_function.handler"
+  | "dashboard.bootstrap"
+  | "dashboard.profile"
+  | "dashboard.team_snapshot"
   | "do.fetch.handler"
   | "do.schema_ready"
   | "do.maintenance"
@@ -134,6 +148,8 @@ export type InvocationSafePhase =
 
 export interface InvocationSafeDetails {
   version: 2;
+  errorDiagnostics?: ErrorDiagnostics;
+  dimensionBatch?: DimensionBatchSummary;
   phases: Array<{ id: InvocationSafePhase; count: number; wallMs: number }>;
   queries: Array<{
     id: string;
@@ -232,6 +248,9 @@ const SAFE_PHASES = new Set<InvocationSafePhase>([
   "page.handler",
   "page.middleware",
   "server_function.handler",
+  "dashboard.bootstrap",
+  "dashboard.profile",
+  "dashboard.team_snapshot",
   "do.fetch.handler",
   "do.schema_ready",
   "do.maintenance",
@@ -353,15 +372,7 @@ function dimensions(sourceRow: Record<string, unknown>): InvocationDimensions {
   const appVersion = sourceRow.appVersion;
   if (typeof source !== "string" || !SOURCES.has(source)) return invalid();
   if (typeof trigger !== "string" || !TRIGGERS.has(trigger)) return invalid();
-  if (
-    typeof routeKey !== "string" ||
-    routeKey.length > 256 ||
-    (routeKey !== "" &&
-      !/^(?:api:\/[A-Za-z0-9_./:{}*-]+|api\.other|page\.other|server_function\.handler|do\.(?:ingest|snapshot|active|diagnostic|reconcile|flush|ws|other|alarm|websocket)|scheduled\.tasks)$/.test(
-        routeKey,
-      ))
-  )
-    return invalid();
+  if (routeKey !== "" && !isInvocationRouteKey(routeKey)) return invalid();
   if (appVersion === "")
     return {
       source: source as InvocationDimensions["source"],
@@ -482,8 +493,55 @@ function safeCoverage(value: unknown): V2Coverage | null {
     ? value
     : null;
 }
+function safeDimensionBatch(value: unknown): DimensionBatchSummary | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return undefined;
+  const input = value as Record<string, unknown>;
+  const output: DimensionBatchSummary = {};
+  for (const outcome of DIMENSION_BATCH_OUTCOMES) {
+    const counter = input[outcome];
+    if (
+      typeof counter !== "object" ||
+      counter === null ||
+      Array.isArray(counter)
+    )
+      continue;
+    const { events, items } = counter as Record<string, unknown>;
+    if (
+      typeof events !== "number" ||
+      typeof items !== "number" ||
+      !Number.isSafeInteger(events) ||
+      !Number.isSafeInteger(items) ||
+      events < 1 ||
+      items < events ||
+      items > events * 4 ||
+      items > 1_000_000_000
+    )
+      continue;
+    const size =
+      outcome === "merged2"
+        ? 2
+        : outcome === "merged3"
+          ? 3
+          : outcome === "merged4"
+            ? 4
+            : undefined;
+    if (size !== undefined && items !== events * size) continue;
+    if (
+      outcome.endsWith("Fallback")
+        ? items < events * 2
+        : size === undefined && items !== events
+    )
+      continue;
+    output[outcome] = { events, items };
+  }
+  return Object.keys(output).length ? output : undefined;
+}
 function safeDetails(value: unknown): InvocationSafeDetails | null {
-  if (typeof value !== "string" || utf8.encode(value).byteLength > 4096)
+  if (
+    typeof value !== "string" ||
+    utf8.encode(value).byteLength > ERROR_DETAILS_BYTES
+  )
     return null;
   let parsed: unknown;
   try {
@@ -495,6 +553,9 @@ function safeDetails(value: unknown): InvocationSafeDetails | null {
     return null;
   const input = parsed as Record<string, unknown>;
   if (input.v !== 2) return null;
+  const errorDiagnostics = decodeErrorDiagnostics(input.errorDiagnostics);
+  const budget = errorDiagnostics ? ERROR_DETAILS_BYTES : NORMAL_DETAILS_BYTES;
+  if (utf8.encode(value).byteLength > budget) return null;
   const phases: InvocationSafeDetails["phases"] = [];
   if (Array.isArray(input.phases)) {
     for (const item of input.phases.slice(0, 6)) {
@@ -607,14 +668,19 @@ function safeDetails(value: unknown): InvocationSafeDetails | null {
       /* omit malformed detail */
     }
   }
+  const dimensionBatch = safeDimensionBatch(input.dimensionBatch);
   const output: InvocationSafeDetails = {
     version: 2,
+    ...(errorDiagnostics ? { errorDiagnostics } : {}),
+    ...(dimensionBatch ? { dimensionBatch } : {}),
     phases,
     queries,
     coverage,
     truncation,
   };
-  return utf8.encode(JSON.stringify(output)).byteLength <= 4096 ? output : null;
+  return utf8.encode(JSON.stringify(output)).byteLength <= budget
+    ? output
+    : null;
 }
 function sample(sourceRow: Record<string, unknown>): InvocationSample {
   const dims = dimensions(sourceRow);

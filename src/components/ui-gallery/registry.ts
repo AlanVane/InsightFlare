@@ -8,6 +8,7 @@ import {
 } from "react";
 import { analyticsTooltipContract } from "@insightflare/product-ui/analytics-tooltip";
 import {
+  changeQuadrantChartContract,
   donutChartContract,
   eventTrendBarChartContract,
   latencyPercentileChartContract,
@@ -15,6 +16,7 @@ import {
   performanceRadarChartContract,
   performanceTrendChartContract,
   shareTrendAreaChartContract,
+  sitePulseHeatmapContract,
   siteTrafficStackChartContract,
   stackedBreakdownBarChartContract,
   trafficPairBarChartContract,
@@ -27,6 +29,7 @@ import {
   eventMetricsContract,
   eventTrendCardContract,
 } from "@insightflare/product-ui/events";
+import { flagIconContract } from "@insightflare/product-ui/flag-icon";
 import { funnelVisualizationContract } from "@insightflare/product-ui/funnel";
 import {
   goalTimeseriesContract,
@@ -40,6 +43,7 @@ import {
 } from "@insightflare/product-ui/realtime";
 import { retentionMatrixContract } from "@insightflare/product-ui/retention";
 import { shareBreakdownContract } from "@insightflare/product-ui/sharing";
+import { siteIconContract } from "@insightflare/product-ui/site-icon";
 import {
   SiteScopeSelector,
   siteScopeSelectorContract,
@@ -88,6 +92,8 @@ import {
   popoverContract,
   radioGroupContract,
   responsiveDialogContract,
+  responsiveDropdownMenuContract,
+  responsiveSearchablePopoverContract,
   searchablePopoverContract,
   selectContract,
   separatorContract,
@@ -1070,6 +1076,26 @@ const galleryContracts = {
     ],
     { defaultOpen: false },
   ),
+  responsiveDropdownMenu: registerPropCards(
+    responsiveDropdownMenuContract,
+    [
+      propCard("defaultOpen", [
+        propValue(false),
+        propValue(true, "true", undefined, true, "on-demand"),
+      ]),
+    ],
+    { defaultOpen: false },
+  ),
+  responsiveSearchablePopover: registerPropCards(
+    responsiveSearchablePopoverContract,
+    [
+      propCard("defaultOpen", [
+        propValue(false),
+        propValue(true, "true", undefined, true, "on-demand"),
+      ]),
+    ],
+    { defaultOpen: false },
+  ),
   responsiveDialog: registerPropCards(
     responsiveDialogContract,
     [
@@ -2040,6 +2066,22 @@ const galleryContracts = {
     ],
     { comparisonItems: undefined },
   ),
+  sitePulseHeatmap: registerPropCards(sitePulseHeatmapContract, [
+    propCard("locale", [propValue("en-US"), propValue("zh-CN")]),
+    propCard("scenario", [
+      propValue("default"),
+      propValue("showcase"),
+      propValue("empty"),
+    ]),
+  ]),
+  changeQuadrantChart: registerPropCards(changeQuadrantChartContract, [
+    propCard("locale", [propValue("en-US"), propValue("zh-CN")]),
+    propCard("scenario", [
+      propValue("default"),
+      propValue("showcase"),
+      propValue("empty"),
+    ]),
+  ]),
   trafficPairBarChart: registerPropCards(trafficPairBarChartContract, [
     propCard("locale", [propValue("en-US"), propValue("zh-CN")]),
     propCard("comparison", [propValue(false), propValue(true)]),
@@ -2266,6 +2308,16 @@ const galleryContracts = {
         onChange: () => {},
       }),
   ),
+  siteIcon: registerPropCards(siteIconContract, [
+    propCard("size", [propValue(16), propValue(20), propValue(28)]),
+  ]),
+  flagIcon: registerPropCards(flagIconContract, [
+    propCard("icon", [
+      propValue("flagpack:us"),
+      propValue("flagpack:jp"),
+      propValue("flagpack:cn"),
+    ]),
+  ]),
   analyticsTooltip: registerPropCards(analyticsTooltipContract, [
     propCard("retentionMode", [propValue("target"), propValue("table-column")]),
   ]),
@@ -2540,6 +2592,18 @@ export const uiGalleryRegistry: readonly UiGalleryEntry[] = [
     contract: galleryContracts.dropdownMenu,
   },
   {
+    slug: "responsive-dropdown-menu",
+    packageType: "ui",
+    apiEntry: "@insightflare/ui/responsive-dropdown-menu",
+    contract: galleryContracts.responsiveDropdownMenu,
+  },
+  {
+    slug: "responsive-searchable-popover",
+    packageType: "ui",
+    apiEntry: "@insightflare/ui/responsive-searchable-popover",
+    contract: galleryContracts.responsiveSearchablePopover,
+  },
+  {
     slug: "responsive-dialog",
     packageType: "ui",
     apiEntry: "@insightflare/ui/responsive-dialog",
@@ -2745,6 +2809,22 @@ export const uiGalleryRegistry: readonly UiGalleryEntry[] = [
     contract: galleryContracts.sharing,
   },
   {
+    slug: "site-pulse-heatmap",
+    packageType: "product-ui",
+    apiEntry: "@insightflare/product-ui/charts",
+    maxValuesPerRow: 3,
+    previewAlignment: "start",
+    contract: galleryContracts.sitePulseHeatmap,
+  },
+  {
+    slug: "change-quadrant-chart",
+    packageType: "product-ui",
+    apiEntry: "@insightflare/product-ui/charts",
+    maxValuesPerRow: 3,
+    previewAlignment: "start",
+    contract: galleryContracts.changeQuadrantChart,
+  },
+  {
     slug: "traffic-pair-bar-chart",
     packageType: "product-ui",
     apiEntry: "@insightflare/product-ui/charts",
@@ -2853,6 +2933,20 @@ export const uiGalleryRegistry: readonly UiGalleryEntry[] = [
     apiEntry: "@insightflare/product-ui/site-scope-selector",
     previewAlignment: "start",
     contract: galleryContracts.siteScopeSelector,
+  },
+  {
+    slug: "site-icon",
+    packageType: "product-ui",
+    apiEntry: "@insightflare/product-ui/site-icon",
+    maxValuesPerRow: 3,
+    contract: galleryContracts.siteIcon,
+  },
+  {
+    slug: "flag-icon",
+    packageType: "product-ui",
+    apiEntry: "@insightflare/product-ui/flag-icon",
+    maxValuesPerRow: 3,
+    contract: galleryContracts.flagIcon,
   },
   {
     slug: "analytics-tooltip",

@@ -10,14 +10,6 @@ import {
   CardHeader,
   CardTitle,
 } from "@insightflare/ui/card";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@insightflare/ui/dialog";
 import { JsonTreePanel } from "@insightflare/ui/json-tree";
 import { OverlayScrollbar } from "@insightflare/ui/overlay-scrollbar";
 import { PageHeading } from "@insightflare/ui/page-heading";
@@ -56,6 +48,15 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
+import {
+  ResourceEmptyPreview,
+  ResourceEmptyState,
+} from "@/components/dashboard/common/resource-empty-state";
+import {
+  managementQueryOptions,
+  type TeamNotificationsInitialData,
+} from "@/lib/dashboard/management-data";
+import { onboardingPreview } from "@/lib/dashboard/onboarding-preview";
 import { requestAdminService } from "@/lib/dashboard-api/client/admin-service";
 import {
   type MemberData,
@@ -88,38 +89,15 @@ import {
   type TeamNotificationsClientProps,
 } from "./model";
 import { RuleFormFields } from "./rule-form";
-export function TeamNotificationsClient({
-  locale,
-  messages,
-  teamId,
-  teamSlug,
-  currentUserId,
-  initialData = null,
-}: TeamNotificationsClientProps) {
-  const copy = messages.teamManagement.notifications;
-  const queryClient = useQueryClient();
-  const [saving, setSaving] = useState(false);
-  const [testing, setTesting] = useState(false);
-  const [previewingId, setPreviewingId] = useState("");
-  const [runningId, setRunningId] = useState("");
-  const [dialogOpen, setDialogOpen] = useState(false);
-  const [testDialogOpen, setTestDialogOpen] = useState(false);
-  const [previewDialogOpen, setPreviewDialogOpen] = useState(false);
-  const [previewRule, setPreviewRule] = useState<NotificationRuleData | null>(
-    null,
-  );
-  const [previewResult, setPreviewResult] =
-    useState<NotificationRuleEvaluationData | null>(null);
-  const [form, setForm] = useState<RuleFormState>(EMPTY_FORM);
-  const nowSeconds = Math.floor(Date.now() / 1000);
-  const rulesQueryKey = [
-    "dashboard",
-    "team-notification-rules",
-    teamId,
-  ] as const;
-  const rulesQuery = useQuery({
-    queryKey: rulesQueryKey,
-    queryFn: async ({ signal }) => {
+export function teamNotificationsQueryOptions(
+  userId: string,
+  teamId: string,
+  deferred?: Promise<TeamNotificationsInitialData | null> | null,
+  retainInFlight = false,
+) {
+  return managementQueryOptions(
+    ["dashboard", "team-notification-rules", teamId, userId],
+    async (signal) => {
       const [rules, sites, members, emailConfig] = await Promise.all([
         requestAdminService<NotificationRuleData[]>("notification-rules", {
           params: { teamId },
@@ -142,13 +120,74 @@ export function TeamNotificationsClient({
         rules,
         sites,
         members,
-        emailConfigured:
+        emailConfigured: Boolean(
           emailConfig?.enabled &&
           emailConfig.provider === "resend" &&
-          Boolean(emailConfig.fromEmail) &&
+          emailConfig.fromEmail &&
           emailConfig.resend.configured,
+        ),
       };
     },
+    (snapshot: TeamNotificationsInitialData) => ({
+      rules: snapshot.rules as NotificationRuleData[],
+      sites: snapshot.sites,
+      members: snapshot.members,
+      emailConfigured: snapshot.emailConfigured,
+    }),
+    deferred,
+    retainInFlight,
+  );
+}
+
+export function TeamNotificationsClient(props: TeamNotificationsClientProps) {
+  const copy = props.messages.teamManagement.notifications;
+  if (onboardingPreview("resources"))
+    return (
+      <ResourceEmptyPreview
+        pageTitle={copy.title}
+        pageDescription={copy.subtitle}
+        title={copy.empty}
+        description={copy.subtitle}
+        icon={<RiNotification3Line className="size-6" />}
+        actionLabel={copy.createRule}
+        previewLabel={props.messages.onboarding.preview}
+      />
+    );
+  return <TeamNotificationsClientContent {...props} />;
+}
+function TeamNotificationsClientContent({
+  locale,
+  messages,
+  teamId,
+  teamSlug,
+  currentUserId,
+  initialData = null,
+  deferredData,
+}: TeamNotificationsClientProps) {
+  const copy = messages.teamManagement.notifications;
+  const queryClient = useQueryClient();
+  const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [previewingId, setPreviewingId] = useState("");
+  const [runningId, setRunningId] = useState("");
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [testDialogOpen, setTestDialogOpen] = useState(false);
+  const [previewDialogOpen, setPreviewDialogOpen] = useState(false);
+  const [previewRule, setPreviewRule] = useState<NotificationRuleData | null>(
+    null,
+  );
+  const [previewResult, setPreviewResult] =
+    useState<NotificationRuleEvaluationData | null>(null);
+  const [form, setForm] = useState<RuleFormState>(EMPTY_FORM);
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const rulesQueryKey = [
+    "dashboard",
+    "team-notification-rules",
+    teamId,
+    currentUserId,
+  ] as const;
+  const rulesQuery = useQuery({
+    ...teamNotificationsQueryOptions(currentUserId, teamId, deferredData),
     initialData: initialData
       ? {
           rules: initialData.rules,
@@ -160,9 +199,18 @@ export function TeamNotificationsClient({
     initialDataUpdatedAt: initialData?.fetchedAt,
     enabled: typeof window !== "undefined",
   });
-  const rules = rulesQuery.data?.rules ?? [];
-  const sites = rulesQuery.data?.sites ?? [];
-  const members = rulesQuery.data?.members ?? [];
+  const rules = useMemo(
+    () => rulesQuery.data?.rules ?? [],
+    [rulesQuery.data?.rules],
+  );
+  const sites = useMemo(
+    () => rulesQuery.data?.sites ?? [],
+    [rulesQuery.data?.sites],
+  );
+  const members = useMemo(
+    () => rulesQuery.data?.members ?? [],
+    [rulesQuery.data?.members],
+  );
   const emailConfigured = rulesQuery.data?.emailConfigured ?? false;
   const loading = rulesQuery.isPending;
 
@@ -178,7 +226,7 @@ export function TeamNotificationsClient({
     () => rules.filter((rule) => rule.enabled).length,
     [rules],
   );
-  const canCreateRule = sites.length > 0;
+  const canCreateRule = !loading && !rulesQuery.isError && sites.length > 0;
 
   useEffect(() => {
     if (rulesQuery.isError) toast.error(copy.loadRulesFailed);
@@ -354,6 +402,7 @@ export function TeamNotificationsClient({
               type="button"
               variant="outline"
               onClick={() => setTestDialogOpen(true)}
+              disabled={loading || rulesQuery.isError}
             >
               <RiMailSendLine data-icon="inline-start" />
               <span>{copy.sendTestNotification}</span>
@@ -378,16 +427,50 @@ export function TeamNotificationsClient({
               {copy.rulesTitle}
             </CardTitle>
             <CardDescription>
-              {formatI18nTemplate(copy.enabledCount, {
-                count: enabledCount,
-              })}
+              <AutoTransition
+                as="span"
+                initial={false}
+                duration={0.2}
+                transitionKey={
+                  loading
+                    ? "loading"
+                    : rulesQuery.isError && !rulesQuery.data
+                      ? "error"
+                      : "ready"
+                }
+                className="inline-flex min-h-4 items-center gap-1"
+              >
+                {loading ? (
+                  <>
+                    <span>{String(copy.enabledCount).split("{count}")[0]}</span>
+                    <Spinner
+                      className="size-4"
+                      aria-label={messages.common.loading}
+                    />
+                    <span>{String(copy.enabledCount).split("{count}")[1]}</span>
+                  </>
+                ) : (
+                  formatI18nTemplate(copy.enabledCount, {
+                    count:
+                      rulesQuery.isError && !rulesQuery.data
+                        ? "—"
+                        : enabledCount,
+                  })
+                )}
+              </AutoTransition>
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <AutoResizer initial>
+            <AutoResizer initial={false}>
               <AutoTransition
                 transitionKey={
-                  loading ? "loading" : rules.length === 0 ? "empty" : "data"
+                  loading
+                    ? "loading"
+                    : rulesQuery.isError && !rulesQuery.data
+                      ? "error"
+                      : rules.length === 0
+                        ? "empty"
+                        : "data"
                 }
                 initial={false}
                 duration={0.18}
@@ -402,14 +485,20 @@ export function TeamNotificationsClient({
                     <Spinner className="mr-2 size-4" />
                     {copy.loadingRules}
                   </div>
-                ) : rules.length === 0 ? (
-                  <div
-                    key="empty"
-                    className="flex flex-col items-center gap-3 py-12 text-center text-sm text-muted-foreground"
-                  >
-                    <RiNotification3Line className="size-8 text-muted-foreground/70" />
-                    <p>{copy.empty}</p>
+                ) : rulesQuery.isError && !rulesQuery.data ? (
+                  <div className="flex h-40 items-center justify-center text-sm text-muted-foreground">
+                    {copy.loadRulesFailed}
                   </div>
+                ) : rules.length === 0 ? (
+                  <ResourceEmptyState
+                    key="empty"
+                    embedded
+                    title={copy.empty}
+                    description={copy.subtitle}
+                    icon={<RiNotification3Line className="size-6" />}
+                    actionLabel={copy.createRule}
+                    onCreate={canCreateRule ? openCreate : undefined}
+                  />
                 ) : (
                   <Table key="data">
                     <TableHeader>
@@ -543,33 +632,35 @@ export function TeamNotificationsClient({
         </Card>
       </div>
 
-      <Dialog open={testDialogOpen} onOpenChange={setTestDialogOpen}>
-        <DialogContent className="max-w-lg">
-          <DialogHeader>
-            <DialogTitle icon={RiMailSendLine}>
+      <ResponsiveDialog open={testDialogOpen} onOpenChange={setTestDialogOpen}>
+        <ResponsiveDialogContent desktopClassName="max-w-lg">
+          <ResponsiveDialogHeader>
+            <ResponsiveDialogTitle icon={RiMailSendLine}>
               {copy.deliveryTestTitle}
-            </DialogTitle>
-            <DialogDescription>
+            </ResponsiveDialogTitle>
+            <ResponsiveDialogDescription>
               {copy.deliveryTestDescription}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3 text-sm text-muted-foreground">
-            <div className="flex items-center gap-2 text-foreground">
-              <RiCheckboxCircleLine className="size-4 text-emerald-600" />
-              {copy.inAppTestHint}
+            </ResponsiveDialogDescription>
+          </ResponsiveDialogHeader>
+          <ResponsiveDialogBody>
+            <div className="space-y-3 text-sm text-muted-foreground">
+              <div className="flex items-center gap-2 text-foreground">
+                <RiCheckboxCircleLine className="size-4 text-success-text" />
+                {copy.inAppTestHint}
+              </div>
+              <div
+                className={`flex items-center gap-2${emailConfigured ? " text-foreground" : ""}`}
+              >
+                <RiMailSendLine
+                  className={`size-4${emailConfigured ? " text-success-text" : ""}`}
+                />
+                {emailConfigured
+                  ? copy.emailTestConfiguredHint
+                  : copy.emailTestUnconfiguredHint}
+              </div>
             </div>
-            <div
-              className={`flex items-center gap-2${emailConfigured ? " text-foreground" : ""}`}
-            >
-              <RiMailSendLine
-                className={`size-4${emailConfigured ? " text-emerald-600" : ""}`}
-              />
-              {emailConfigured
-                ? copy.emailTestConfiguredHint
-                : copy.emailTestUnconfiguredHint}
-            </div>
-          </div>
-          <DialogFooter>
+          </ResponsiveDialogBody>
+          <ResponsiveDialogFooter>
             <Button
               type="button"
               variant="outline"
@@ -592,9 +683,9 @@ export function TeamNotificationsClient({
               )}
               <span>{copy.sendTestNotification}</span>
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </ResponsiveDialogFooter>
+        </ResponsiveDialogContent>
+      </ResponsiveDialog>
 
       <ResponsiveDialog
         open={previewDialogOpen}

@@ -1,6 +1,12 @@
-import { UNKNOWN_ICON_KEY } from "@insightflare/product-ui/realtime";
+import {
+  resolveBrowserIconKey,
+  resolveOsIconKey,
+} from "@insightflare/product-ui/icons";
 
-import { formatPathWithHash } from "@/components/dashboard/journeys/journey-display";
+import {
+  formatPathWithHash,
+  resolveVisitorAvatarSeed,
+} from "@/components/dashboard/journeys/journey-display";
 import { parseGeoLocationValue } from "@/lib/analytics/geo-location";
 import { intlLocale } from "@/lib/dashboard/format";
 import {
@@ -9,17 +15,21 @@ import {
 } from "@/lib/i18n/code-labels";
 import type { Locale } from "@/lib/i18n/config";
 import type { AppMessages } from "@/lib/i18n/messages";
-import type { RealtimeEvent, RealtimeVisit } from "@/lib/realtime/types";
+import type {
+  RealtimeEvent,
+  RealtimeEventCollection,
+  RealtimeVisit,
+} from "@/lib/realtime/types";
+import { resolveRealtimeEventKind } from "@/lib/realtime/types";
 export interface RealtimeLogStreamCardProps {
   locale: Locale;
   messages: AppMessages;
   hasConnected: boolean;
-  events: RealtimeEvent[];
+  events: RealtimeEventCollection;
   visits: RealtimeVisit[];
   siteId?: string;
   pathname?: string;
 }
-const PRESENCE_LEAVE_EVENT = "__presence_leave";
 const EVENT_INTEGRATION_WINDOW_MS = 60_000;
 export const INITIAL_VISIBLE_EVENTS = 24;
 export const LOAD_MORE_STEP = 24;
@@ -60,16 +70,11 @@ export function hasValidCoordinate(
 export function classifyRealtimeLogEvent(
   event: Pick<RealtimeEvent, "eventType" | "eventKind">,
 ): RealtimeLogEventKind {
-  if (
-    event.eventKind === "visibility" ||
-    event.eventType.trim() === "visibility"
-  ) {
-    return "visibility";
-  }
   const eventType = event.eventType.trim();
-  if (eventType === "visit") return "enter";
-  if (eventType === PRESENCE_LEAVE_EVENT) return "exit";
-  if (eventType === "pageview") return "view";
+  const kind = resolveRealtimeEventKind({ ...event, eventType });
+  if (kind === "visibility") return "visibility";
+  if (kind === "leave") return "exit";
+  if (kind === "pageview") return eventType === "visit" ? "enter" : "view";
   return "custom";
 }
 function eventTitlePrefix(
@@ -105,83 +110,6 @@ export function formatLogTitle(
       ? event.eventType.trim() || messages.common.unknown
       : formatPathWithHash(event.pathname, event.hash);
   return `${prefix}${separator}${content}`;
-}
-function resolveBrowserIconKey(value: string): string {
-  const normalized = value.trim().toLocaleLowerCase();
-  if (!normalized) return UNKNOWN_ICON_KEY;
-  if (
-    normalized.includes("android webview") ||
-    normalized.includes("android-webview")
-  ) {
-    return "android-webview";
-  }
-  if (normalized.includes("chromium-webview")) return "chromium-webview";
-  if (normalized.includes("edge ios")) return "edge-ios";
-  if (normalized.includes("edge")) return "edge-chromium";
-  if (normalized.includes("chrome ios") || normalized.includes("crios"))
-    return "crios";
-  if (normalized.includes("firefox ios") || normalized.includes("fxios"))
-    return "fxios";
-  if (normalized.includes("ios webview")) return "ios-webview";
-  if (normalized === "ios") return "ios";
-  if (normalized.includes("arc")) return "arc";
-  if (normalized.includes("opera mini")) return "opera-mini";
-  if (normalized.includes("opera gx")) return "opera-gx";
-  if (normalized.includes("opera")) return "opera";
-  if (normalized.includes("samsung")) return "samsung";
-  if (normalized.includes("wechat")) return "wechat";
-  if (normalized.includes("duckduckgo")) return "duckduckgo";
-  if (normalized.includes("instagram")) return "instagram";
-  if (normalized.includes("facebook")) return "facebook";
-  if (normalized.includes("huawei")) return "huawei";
-  if (
-    normalized.includes("qqbrowser") ||
-    normalized.includes("qq browser") ||
-    normalized === "qq"
-  ) {
-    return "qq";
-  }
-  if (normalized.includes("ucbrowser") || normalized.includes("uc browser"))
-    return "uc";
-  if (normalized.includes("brave")) return "brave";
-  if (normalized.includes("miui")) return "miui";
-  if (normalized.includes("firefox")) return "firefox";
-  if (normalized.includes("safari")) return "safari";
-  if (normalized.includes("chrome") || normalized.includes("chromium"))
-    return "chrome";
-  if (normalized.includes("android")) return "android";
-  return UNKNOWN_ICON_KEY;
-}
-function resolveOsIconKey(value: string): string {
-  const normalized = value.trim().toLocaleLowerCase();
-  if (!normalized) return UNKNOWN_ICON_KEY;
-  if (normalized.includes("windows 11")) return "windows-11";
-  if (normalized.includes("windows 10")) return "windows-10";
-  if (normalized.startsWith("windows")) return "windows-10";
-  if (
-    normalized.startsWith("mac") ||
-    normalized.startsWith("os x") ||
-    normalized.startsWith("darwin")
-  ) {
-    return "mac-os";
-  }
-  if (normalized.startsWith("ios")) return "ios";
-  if (normalized.startsWith("android")) return "android-os";
-  if (
-    normalized.startsWith("chrome os") ||
-    normalized.startsWith("chromium os")
-  ) {
-    return "chrome-os";
-  }
-  if (
-    normalized.includes("linux") ||
-    normalized.startsWith("ubuntu") ||
-    normalized.startsWith("debian") ||
-    normalized.startsWith("fedora")
-  ) {
-    return "linux";
-  }
-  return UNKNOWN_ICON_KEY;
 }
 export function formatDetailDateTime(
   locale: Locale,
@@ -335,7 +263,7 @@ export function resolveRealtimeEventDisplayData(
   return {
     kind,
     title: formatLogTitle(messages, event, kind),
-    avatarSeed: event.visitorId.trim() || event.sessionId.trim() || event.id,
+    avatarSeed: resolveVisitorAvatarSeed(event.userId, event.visitorId),
     browserLabel: event.browser.trim() || messages.common.unknown,
     browserIconKey: resolveBrowserIconKey(event.browser),
     osLabel: event.os?.trim() || messages.common.unknown,

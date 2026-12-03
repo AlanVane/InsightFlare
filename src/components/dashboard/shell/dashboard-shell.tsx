@@ -1,10 +1,4 @@
-import {
-  type ReactNode,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useState,
-} from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo } from "react";
 import { AutoResizer } from "@insightflare/ui/auto-resizer";
 import { AutoTransition } from "@insightflare/ui/auto-transition";
 import {
@@ -35,29 +29,43 @@ import {
   TooltipTrigger,
 } from "@insightflare/ui/tooltip";
 import { VerticalScrollMask } from "@insightflare/ui/vertical-scroll-mask";
-import { RiArrowLeftLine } from "@remixicon/react";
+import {
+  RiArrowLeftLine,
+  RiArrowRightLine,
+  RiArrowRightUpLine,
+  RiBookOpenLine,
+  RiCodeSSlashLine,
+  RiDashboardLine,
+  RiFeedbackLine,
+  RiGithubLine,
+  RiNotification3Line,
+  RiSettings3Line,
+} from "@remixicon/react";
 
 import { AppShellLayout } from "@/components/app-shell-layout";
 import { AppSidebarBrand } from "@/components/app-sidebar-brand";
 import { TeamSelect } from "@/components/dashboard/admin/team-select";
 import { AnalyticsTabs } from "@/components/dashboard/common/analytics-tabs";
+import {
+  CustomDashboardsSidebarGroup,
+  useDashboardBreadcrumbName,
+} from "@/components/dashboard/custom-dashboards/sidebar-group";
 import { GlobalPerceptionSearch } from "@/components/dashboard/search/global-search";
 import { DashboardHeaderControls } from "@/components/dashboard/shell/dashboard-header-controls";
 import { DashboardQueryProvider } from "@/components/dashboard/shell/dashboard-query-provider";
 import { SidebarFooterMenus } from "@/components/dashboard/shell/sidebar-footer-menus";
 import { SidebarMenuStage } from "@/components/dashboard/shell/sidebar-menu-stage";
 import { SidebarSiteDetails } from "@/components/dashboard/shell/sidebar-site-details";
-import { useAccountTimeZonePreference } from "@/components/time-zone-provider";
+import { useAccountPreferencesFromUser } from "@/components/time-zone-provider";
+import { APP_WEBSITE_URL } from "@/lib/constants";
 import { canManageTeam } from "@/lib/dashboard/permissions";
 import {
   parseFilterDocumentFromSearchParams,
   type TimeWindow,
 } from "@/lib/dashboard/query-state";
 import { buildTeamSections } from "@/lib/dashboard/team-sections";
-import { requestAdminService } from "@/lib/dashboard-api/client/admin-service";
 import {
   type SessionTeamGroups,
-  type SiteData,
   type TeamData,
 } from "@/lib/dashboard-api/client/edge";
 import {
@@ -71,7 +79,10 @@ import {
   type SiteOverviewMetric,
   type SiteSearchSection,
 } from "@/lib/perception-search/core";
-import { setPerceptionAuthorization } from "@/lib/perception-search/runtime";
+import {
+  rememberCurrentPerceptionNavigation,
+  setPerceptionAuthorization,
+} from "@/lib/perception-search/runtime";
 import { buildOverviewMetricsLabels } from "@/lib/product-ui-labels/overview";
 import Link from "@/lib/router";
 import { usePathname, useSearchParams } from "@/lib/router";
@@ -81,6 +92,12 @@ import type {
   SidebarSite,
   TeamSectionNavItem,
 } from "./dashboard-shell/navigation";
+
+const sidebarTrailingIconClass =
+  "absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground group-data-[collapsible=icon]:hidden";
+
+import type { DeferredSidebarTeamSnapshot } from "@/lib/dashboard/team-dashboard-query";
+
 import {
   analyticsTabLabel,
   buildSitePath,
@@ -88,13 +105,13 @@ import {
   getTeamRoleIcon,
   getTeamRoleLabel,
   getTeamSectionIcon,
+  isWorkspaceSiteSection,
   normalizeLocalePath,
   parseActiveTeamSlugFromPath,
   parseSidebarRouteState,
-  SIDEBAR_COLLAPSE_MARGIN_CLASS,
+  rememberWorkspaceSite,
   SIDEBAR_COLLAPSE_SECTION_CLASS,
   SIDEBAR_COLLAPSE_SEPARATOR_CLASS,
-  toSidebarSite,
   VALID_ANALYTICS_SECTIONS,
 } from "./dashboard-shell/navigation";
 interface DashboardShellProps {
@@ -118,6 +135,8 @@ interface DashboardShellProps {
   teamSections?: TeamSectionNavItem[];
   managementSections?: TeamSectionNavItem[];
   initialQueryWindow?: TimeWindow;
+  deferredSidebarSnapshot?: DeferredSidebarTeamSnapshot | null;
+  navigationPending?: boolean;
   children: ReactNode;
 }
 export function DashboardShell({
@@ -129,17 +148,16 @@ export function DashboardShell({
   teamGroups,
   activeTeamSlug,
   authorizedActiveSite,
-  sites = [],
+  sites,
   unreadAttentionCount = 0,
   teamSections,
   managementSections,
   initialQueryWindow,
+  deferredSidebarSnapshot,
+  navigationPending,
   children,
 }: DashboardShellProps) {
-  useAccountTimeZonePreference(user.timeZone);
-  const [clientSitesByTeam, setClientSitesByTeam] = useState<
-    Record<string, SidebarSite[]>
-  >({});
+  useAccountPreferencesFromUser(user);
   const livePathname = usePathname() || pathname;
   const routeSearchParams = useSearchParams();
   const initialFilters = parseFilterDocumentFromSearchParams(routeSearchParams);
@@ -150,17 +168,17 @@ export function DashboardShell({
     ? teams.find((team) => team.slug === liveActiveTeamSlug)
     : undefined;
   const activeTeamId = activeTeam?.id || "";
-  const resolvedSites =
-    sites.length > 0
-      ? sites
-      : activeTeamId
-        ? (clientSitesByTeam[activeTeamId] ?? [])
-        : [];
-  const isSidebarSitesLoading = Boolean(
-    activeTeamId &&
-    sites.length === 0 &&
-    !Object.prototype.hasOwnProperty.call(clientSitesByTeam, activeTeamId),
+  // The matched team route is the authority for its site list. During a
+  // navigation the URL may advance before its context, so never issue a second
+  // request using a pathname-derived team or reuse another team's sites.
+  const resolvedSites = useMemo(
+    () =>
+      activeTeamSlug && activeTeamSlug === liveActiveTeamSlug
+        ? (sites ?? [])
+        : [],
+    [activeTeamSlug, liveActiveTeamSlug, sites],
   );
+  const isSidebarSitesLoading = Boolean(activeTeamId && sites === undefined);
   const resolvedTeamSections = useMemo(() => {
     if (teamSections) return teamSections;
     if (!liveActiveTeamSlug || !activeTeam) return undefined;
@@ -279,7 +297,74 @@ export function DashboardShell({
   const teamRootHref = liveActiveTeamSlug
     ? `/${locale}/app/${liveActiveTeamSlug}`
     : appRootHref;
-  const backToTeamLabel = messages.common.backToTeam;
+  const workspace = messages.workspace;
+  const helpLinks = [
+    {
+      label: workspace.documentation,
+      href: "https://insightflare.net/docs",
+      Icon: RiBookOpenLine,
+    },
+    {
+      label: workspace.apiReference,
+      href: "https://insightflare.net/docs/api",
+      Icon: RiCodeSSlashLine,
+    },
+    {
+      label: workspace.github,
+      href: "https://github.com/RavelloH/InsightFlare",
+      Icon: RiGithubLine,
+    },
+    {
+      label: workspace.feedback,
+      href: "https://github.com/RavelloH/InsightFlare/issues/new/choose",
+      Icon: RiFeedbackLine,
+    },
+  ];
+  const helpMenu = (
+    <>
+      <hr className="mx-2 border-sidebar-border" />
+      <SidebarGroup>
+        <SidebarGroupLabel>{workspace.help}</SidebarGroupLabel>
+        <SidebarGroupContent>
+          <SidebarMenu>
+            {helpLinks.map(({ label, href, Icon }) => (
+              <SidebarMenuItem key={href}>
+                <SidebarMenuButton
+                  asChild
+                  tooltip={label}
+                  className="relative pr-8"
+                >
+                  <a href={href} target="_blank" rel="noopener noreferrer">
+                    <Icon />
+                    <RiArrowRightUpLine
+                      aria-hidden="true"
+                      className={sidebarTrailingIconClass}
+                    />
+                    <span>{label}</span>
+                  </a>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            ))}
+          </SidebarMenu>
+        </SidebarGroupContent>
+      </SidebarGroup>
+    </>
+  );
+  const isWorkspace = livePathname.replace(/\/$/, "") === appRootHref;
+  const isCustomDashboardRoute = Boolean(routeState.activeDashboardId);
+  // Creating a dashboard reads no analytics: range/filter controls would
+  // have nothing to apply to.
+  const isNewDashboardRoute = routeState.activeDashboardId === "new";
+  const activeDashboardName = useDashboardBreadcrumbName({
+    userId: user.id,
+    teamId: routeState.mode === "team" ? activeTeamId || null : null,
+    dashboardId: routeState.activeDashboardId,
+    createLabel: workspace.newDashboard,
+  });
+  const backLabel =
+    routeState.mode === "site"
+      ? messages.common.backToTeam
+      : workspace.backToWorkspace;
   const activeTeamName = liveActiveTeamSlug
     ? activeTeam?.name || liveActiveTeamSlug
     : "";
@@ -355,10 +440,54 @@ export function DashboardShell({
       requestObservationBase,
     ],
   );
+  const isSystemPerformanceRoute = Boolean(
+    !liveActiveTeamSlug &&
+    normalizeLocalePath(livePathname) === "/app/manage/system-performance",
+  );
+  const systemPerformanceBase = `/${locale}/app/manage/system-performance`;
+  const systemPerformanceTabs = messages.systemPerformance.tabs;
+  const systemPerformanceSections = useMemo<
+    Array<{
+      key: AnalyticsNavKey;
+      href: string;
+      label: string;
+      queryKey: string;
+      queryValue: string;
+      queryDefault?: boolean;
+    }>
+  >(() => {
+    if (!isSystemPerformanceRoute) return [];
+    const tab = (
+      key: AnalyticsNavKey,
+      value: string,
+      label: string,
+      queryDefault = false,
+    ) => ({
+      key,
+      href: queryDefault
+        ? systemPerformanceBase
+        : `${systemPerformanceBase}?perfTab=${value}`,
+      label,
+      queryKey: "perfTab",
+      queryValue: value,
+      queryDefault,
+    });
+    return [
+      tab("perf-overview", "overview", systemPerformanceTabs.overview, true),
+      tab("perf-hotspots", "hotspots", systemPerformanceTabs.hotspots),
+      tab("perf-errors", "errors", systemPerformanceTabs.errors),
+      tab("perf-samples", "samples", systemPerformanceTabs.samples),
+      tab("perf-do", "do", systemPerformanceTabs.durableObjects),
+    ];
+  }, [isSystemPerformanceRoute, systemPerformanceBase, systemPerformanceTabs]);
   const topbarSections =
     analyticsSections.length > 0
       ? analyticsSections
-      : requestObservationSections;
+      : requestObservationSections.length > 0
+        ? requestObservationSections
+        : systemPerformanceSections;
+  const isAdminObservabilityRoute =
+    isRequestObservationRoute || isSystemPerformanceRoute;
   const isGeoRoute = Boolean(
     hasActiveSite && activeSiteBase && mainSiteSection === "geo",
   );
@@ -384,7 +513,7 @@ export function DashboardShell({
       : "mx-auto min-w-0 w-full max-w-[1400px] p-4 md:p-6";
   const mobileCurrentLevelName = hasActiveSite
     ? activeSiteName
-    : activeTeamName || messages.appName;
+    : activeDashboardName || activeTeamName || messages.appName;
   const teamOptions = useMemo(
     () =>
       teams.map((team) => ({
@@ -599,8 +728,43 @@ export function DashboardShell({
     activeSiteName,
     authorizedActiveSite,
     resolvedActiveSiteSlug,
+    liveActiveTeamSlug,
     appRootHref,
     messages,
+  ]);
+
+  useLayoutEffect(() => {
+    rememberCurrentPerceptionNavigation(mainSiteSection || "overview");
+  }, [user.id, activeTeamId, activeSiteId, mainSiteSection]);
+
+  const recentSiteId = authorizedActiveSite?.id;
+  const recentSiteSlug = authorizedActiveSite?.slug;
+  const recentSiteName = authorizedActiveSite?.name;
+  useEffect(() => {
+    if (
+      !hasActiveSite ||
+      !activeTeamId ||
+      !recentSiteId ||
+      !recentSiteSlug ||
+      !recentSiteName
+    )
+      return;
+    if (!isWorkspaceSiteSection(mainSiteSection)) return;
+    rememberWorkspaceSite(user.id, {
+      teamId: activeTeamId,
+      siteId: recentSiteId,
+      siteSlug: recentSiteSlug,
+      name: recentSiteName,
+      section: mainSiteSection,
+    });
+  }, [
+    hasActiveSite,
+    activeTeamId,
+    recentSiteId,
+    recentSiteSlug,
+    recentSiteName,
+    mainSiteSection,
+    user.id,
   ]);
 
   const teamSelector = (
@@ -615,44 +779,25 @@ export function DashboardShell({
             activeTeamSlug={liveActiveTeamSlug}
           />
         ) : null}
-        <GlobalPerceptionSearch locale={locale} />
+        <GlobalPerceptionSearch
+          locale={locale}
+          messages={messages}
+          section={mainSiteSection || "overview"}
+          siteDomain={
+            resolvedSites.find((site) => site.id === activeSiteId)?.domain
+          }
+          siteName={activeSiteName ?? undefined}
+        />
       </SidebarGroupContent>
     </SidebarGroup>
   );
-  useEffect(() => {
-    if (!activeTeamId || sites.length > 0 || clientSitesByTeam[activeTeamId]) {
-      return;
-    }
-
-    let active = true;
-    requestAdminService<SiteData[]>("sites", {
-      params: { teamId: activeTeamId },
-    })
-      .then((nextSites) => {
-        if (!active) return;
-        setClientSitesByTeam((current) => ({
-          ...current,
-          [activeTeamId]: nextSites.map(toSidebarSite),
-        }));
-      })
-      .catch(() => {
-        if (!active) return;
-        setClientSitesByTeam((current) => ({
-          ...current,
-          [activeTeamId]: [],
-        }));
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [activeTeamId, clientSitesByTeam, sites.length]);
 
   return (
     <DashboardQueryProvider
       scopeKey={activeSiteId}
-      maxRangeDays={isRequestObservationRoute ? 90 : undefined}
+      maxRangeDays={isAdminObservabilityRoute ? 90 : undefined}
       initialWindow={initialQueryWindow}
+      navigationPending={navigationPending}
       initialFilters={initialFilters}
       initialScopePreference={initialScopePreference}
     >
@@ -661,8 +806,9 @@ export function DashboardShell({
           <Sidebar variant="inset" collapsible="icon">
             <SidebarHeader>
               <AppSidebarBrand
-                href="https://github.com/RavelloH/InsightFlare"
-                target="_black"
+                href={APP_WEBSITE_URL}
+                target="_blank"
+                rel="noopener noreferrer"
                 appName={messages.appName}
                 suffix={import.meta.env.VITE_DEMO_MODE === "1" ? "Demo" : "v1"}
               />
@@ -671,18 +817,22 @@ export function DashboardShell({
             <div className="shrink-0">
               {teamSelector}
 
-              {routeState.mode === "site" ? (
+              {routeState.mode !== "root" ? (
                 <>
                   <SidebarGroup>
                     <SidebarGroupContent>
-                      <SidebarMenu
-                        className={`mb-2 ${SIDEBAR_COLLAPSE_MARGIN_CLASS}`}
-                      >
+                      <SidebarMenu>
                         <SidebarMenuItem>
-                          <SidebarMenuButton asChild>
-                            <Link href={teamRootHref}>
+                          <SidebarMenuButton asChild tooltip={backLabel}>
+                            <Link
+                              href={
+                                routeState.mode === "site"
+                                  ? teamRootHref
+                                  : appRootHref
+                              }
+                            >
                               <RiArrowLeftLine />
-                              <span>{backToTeamLabel}</span>
+                              <span>{backLabel}</span>
                             </Link>
                           </SidebarMenuButton>
                         </SidebarMenuItem>
@@ -708,46 +858,137 @@ export function DashboardShell({
                   {routeState.mode === "root" ? (
                     <>
                       <SidebarGroup>
+                        <SidebarGroupContent>
+                          <SidebarMenu>
+                            <SidebarMenuItem>
+                              <SidebarMenuButton
+                                asChild
+                                isActive={isWorkspace}
+                                tooltip={workspace.title}
+                              >
+                                <Link
+                                  href={appRootHref}
+                                  aria-current={
+                                    isWorkspace ? "page" : undefined
+                                  }
+                                >
+                                  <RiDashboardLine />
+                                  <span>{workspace.title}</span>
+                                </Link>
+                              </SidebarMenuButton>
+                            </SidebarMenuItem>
+                          </SidebarMenu>
+                        </SidebarGroupContent>
+                      </SidebarGroup>
+                      {teams.length > 0 ? (
+                        <SidebarGroup>
+                          <SidebarGroupLabel>
+                            {messages.common.team}
+                          </SidebarGroupLabel>
+                          <SidebarGroupContent>
+                            <SidebarMenu>
+                              {teams.map((team) => {
+                                const RoleIcon = getTeamRoleIcon(
+                                  team.membershipRole,
+                                );
+                                const roleLabel = getTeamRoleLabel(
+                                  messages,
+                                  team.membershipRole,
+                                );
+                                return (
+                                  <SidebarMenuItem key={team.id}>
+                                    <SidebarMenuButton
+                                      asChild
+                                      tooltip={team.name}
+                                      className="relative pr-8"
+                                    >
+                                      <Link
+                                        href={`/${locale}/app/${team.slug}`}
+                                      >
+                                        <Tooltip>
+                                          <TooltipTrigger asChild>
+                                            <span
+                                              aria-label={roleLabel}
+                                              className={
+                                                team.membershipRole === "owner"
+                                                  ? "text-primary"
+                                                  : undefined
+                                              }
+                                            >
+                                              <RoleIcon aria-hidden="true" />
+                                            </span>
+                                          </TooltipTrigger>
+                                          <TooltipContent side="right">
+                                            {roleLabel}
+                                          </TooltipContent>
+                                        </Tooltip>
+                                        <RiArrowRightLine
+                                          aria-hidden="true"
+                                          className={sidebarTrailingIconClass}
+                                        />
+                                        <span>{team.name}</span>
+                                      </Link>
+                                    </SidebarMenuButton>
+                                  </SidebarMenuItem>
+                                );
+                              })}
+                            </SidebarMenu>
+                          </SidebarGroupContent>
+                        </SidebarGroup>
+                      ) : null}
+
+                      <CustomDashboardsSidebarGroup
+                        label={workspace.personalDashboards}
+                        createLabel={workspace.newDashboard}
+                        messages={messages}
+                        userId={user.id}
+                        teamId={null}
+                        hrefFor={(id) => `${appRootHref}/dashboards/${id}`}
+                        activeDashboardId={routeState.activeDashboardId}
+                      />
+                      <SidebarGroup>
                         <SidebarGroupLabel>
-                          {messages.common.team}
+                          {workspace.personal}
                         </SidebarGroupLabel>
                         <SidebarGroupContent>
                           <SidebarMenu>
-                            {teams.map((team) => {
-                              const RoleIcon = getTeamRoleIcon(
-                                team.membershipRole,
-                              );
-                              const roleLabel = getTeamRoleLabel(
-                                messages,
-                                team.membershipRole,
-                              );
-                              return (
-                                <SidebarMenuItem key={team.id}>
-                                  <SidebarMenuButton asChild>
-                                    <Link href={`/${locale}/app/${team.slug}`}>
-                                      <Tooltip>
-                                        <TooltipTrigger asChild>
-                                          <span
-                                            aria-label={roleLabel}
-                                            className={
-                                              team.membershipRole === "owner"
-                                                ? "text-primary"
-                                                : undefined
-                                            }
-                                          >
-                                            <RoleIcon aria-hidden="true" />
-                                          </span>
-                                        </TooltipTrigger>
-                                        <TooltipContent side="right">
-                                          {roleLabel}
-                                        </TooltipContent>
-                                      </Tooltip>
-                                      <span>{team.name}</span>
-                                    </Link>
-                                  </SidebarMenuButton>
-                                </SidebarMenuItem>
-                              );
-                            })}
+                            <SidebarMenuItem>
+                              <SidebarMenuButton
+                                asChild
+                                isActive={
+                                  routeState.activeRootSectionKey === "inbox"
+                                }
+                                tooltip={messages.notificationCenter.title}
+                              >
+                                <Link href={notificationsHref}>
+                                  <RiNotification3Line />
+                                  <span>
+                                    {messages.notificationCenter.title}
+                                  </span>
+                                  {unreadAttentionCount > 0 ? (
+                                    <span className="ml-auto text-xs tabular-nums text-primary">
+                                      {unreadAttentionCount > 99
+                                        ? "99+"
+                                        : unreadAttentionCount}
+                                    </span>
+                                  ) : null}
+                                </Link>
+                              </SidebarMenuButton>
+                            </SidebarMenuItem>
+                            <SidebarMenuItem>
+                              <SidebarMenuButton
+                                asChild
+                                isActive={
+                                  routeState.activeRootSectionKey === "account"
+                                }
+                                tooltip={messages.accountSettings.title}
+                              >
+                                <Link href={accountHref}>
+                                  <RiSettings3Line />
+                                  <span>{messages.accountSettings.title}</span>
+                                </Link>
+                              </SidebarMenuButton>
+                            </SidebarMenuItem>
                           </SidebarMenu>
                         </SidebarGroupContent>
                       </SidebarGroup>
@@ -759,7 +1000,7 @@ export function DashboardShell({
                           />
                           <SidebarGroup>
                             <SidebarGroupLabel>
-                              {messages.common.management}
+                              {workspace.systemManagement}
                             </SidebarGroupLabel>
                             <SidebarGroupContent>
                               <SidebarMenu>
@@ -789,6 +1030,7 @@ export function DashboardShell({
                           </SidebarGroup>
                         </>
                       ) : null}
+                      {helpMenu}
                     </>
                   ) : (
                     <>
@@ -805,9 +1047,6 @@ export function DashboardShell({
                               <SidebarGroupContent>
                                 <SidebarMenu>
                                   {resolvedTeamSections?.map((item) => {
-                                    const isActive =
-                                      routeState.activeTeamSectionKey ===
-                                      item.key;
                                     const SectionIcon = getTeamSectionIcon(
                                       item.key,
                                     );
@@ -815,7 +1054,11 @@ export function DashboardShell({
                                       <SidebarMenuItem key={item.key}>
                                         <SidebarMenuButton
                                           asChild
-                                          isActive={isActive}
+                                          isActive={
+                                            routeState.activeTeamSectionKey ===
+                                            item.key
+                                          }
+                                          tooltip={item.label}
                                         >
                                           <Link href={item.href}>
                                             <SectionIcon />
@@ -828,42 +1071,18 @@ export function DashboardShell({
                                 </SidebarMenu>
                               </SidebarGroupContent>
                             </SidebarGroup>
-
-                            {hasManagementSections ? (
-                              <>
-                                <SidebarSeparator
-                                  className={SIDEBAR_COLLAPSE_SEPARATOR_CLASS}
-                                />
-                                <SidebarGroup>
-                                  <SidebarGroupLabel>
-                                    {messages.common.management}
-                                  </SidebarGroupLabel>
-                                  <SidebarGroupContent>
-                                    <SidebarMenu>
-                                      {managementSections?.map((item) => {
-                                        const isActive =
-                                          routeState.activeManagementSectionKey ===
-                                          item.key;
-                                        const SectionIcon =
-                                          getManagementSectionIcon(item.key);
-                                        return (
-                                          <SidebarMenuItem key={item.key}>
-                                            <SidebarMenuButton
-                                              asChild
-                                              isActive={isActive}
-                                            >
-                                              <Link href={item.href}>
-                                                <SectionIcon />
-                                                <span>{item.label}</span>
-                                              </Link>
-                                            </SidebarMenuButton>
-                                          </SidebarMenuItem>
-                                        );
-                                      })}
-                                    </SidebarMenu>
-                                  </SidebarGroupContent>
-                                </SidebarGroup>
-                              </>
+                            {activeTeamId && liveActiveTeamSlug ? (
+                              <CustomDashboardsSidebarGroup
+                                label={workspace.teamDashboards}
+                                createLabel={workspace.newDashboard}
+                                messages={messages}
+                                userId={user.id}
+                                teamId={activeTeamId}
+                                hrefFor={(id) =>
+                                  `${appRootHref}/${liveActiveTeamSlug}/dashboards/${id}`
+                                }
+                                activeDashboardId={routeState.activeDashboardId}
+                              />
                             ) : null}
                           </>
                         ) : (
@@ -880,6 +1099,7 @@ export function DashboardShell({
                                   activeSiteSlug={resolvedActiveSiteSlug}
                                   currentSection={currentAnalyticsSection}
                                   sites={sidebarSites}
+                                  deferredSnapshot={deferredSidebarSnapshot}
                                   loading={isSidebarSitesLoading}
                                   loadingLabel={messages.common.loading}
                                   labels={sidebarLabels}
@@ -888,6 +1108,7 @@ export function DashboardShell({
                             </SidebarGroup>
                           </>
                         )}
+                        {routeState.mode === "team" ? helpMenu : null}
                       </SidebarMenuStage>
                     </>
                   )}
@@ -930,13 +1151,13 @@ export function DashboardShell({
                   <Breadcrumb className="hidden md:block">
                     <BreadcrumbList className="flex-nowrap">
                       <BreadcrumbItem className="min-w-0">
-                        {hasActiveSite ? (
+                        {hasActiveSite || activeDashboardName ? (
                           <BreadcrumbLink asChild>
                             <Link
                               href={teamRootHref}
                               className="block max-w-[28vw] truncate"
                             >
-                              {activeTeamName}
+                              {activeTeamName || messages.appName}
                             </Link>
                           </BreadcrumbLink>
                         ) : activeTeamName ? (
@@ -949,6 +1170,17 @@ export function DashboardShell({
                           </BreadcrumbPage>
                         )}
                       </BreadcrumbItem>
+
+                      {activeDashboardName ? (
+                        <>
+                          <BreadcrumbSeparator />
+                          <BreadcrumbItem className="min-w-0">
+                            <BreadcrumbPage className="block max-w-[28vw] truncate">
+                              {activeDashboardName}
+                            </BreadcrumbPage>
+                          </BreadcrumbItem>
+                        </>
+                      ) : null}
 
                       {hasActiveSite ? (
                         <>
@@ -970,14 +1202,24 @@ export function DashboardShell({
                     siteId={activeSiteId}
                     resolvedScope={dashboardFilterResolvedScope}
                     showControls={
-                      Boolean(liveActiveTeamSlug) || isRequestObservationRoute
+                      !isNewDashboardRoute &&
+                      (Boolean(liveActiveTeamSlug) ||
+                        isAdminObservabilityRoute ||
+                        isWorkspace ||
+                        isCustomDashboardRoute)
                     }
-                    showFilterSheet={hasActiveSite}
+                    // Dashboards filter across their bindings' own sources.
+                    showFilterSheet={hasActiveSite || isCustomDashboardRoute}
                     comparisonDisabled={
                       hasActiveSite && isComparisonDisabledRoute
                     }
                     filterDisabled={isRealtimeRoute}
-                    showRealtimeBadge={!isRequestObservationRoute}
+                    showRealtimeBadge={
+                      !isAdminObservabilityRoute && !isCustomDashboardRoute
+                    }
+                    realtimeHref={
+                      activeSiteBase ? `${activeSiteBase}/realtime` : undefined
+                    }
                   />
                 </div>
               </div>

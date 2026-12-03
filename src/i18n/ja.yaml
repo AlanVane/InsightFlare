@@ -233,6 +233,8 @@ conditionDescription:
   filterIsEmpty: "{field} は空"
   filterNotEmpty: "{field} は空ではない"
 filterBuilder:
+  valueLocale: "ja"
+  countrySearchPlaceholder: "国・地域名またはコードで検索"
   fieldGroups:
     advanced: 高度なフィルター
     page: ページ
@@ -384,7 +386,7 @@ filterBuilder:
   expression: フィルター式
   expressionPlaceholder: フィルター式...
   naturalLanguageDescription: 自然言語の説明
-  expressionInvalid: 式が無効です。クリックして構文ヘルプを確認してください。
+  expressionInvalid: "式が無効です。構文を確認してください。"
   expressionHelpTitle: フィルター式の構文
   expressionHelpDescription: 利用可能なフィールドと演算子は、現在のフィルター契約から動的に生成されます。
   expressionHelpSyntax: 構文
@@ -487,14 +489,241 @@ filterBuilder:
   savedFiltersLoading: 保存済みフィルターを取得中...
   noSavedFilter: 保存済みフィルターを使用しない
   systemPresets: システムプリセット
+  dslDiagnostics:
+    location: "{line}行、{column}列"
+    unknown: "式が無効です。構文とフィールドの型を確認してください。"
+    unterminated_string: "文字列の閉じ引用符がありません。"
+    invalid_string: "文字列の形式が無効です。引用符とエスケープを確認してください。"
+    invalid_number: "有効な有限の数値を入力してください。"
+    invalid_token: "この文字は式の構文で使用できません。"
+    unexpected_token: "式の末尾に不要な内容があります。"
+    expected_identifier: "ここにはフィールド名または演算子が必要です。"
+    missing_closing_parenthesis: "閉じ括弧「)」がありません。"
+    missing_payload_parenthesis: "閉じ括弧「)」がありません。"
+    unknown_operator: "この演算子はサポートされていません。"
+    invalid_operator: "この演算子はサポートされていません。"
+    missing_selector_brace: "集合セレクターの閉じ波括弧「}」がありません。"
+    expected_payload_path: '有効な JSON ポインター（例："/metadata/value"）を指定してください。'
+    invalid_json_path: '有効な JSON ポインター（例："/metadata/value"）を指定してください。'
+    explicit_projection_required: "集合のメンバーは「->」で投影してください。"
+    collection_member_requires_projection: "集合のメンバーは「->」で投影してください。"
+    expected_target: "ここにはフィールドや集合などの有効な対象が必要です。"
+    invalid_target: "ここにはフィールドや集合などの有効な対象が必要です。"
+    invalid_member: "このメンバーは現在のエンティティまたはコンテキストで使用できません。"
+    invalid_context_member: "このメンバーは現在のエンティティまたはコンテキストで使用できません。"
+    unknown_context_intrinsic: "このコンテキスト値は無効か、ここでは使用できません。"
+    invalid_context_intrinsic: "このコンテキスト値は無効か、ここでは使用できません。"
+    invalid_context_intrinsic_condition: "このコンテキスト値は無効か、ここでは使用できません。"
+    invalid_context_root: "このコンテキスト値は無効か、ここでは使用できません。"
+    invalid_context_intrinsic_arguments: "関数の引数が正しくありません。個数と括弧を確認してください。"
+    invalid_occurrence_time_arguments: "関数の引数が正しくありません。個数と括弧を確認してください。"
+    unexpected_argument: "関数の引数が正しくありません。個数と括弧を確認してください。"
+    missing_argument: "関数の引数が正しくありません。個数と括弧を確認してください。"
+    invalid_sequence_gap: "ステップ間隔には昇順の正整数インデックスが2つ必要です。"
+    expected_sequence_steps: "シーケンスには少なくとも2つの有効なステップのリストが必要です。"
+    invalid_sequence: "シーケンスには少なくとも2つの有効なステップのリストが必要です。"
+    expected_argument_separator: "引数の間にコンマがありません。"
+    expected_duration_range: "時間ウィンドウには [0d, 7d] など2つの有効な期間境界が必要です。"
+    invalid_window: "時間ウィンドウには [0d, 7d] など2つの有効な期間境界が必要です。"
+    invalid_index: "インデックスを確認してください。n 番目の指定には正整数が必要です。"
+    unexpected_index: "インデックスを確認してください。n 番目の指定には正整数が必要です。"
+    unknown_function: "この関数または計算方法はサポートされていません。"
+    invalid_reducer: "この関数または計算方法はサポートされていません。"
+    invalid_arithmetic: "この関数または計算方法はサポートされていません。"
+    expected_duration: "7d や 30m などの有効な期間が必要です。"
+    invalid_duration: "7d や 30m などの有効な期間が必要です。"
+    invalid_temporal_literal: "7d や 30m などの有効な期間が必要です。"
+    missing_list_bracket: "閉じ角括弧「]」がありません。"
+    invalid_range: "範囲には2つの有効な境界値が必要です。"
+    expected_value: "ここには比較値が必要です。"
+    missing_value: "ここには比較値が必要です。"
+    unknown_field: "不明なフィールドです。使用可能なフィールドを確認してください。"
+    invalid_field: "不明なフィールドです。使用可能なフィールドを確認してください。"
+    field_not_allowed: "現在のアクセス権限ではこのフィールドを使用できません。"
+    operator_not_allowed: "この演算子はフィールドまたは値の型に適合しません。"
+    operator_type_mismatch: "この演算子はフィールドまたは値の型に適合しません。"
+    invalid_boolean: "真偽値 true または false を入力してください。"
+    invalid_date: "日付または時刻の式が無効か、現在の時間コンテキストに適合しません。"
+    invalid_datetime: "日付または時刻の式が無効か、現在の時間コンテキストに適合しません。"
+    invalid_time_anchor: "日付または時刻の式が無効か、現在の時間コンテキストに適合しません。"
+    invalid_time_scope: "日付または時刻の式が無効か、現在の時間コンテキストに適合しません。"
+    invalid_condition_value: "比較値の形式または型が対象に適合しません。"
+    invalid_canonical_value: "比較値の形式または型が対象に適合しません。"
+    invalid_value: "比較値の形式または型が対象に適合しません。"
+    invalid_scalar: "比較値の形式または型が対象に適合しません。"
+    condition_type_mismatch: "比較値の形式または型が対象に適合しません。"
+    invalid_set: "互換性のある値の空でないリストを指定してください。"
+    heterogeneous_set_values: "互換性のある値の空でないリストを指定してください。"
+    reversed_range: "下限は上限を超えないようにしてください。"
+    null_requires_unary_operator: "null の判定には isNull または notNull を使用してください。"
+    unexpected_value: "この演算子には比較値が不要です。"
+    number_above_maximum: "数値がフィールドの上限を超えています。"
+    number_below_minimum: "数値がフィールドの下限を下回っています。"
+    number_not_on_step: "数値がフィールドの指定された刻みに合っていません。"
+    too_deep: "式の入れ子が深すぎます。構造を簡略化してください。"
+    too_many_conditions: "式が条件、グループ、またはリストの上限を超えています。"
+    too_many_groups: "式が条件、グループ、またはリストの上限を超えています。"
+    too_many_set_values: "式が条件、グループ、またはリストの上限を超えています。"
+    invalid_limit: "式が条件、グループ、またはリストの上限を超えています。"
+    value_too_long: "比較値が長すぎます。"
+    invalid_entity_root: "このエンティティ集合は無効か使用できません。"
+    invalid_group: "式が不完全です。条件とグループを確認してください。"
+    invalid_expression: "式が不完全です。条件とグループを確認してください。"
+    missing_child: "式が不完全です。条件とグループを確認してください。"
+    missing_predicate: "式が不完全です。条件とグループを確認してください。"
+    missing_root: "式が不完全です。条件とグループを確認してください。"
+    unsupported_version: "この式のバージョンはサポートされていません。"
+    arithmetic_type_mismatch: "算術演算には互換性のある数値が必要です。"
+    bucket_period_mismatch: "グループ化間隔には有効な正整数の暦期間が必要です。"
+    period_interval_mismatch: "グループ化間隔には有効な正整数の暦期間が必要です。"
+    bucket_type_mismatch: "時間バケットにはページまたはイベントの集合が必要です。"
+    calendar_offset_not_supported: "相対オフセットには月や年ではなく固定期間を使用してください。"
+    expected_collection: "ここには単一の値ではなく集合が必要です。"
+    expected_sequence: "ここには行動シーケンスが必要です。"
+    occurrence_time_type_mismatch: "有効なアクティビティ時刻または時間アンカーが必要です。"
+    window_anchor_type_mismatch: "有効なアクティビティ時刻または時間アンカーが必要です。"
+    opaque_bucket_value: "時間バケットは直接比較できません。対応する集約を使用してください。"
+    reducer_type_mismatch: "この集約は入力集合または値の型に適合しません。"
+    relation_requires_session_or_visitor_scope: "この関係フィルターにはセッションまたは訪問者スコープが必要です。"
+    same_value_type_mismatch: "ステップ間の共通値には互換性のある型とエンティティが必要です。"
+    same_value_entity_mismatch: "ステップ間の共通値には互換性のある型とエンティティが必要です。"
+    sequence_step_type_mismatch: "シーケンスのステップや除外にはページまたはイベントの集合が必要です。"
+    without_type_mismatch: "シーケンスのステップや除外にはページまたはイベントの集合が必要です。"
+    invalid_condition_entity_domain: "この条件はエンティティのスコープに適合しません。"
+  naturalDescription:
+    namedEvent: "名前が{name}のイベント"
+    singularUnits:
+      ms: "ミリ秒"
+      s: "秒"
+      m: "分"
+      h: "時間"
+      d: "日"
+      w: "週間"
+      mo: "か月"
+      y: "年"
+    all: "次の条件をすべて満たす：{items}"
+    any: "次の条件のうち少なくとも1つを満たす：{items}"
+    negate: "次の条件を満たさない：{description}"
+    separator: "；"
+    nested: "（{description}）"
+    page: "ページ閲覧"
+    event: "イベント"
+    session: "セッション"
+    visitor: "訪問者"
+    current: "現在の項目"
+    sequenceContext: "現在の行動シーケンス"
+    periodContext: "現在の期間"
+    bucketContext: "現在の時間バケット"
+    payload: "イベント属性「{path}」"
+    member: "{object}の{field}"
+    selector: "{collection}のうち次の条件を満たすもの（{predicate}）"
+    projection: "{collection}それぞれの{field}"
+    count: "{input}の件数"
+    countDistinct: "{input}の異なる値の数"
+    first: "{input}の最初の項目"
+    last: "{input}の最後の項目"
+    nth: "{input}の{index}番目の項目"
+    sum: "{input}の合計"
+    avg: "{input}の平均値"
+    min: "{input}の最小値"
+    max: "{input}の最大値"
+    add: "（{left}と{right}の和）"
+    sub: "（{left}から{right}を引いた値）"
+    mul: "（{left}と{right}の積）"
+    div: "（{left}を{right}で割った値）"
+    duration: "{amount}{unit}"
+    pixels: "{amount}ピクセル"
+    now: "現在時刻"
+    rangeStart: "クエリ期間の開始時刻"
+    rangeEnd: "クエリ期間の終了時刻"
+    before: "{anchor}の{duration}前"
+    after: "{anchor}の{duration}後"
+    occurrenceTime: "{input}の発生時刻"
+    span: "最初から最後のステップまでの時間"
+    gap: "ステップ{from}から{to}までの間隔"
+    same: "各ステップの{input}が同じ"
+    items: "各期間内の項目"
+    bucket: "{input}を{interval}ごとに分けた時間バケット"
+    periods: "{collection}を{interval}ごとに分けた期間"
+    window: "{anchor}からの相対時間が{start}〜{end}の範囲内の{collection}"
+    sequence: "順番に発生する行動（{steps}）"
+    step: "ステップ{index}：{activity}"
+    adjacent: "各ステップが連続する{sequence}"
+    without: "ステップ間に{excluded}がない{sequence}"
+    collectionExists: "{collection}が存在する"
+    collectionNotExists: "{collection}が存在しない"
+    trueValue: "はい"
+    falseValue: "いいえ"
+    nullValue: "空値"
+    namedPage: "パスが{path}のページ閲覧"
+    distinctProjection: "{collection}における異なる{field}の数"
+    periodCount: "期間ごとの項目数"
+    ago: "{duration}前"
+    fromNow: "{duration}後"
+    firstTime: "{collection}の初回発生時刻"
+    lastTime: "{collection}の直近の発生時刻"
+    relationSequence: "次の行動が順に発生した：{steps}"
+    thenSeparator: "、続いて"
+    relationConstraint: "{relation}；さらにシーケンスが次の条件を満たす：{predicate}"
+    relationAdjacent: "{relation}；ステップは連続している"
+    relationWithout: "{relation}；ステップ間に{excluded}は発生していない"
+    eventOccurred: "{collection}が発生した"
+    eventNotOccurred: "{collection}が発生していない"
+    pageOccurred: "{collection}が記録された"
+    pageNotOccurred: "{collection}の記録がない"
+    atLeast: "{field}が{value}以上"
+    atMost: "{field}が{value}以下"
+    exactly: "{field}がちょうど{value}"
+    moreThan: "{field}が{value}より多い"
+    fewerThan: "{field}が{value}未満"
+  dslEditor:
+    title: "DSL エディター"
+    description: "フィルター式を編集し、確定すると下書きが更新されます。"
+    help: "構文ヘルプ"
+    valid: "式は有効です"
+    confirm: "変更を確定"
+    lines: "行"
+    observationOnly: "このエディターでは高度な式を使用できません。"
+  filterLibrary:
+    choose: "フィルターを選択"
+    features: "DSL の機能"
+    title: "フィルターライブラリ"
+    description: "保存済みフィルターとシステムプリセットを閲覧し、DSL を確認して適用します。"
+    categories: "フィルターの分類"
+    all: "すべて"
+    personal: "個人"
+    team: "チーム"
+    search: "フィルターを検索…"
+    topic: "トピック"
+    allTopics: "すべてのトピック"
+    type: "式の種類"
+    allTypes: "すべての種類"
+    standard: "標準"
+    advanced: "高度"
+    scope: "スコープ"
+    allScopes: "すべてのスコープ"
+    auto: "自動"
+    currentMatch: "現在のフィルターと一致"
+    empty: "該当するフィルターがありません"
+    back: "戻る"
+    updated: "最終更新"
+    formatted: "整形"
+    original: "元の形式"
+    wrap: "折り返し"
+    copy: "コピー"
+    copied: "DSL をコピーしました"
+    copyFailed: "DSL をコピーできませんでした"
+    cancel: "キャンセル"
   systemPresetCategories:
-    acquisition: 獲得
-    device: デバイス
-    visitBehavior: 訪問行動
-    sessionEngagement: セッションエンゲージメント
-    visitorBehavior: 訪問者行動
-    performance: パフォーマンス
-    dataQuality: データ品質
+    acquisition: "流入"
+    device: "デバイスと環境"
+    pageContent: "ページとコンテンツ"
+    eventConversion: "イベントとコンバージョン"
+    sessionEngagement: "セッションとエンゲージメント"
+    visitorBehavior: "訪問者とリテンション"
+    userJourney: "ユーザージャーニー"
+    performance: "パフォーマンス"
+    dataQuality: "データ品質"
   systemPresetScopes:
     preserve: 現在のスコープを維持
     event: イベントスコープ
@@ -615,9 +844,237 @@ filterBuilder:
     slowFcp:
       name: FCP が遅い
       description: FCP が 1.8 秒を超える訪問です。
+    paidSearch:
+      name: "有料検索トラフィック"
+      description: "有料検索トラフィックに該当する現在のスコープのデータを抽出します。"
+    emailTraffic:
+      name: "メール流入"
+      description: "メール流入に該当する現在のスコープのデータを抽出します。"
+    campaignNoSource:
+      name: "キャンペーンの流入元タグなし"
+      description: "キャンペーンの流入元タグなしに該当するイベントまたはページ活動を抽出します。"
+    externalWithUtmMedium:
+      name: "メディアタグ付き外部参照セッション"
+      description: "メディアタグ付き外部参照セッションに該当するセッションを抽出します。"
+    multiReferrerVisitor:
+      name: "参照元ドメイン値が2種類以上の訪問者"
+      description: "参照元ドメイン値が2種類以上の訪問者に該当する訪問者を抽出します。"
+    multiCampaignVisitor:
+      name: "複数キャンペーンに接触した訪問者"
+      description: "複数キャンペーンに接触した訪問者に該当する訪問者を抽出します。"
+    mobileDesktopVisitor:
+      name: "モバイルとデスクトップの両方を使う訪問者"
+      description: "モバイルとデスクトップの両方を使う訪問者に該当する訪問者を抽出します。"
+    multiDeviceVisitor:
+      name: "複数デバイスタイプの訪問者"
+      description: "複数デバイスタイプの訪問者に該当する訪問者を抽出します。"
+    multiBrowserVisitor:
+      name: "複数ブラウザーを使う訪問者"
+      description: "複数ブラウザーを使う訪問者に該当する訪問者を抽出します。"
+    multiOsVisitor:
+      name: "複数OSを使う訪問者"
+      description: "複数OSを使う訪問者に該当する訪問者を抽出します。"
+    mobileLandscape:
+      name: "幅600超のモバイルアクセス"
+      description: "幅600超のモバイルアクセスに該当するイベントまたはページ活動を抽出します。"
+    multiLanguageVisitor:
+      name: "複数ブラウザー言語の訪問者"
+      description: "複数ブラウザー言語の訪問者に該当する訪問者を抽出します。"
+    distinctPagesSession:
+      name: "異なる4ページ以上を閲覧したセッション"
+      description: "異なる4ページ以上を閲覧したセッションに該当するセッションを抽出します。"
+    docsDeepSession:
+      name: "ドキュメントの深い閲覧（3回）"
+      description: "ドキュメントの深い閲覧（3回）に該当するセッションを抽出します。 分析例です。サイトのパス、イベント名、Payloadの属性、しきい値に合わせて調整してください。"
+    avgPageDuration:
+      name: "平均ページ滞在時間1分以上"
+      description: "平均ページ滞在時間1分以上に該当するセッションを抽出します。"
+    maxPageDuration:
+      name: "2分以上のページ閲覧があるセッション"
+      description: "2分以上のページ閲覧があるセッションに該当するセッションを抽出します。"
+    totalPageDuration:
+      name: "合計ページ滞在時間3分以上"
+      description: "合計ページ滞在時間3分以上に該当するセッションを抽出します。"
+    firstPricingPage:
+      name: "最初のページが料金ページ"
+      description: "最初のページが料金ページに該当するセッションを抽出します。 分析例です。サイトのパス、イベント名、Payloadの属性、しきい値に合わせて調整してください。 利用可能な活動履歴とクエリの時間範囲に基づき、必ずしも全期間を表しません。"
+    lastPricingPage:
+      name: "最後のページが料金ページ"
+      description: "最後のページが料金ページに該当するセッションを抽出します。 分析例です。サイトのパス、イベント名、Payloadの属性、しきい値に合わせて調整してください。 利用可能な活動履歴とクエリの時間範囲に基づき、必ずしも全期間を表しません。"
+    secondDocsPage:
+      name: "2回目のページ閲覧がドキュメント"
+      description: "2回目のページ閲覧がドキュメントに該当するセッションを抽出します。 分析例です。サイトのパス、イベント名、Payloadの属性、しきい値に合わせて調整してください。"
+    pageQueryActivity:
+      name: "クエリパラメーター付きページ"
+      description: "クエリパラメーター付きページに該当するイベントまたはページ活動を抽出します。"
+    multiHostname:
+      name: "複数ホスト名の訪問者"
+      description: "複数ホスト名の訪問者に該当する訪問者を抽出します。"
+    purchaseCount:
+      name: "リピート購入（2回以上）"
+      description: "リピート購入（2回以上）に該当する訪問者を抽出します。 分析例です。サイトのパス、イベント名、Payloadの属性、しきい値に合わせて調整してください。"
+    purchaseAmount:
+      name: "購入金額合計100以上"
+      description: "購入金額合計100以上に該当する訪問者を抽出します。 分析例です。サイトのパス、イベント名、Payloadの属性、しきい値に合わせて調整してください。"
+    avgPurchaseAmount:
+      name: "平均購入金額50以上"
+      description: "平均購入金額50以上に該当する訪問者を抽出します。 分析例です。サイトのパス、イベント名、Payloadの属性、しきい値に合わせて調整してください。"
+    distinctPurchasedSku:
+      name: "異なるSKUを3種類以上購入"
+      description: "異なるSKUを3種類以上購入に該当する訪問者を抽出します。 分析例です。サイトのパス、イベント名、Payloadの属性、しきい値に合わせて調整してください。"
+    morePurchasesThanRefunds:
+      name: "返金回数より購入回数が多い"
+      description: "返金回数より購入回数が多いに該当する訪問者を抽出します。 分析例です。サイトのパス、イベント名、Payloadの属性、しきい値に合わせて調整してください。"
+    eventNamesSession:
+      name: "異なるイベント名が3種類以上のセッション"
+      description: "異なるイベント名が3種類以上のセッションに該当するセッションを抽出します。"
+    eventWithPayload:
+      name: "ID属性があるイベント"
+      description: "ID属性があるイベントに該当するイベントまたはページ活動を抽出します。 分析例です。サイトのパス、イベント名、Payloadの属性、しきい値に合わせて調整してください。"
+    successfulEvent:
+      name: "success=trueのイベント"
+      description: "success=trueのイベントに該当するイベントまたはページ活動を抽出します。 分析例です。サイトのパス、イベント名、Payloadの属性、しきい値に合わせて調整してください。"
+    largeTransaction:
+      name: "1回の購入金額100以上"
+      description: "1回の購入金額100以上に該当するイベントまたはページ活動を抽出します。 分析例です。サイトのパス、イベント名、Payloadの属性、しきい値に合わせて調整してください。"
+    errorEvents:
+      name: "エラーイベントが複数回のセッション"
+      description: "エラーイベントが複数回のセッションに該当するセッションを抽出します。 分析例です。サイトのパス、イベント名、Payloadの属性、しきい値に合わせて調整してください。"
+    signupNoPurchase:
+      name: "登録したが未購入"
+      description: "登録したが未購入に該当する訪問者を抽出します。 分析例です。サイトのパス、イベント名、Payloadの属性、しきい値に合わせて調整してください。"
+    purchaseWithoutRefund:
+      name: "返金記録のない購入者"
+      description: "返金記録のない購入者に該当する訪問者を抽出します。 分析例です。サイトのパス、イベント名、Payloadの属性、しきい値に合わせて調整してください。"
+    pageAndEventSession:
+      name: "ページ閲覧とイベントの両方があるセッション"
+      description: "ページ閲覧とイベントの両方があるセッションに該当するセッションを抽出します。"
+    repeatedPathSession:
+      name: "同じパスを複数回閲覧"
+      description: "同じパスを複数回閲覧に該当するセッションを抽出します。"
+    eventHeavySession:
+      name: "ページ閲覧よりイベントが多いセッション"
+      description: "ページ閲覧よりイベントが多いセッションに該当するセッションを抽出します。"
+    longNoEventSession:
+      name: "長時間だがカスタムイベントのないセッション"
+      description: "長時間だがカスタムイベントのないセッションに該当するセッションを抽出します。"
+    shortDeepSession:
+      name: "1分未満で5ページ以上閲覧"
+      description: "1分未満で5ページ以上閲覧に該当するセッションを抽出します。"
+    highEventRatio:
+      name: "ページ閲覧1回あたりイベント2回以上"
+      description: "ページ閲覧1回あたりイベント2回以上に該当するセッションを抽出します。"
+    singlePageWithEvent:
+      name: "1ページ閲覧でイベントがあるセッション"
+      description: "1ページ閲覧でイベントがあるセッションに該当するセッションを抽出します。"
+    recentPageVisitor:
+      name: "直近7日以内にページ閲覧"
+      description: "直近7日以内にページ閲覧に該当する訪問者を抽出します。 利用可能な活動履歴とクエリの時間範囲に基づき、必ずしも全期間を表しません。"
+    inactivePageVisitor:
+      name: "最終ページ閲覧が30日より前"
+      description: "最終ページ閲覧が30日より前に該当する訪問者を抽出します。 利用可能な活動履歴とクエリの時間範囲に基づき、必ずしも全期間を表しません。"
+    activeFiveDays:
+      name: "5日以上の暦日で活動"
+      description: "5日以上の暦日で活動に該当する訪問者を抽出します。 利用可能な活動履歴とクエリの時間範囲に基づき、必ずしも全期間を表しません。"
+    activeThreeWeeks:
+      name: "週3回以上の閲覧がある週が3週以上"
+      description: "週3回以上の閲覧がある週が3週以上に該当する訪問者を抽出します。 利用可能な活動履歴とクエリの時間範囲に基づき、必ずしも全期間を表しません。"
+    weeklyBurst:
+      name: "週10回以上閲覧した週がある"
+      description: "週10回以上閲覧した週があるに該当する訪問者を抽出します。 利用可能な活動履歴とクエリの時間範囲に基づき、必ずしも全期間を表しません。"
+    monthActivity:
+      name: "2か月以上の暦月で活動"
+      description: "2か月以上の暦月で活動に該当する訪問者を抽出します。 利用可能な活動履歴とクエリの時間範囲に基づき、必ずしも全期間を表しません。"
+    longActivitySpan:
+      name: "ページ活動期間が30日以上"
+      description: "ページ活動期間が30日以上に該当する訪問者を抽出します。 利用可能な活動履歴とクエリの時間範囲に基づき、必ずしも全期間を表しません。"
+    recentEventVisitor:
+      name: "直近7日以内にカスタムイベント"
+      description: "直近7日以内にカスタムイベントに該当する訪問者を抽出します。 利用可能な活動履歴とクエリの時間範囲に基づき、必ずしも全期間を表しません。"
+    recentFirstPage:
+      name: "範囲終了前7日以内の最初のページ閲覧"
+      description: "範囲終了前7日以内の最初のページ閲覧に該当する訪問者を抽出します。 利用可能な活動履歴とクエリの時間範囲に基づき、必ずしも全期間を表しません。"
+    signupToPurchase14d:
+      name: "登録後14日以内に購入"
+      description: "登録後14日以内に購入に該当する訪問者を抽出します。 分析例です。サイトのパス、イベント名、Payloadの属性、しきい値に合わせて調整してください。 利用可能な活動履歴とクエリの時間範囲に基づき、必ずしも全期間を表しません。"
+    pricingAdjacentPurchase:
+      name: "料金ページの直後に購入"
+      description: "料金ページの直後に購入に該当するセッションを抽出します。 分析例です。サイトのパス、イベント名、Payloadの属性、しきい値に合わせて調整してください。 利用可能な活動履歴とクエリの時間範囲に基づき、必ずしも全期間を表しません。"
+    signupPurchaseNoCancel:
+      name: "登録から7日以内の購入（途中キャンセルなし）"
+      description: "登録から7日以内の購入（途中キャンセルなし）に該当する訪問者を抽出します。 分析例です。サイトのパス、イベント名、Payloadの属性、しきい値に合わせて調整してください。 利用可能な活動履歴とクエリの時間範囲に基づき、必ずしも全期間を表しません。"
+    sameProductPurchase:
+      name: "閲覧後7日以内に同じ商品を購入"
+      description: "閲覧後7日以内に同じ商品を購入に該当する訪問者を抽出します。 分析例です。サイトのパス、イベント名、Payloadの属性、しきい値に合わせて調整してください。 利用可能な活動履歴とクエリの時間範囲に基づき、必ずしも全期間を表しません。"
+    purchaseNoRefundWindow:
+      name: "最初の購入後1週間以内に返金なし"
+      description: "最初の購入後1週間以内に返金なしに該当する訪問者を抽出します。 分析例です。サイトのパス、イベント名、Payloadの属性、しきい値に合わせて調整してください。 利用可能な活動履歴とクエリの時間範囲に基づき、必ずしも全期間を表しません。"
+    homeDocsJourney:
+      name: "ホームページからドキュメントへ"
+      description: "ホームページからドキュメントへに該当するセッションを抽出します。 分析例です。サイトのパス、イベント名、Payloadの属性、しきい値に合わせて調整してください。 利用可能な活動履歴とクエリの時間範囲に基づき、必ずしも全期間を表しません。"
+    docsPricingJourney:
+      name: "ドキュメントから料金ページへ"
+      description: "ドキュメントから料金ページへに該当するセッションを抽出します。 分析例です。サイトのパス、イベント名、Payloadの属性、しきい値に合わせて調整してください。 利用可能な活動履歴とクエリの時間範囲に基づき、必ずしも全期間を表しません。"
+    docsPricingQuick:
+      name: "5分以内にドキュメントから料金ページへ"
+      description: "5分以内にドキュメントから料金ページへに該当するセッションを抽出します。 分析例です。サイトのパス、イベント名、Payloadの属性、しきい値に合わせて調整してください。 利用可能な活動履歴とクエリの時間範囲に基づき、必ずしも全期間を表しません。"
+    signupActivationPurchase:
+      name: "登録・有効化・購入の3ステップ"
+      description: "登録・有効化・購入の3ステップに該当する訪問者を抽出します。 分析例です。サイトのパス、イベント名、Payloadの属性、しきい値に合わせて調整してください。 利用可能な活動履歴とクエリの時間範囲に基づき、必ずしも全期間を表しません。"
+    cartPurchaseJourney:
+      name: "カート追加後に購入"
+      description: "カート追加後に購入に該当するセッションを抽出します。 分析例です。サイトのパス、イベント名、Payloadの属性、しきい値に合わせて調整してください。 利用可能な活動履歴とクエリの時間範囲に基づき、必ずしも全期間を表しません。"
+    signupLaterVisit:
+      name: "登録1～7日後にページ閲覧"
+      description: "登録1～7日後にページ閲覧に該当する訪問者を抽出します。 分析例です。サイトのパス、イベント名、Payloadの属性、しきい値に合わせて調整してください。 利用可能な活動履歴とクエリの時間範囲に基づき、必ずしも全期間を表しません。"
+    purchaseFollowup:
+      name: "初回購入1～30日後に再購入"
+      description: "初回購入1～30日後に再購入に該当する訪問者を抽出します。 分析例です。サイトのパス、イベント名、Payloadの属性、しきい値に合わせて調整してください。 利用可能な活動履歴とクエリの時間範囲に基づき、必ずしも全期間を表しません。"
+    slowPagesSession:
+      name: "LCPが遅いページを複数閲覧"
+      description: "LCPが遅いページを複数閲覧に該当するセッションを抽出します。"
+    avgLcpSession:
+      name: "平均LCPが2.5秒超のセッション"
+      description: "平均LCPが2.5秒超のセッションに該当するセッションを抽出します。"
+    worstInpSession:
+      name: "INPが500ms超のセッション"
+      description: "INPが500ms超のセッションに該当するセッションを抽出します。"
+    avgClsSession:
+      name: "平均CLSが0.1超のセッション"
+      description: "平均CLSが0.1超のセッションに該当するセッションを抽出します。"
+    severalSlowTtfb:
+      name: "TTFBが遅いページ2回以上"
+      description: "TTFBが遅いページ2回以上に該当するセッションを抽出します。"
+    goodMeasuredVitals:
+      name: "計測済みCore Web Vitals 3項目が良好"
+      description: "計測済みCore Web Vitals 3項目が良好に該当するイベントまたはページ活動を抽出します。"
+    mobileSlowLcp:
+      name: "モバイルの遅いLCP"
+      description: "モバイルの遅いLCPに該当するイベントまたはページ活動を抽出します。"
+    emptyPageTitle:
+      name: "空のページタイトルを含むセッション"
+      description: "空のページタイトルを含むセッションに該当するセッションを抽出します。"
+    eventOnlySession:
+      name: "イベントのみでページ閲覧のないセッション"
+      description: "イベントのみでページ閲覧のないセッションに該当するセッションを抽出します。"
+    missingPerformance:
+      name: "Core Web Vitalsがすべて欠損"
+      description: "Core Web Vitalsがすべて欠損に該当するイベントまたはページ活動を抽出します。"
+    missingDevice:
+      name: "デバイスタイプまたはブラウザーが欠損"
+      description: "デバイスタイプまたはブラウザーが欠損に該当するイベントまたはページ活動を抽出します。"
+    missingCampaignMedium:
+      name: "キャンペーンあり・メディア欠損"
+      description: "キャンペーンあり・メディア欠損に該当するイベントまたはページ活動を抽出します。"
+    missingPayloadAmount:
+      name: "購入イベントに金額属性がない"
+      description: "購入イベントに金額属性がないに該当するイベントまたはページ活動を抽出します。 分析例です。サイトのパス、イベント名、Payloadの属性、しきい値に合わせて調整してください。"
+    countryChanges:
+      name: "複数の国が記録された訪問者"
+      description: "複数の国が記録された訪問者に該当する訪問者を抽出します。"
   savedFiltersPersonal: 個人用フィルター
   savedFiltersTeam: チームのフィルター
-  savedFiltersAuthor: "作成者: {name}"
+  savedFiltersAuthor: "所有者: {name}"
   savedFiltersPrivate: 個人用
   savedFiltersTeamShared: チームと共有済み
   saveThisFilter: このフィルターを保存
@@ -636,12 +1093,14 @@ filterBuilder:
   savedFilterVisibility: 公開範囲
   savedFilterVisibilityPrivate: 自分のみ
   savedFilterVisibilityTeam: チームと共有
+  savedFilterVisibilityTeamHint: 名前・説明・条件がチームメンバーに表示され、以降の変更も共有されます。
   savedFilterCreateDescription: 現在のフィルター式を保存して、あとで再び適用できます。
   savedFilterManageDescription: このフィルターの基本情報を更新するか、条件の編集を開始します。
   editSavedFilter: このフィルターを編集
   deleteSavedFilter: このフィルターを削除
   deleteSavedFilterTitle: このフィルターを削除しますか？
   deleteSavedFilterDescription: この操作は取り消せません。チームメンバーも使用できなくなります。
+  deleteSharedSavedFilterDescription: "{name} がチームと共有したフィルターです。この操作は取り消せません。チームメンバーも使用できなくなります。"
   savedFilterCancel: キャンセル
   savedFilterSave: 保存
   savedFilterSaving: 保存中...
@@ -658,6 +1117,57 @@ filterBuilder:
   addGroup: グループを追加
   invalid: 適用する前に、すべての条件を入力してください。
 realtime:
+  listVisitorsActivity: "{count} 人の訪問者に新しいアクティビティ"
+  listSessionsActivity: "{count} 件のセッションに新しいアクティビティ"
+  listEventsActivity: "新しいイベントを {count} 件受信しました"
+  listActivityUnknown: "新しいアクティビティがある可能性があります"
+  listRefresh: "更新"
+  listRefreshing: "更新中…"
+  listRefreshError: "更新に失敗しました。現在の一覧を保持しました。"
+  panelTitle: "リアルタイム状態"
+  panelDescription: "現在オンラインの訪問者とサイト全体のリアルタイム活動を表示します。"
+  panelVisitors30m: "直近30分の訪問者"
+  panelViews30m: "直近30分の閲覧数"
+  presenceUnavailable: "受信したアクティビティ記録から現在のオンライン人数を確認できません。"
+  retentionLimited: "ローカルのリアルタイム活動記録が上限に達しました。最近のログは閲覧でき、影響を受けた統計は対象期間のデータがそろうと再開します。"
+  snapshotLimited: "初期アクティビティのスナップショットがリソース上限を超えました。最近のログは閲覧できますが、完全なリアルタイム統計は一時的に利用できません。"
+  panelViewsTrend: "分ごとの閲覧数 · 直近30分"
+  panelOpenRealtime: "リアルタイム分析を開く"
+  panelOnlineVisitors: "オンラインの訪問者"
+  panelOnlineEmpty: "直近5分間にオンラインの訪問者はいません。"
+  panelBreakdownPages: "ページ"
+  panelBreakdownSources: "参照元"
+  panelBreakdownCountries: "国・地域"
+  panelBreakdownDevices: "デバイス"
+  panelBreakdownVisitors: "オンライン"
+  panelEntry: "入口"
+  panelSessionViews: "{count} 回閲覧"
+  panelSessionEvents: "{count} 件のイベント"
+  panelShowMore: "さらに表示"
+  panelTrendStart: "30分前"
+  panelTrendEnd: "現在"
+  liveDashboardTitle: "ライブダッシュボード"
+  liveStatusLive: "更新中"
+  liveStatusOff: "オフ"
+  liveStatusConnecting: "接続中"
+  liveStatusRecovering: "復旧中"
+  liveStatusLimited: "制限中"
+  liveStatusFailed: "接続失敗"
+  liveMessageLive: "このページのデータは訪問に合わせてリアルタイムに更新されます。"
+  liveMessageList: "新しいアクティビティがあると、リストの上部でお知らせします。"
+  liveMessageUnsupported: "このページはリアルタイム更新に対応していません。"
+  liveMessageFiltered: "フィルター適用中のため、データは自動更新されません。"
+  liveMessageComparison: "比較中はデータが自動更新されません。"
+  liveMessageRange: "選択した期間は進行中ではないため、データは自動更新されません。"
+  liveMessageSearch: "検索中は新しいアクティビティをお知らせしません。"
+  liveMessageConnecting: "ライブデータに接続しています。まもなく自動で更新が始まります。"
+  liveMessageReconnecting: "接続が切れました。再接続しています。復旧後にデータは自動で補完されるため、再読み込みは不要です。"
+  liveMessageFailed: "ライブデータに接続できません。ページを再読み込みしてください。"
+  liveMessageBusy: "現在アクセスが多いため、一時的にリアルタイム集計ができません。"
+  liveLastUpdate: "最終更新"
+  liveClearFilters: "フィルターをクリア"
+  liveCloseComparison: "比較をオフ"
+  liveViewToday: "今日を表示"
   title: リアルタイム
   subtitle: 直近 30 分間のトラフィックを確認します。
   logTitleSeparator: ":"
@@ -1659,6 +2169,21 @@ siteSettings:
     deleteFailed: サイトを削除できません。
     invalidInput: 有効なサイト名とドメインを入力してください。
 accountSettings:
+  displayPreferencesTitle: "アクセシブル表示"
+  displayPreferencesDescription: "コントラストとグラフの色を調整します。設定はアカウントに保存され、端末間で同期されます。"
+  adaptiveIconInversionLabel: "アイコンの自動反転"
+  adaptiveIconInversionDescription: "ダークモードで暗いアイコンを見やすく調整します。"
+  adaptiveIconInversionEnabled: "有効"
+  adaptiveIconInversionDisabled: "無効"
+  colorVisionLabel: "色覚サポート"
+  colorVisionAccessible: "色覚補助"
+  colorVisionDescription: "赤と緑の識別が難しい場合にデータや状態を区別しやすくします。"
+  contrastLabel: "コントラスト"
+  displaySystem: "システム設定に従う"
+  displayStandard: "標準"
+  contrastHigh: "強化"
+  displayPreferencesSaved: "表示設定を保存しました。"
+  displayPreferencesSaveFailed: "表示設定を保存できませんでした。"
   title: アカウント設定
   subtitle: 個人情報、ログインパスワード、ダッシュボードのタイムゾーンを管理します。
   profileTitle: 個人情報
@@ -2017,7 +2542,7 @@ teamManagement:
     ownerTransferFailed: 所有権を移譲できません。
     invalidTransferTarget: 新しい所有者を選択してください。
   sites:
-    title: サイトダッシュボード
+    title: サイト概要
     subtitle: このチーム内すべてのサイトを集計したトラフィックビューです。
     aggregateTitle: 総訪問数
     pagesPerSession: ページ / セッション
@@ -2351,6 +2876,7 @@ teamManagement:
     remove: メンバーを削除
     removeMemberAction: '"{target}" をメンバーから削除'
     removeMemberConfirm: '"{target}" をこのチームから削除しますか？直ちにアクセスできなくなります。'
+    removeMemberImpact: このチームの非公開フィルターまたはダッシュボード {deleted} 件は削除され、共有項目 {transferred} 件はチームオーナーに移管されます。
     noMembers: このチームにはメンバーがいません。
     invitesTitle: 招待リンクを作成
     invitesSubtitle: ユーザーは招待を承認した後にのみこのチームへ参加します。
@@ -2438,6 +2964,8 @@ managementPages:
     source: データソース
     loadFailed: リリース一覧を読み込めません。
     unknown: 不明
+    oneClickUpdate: ワンクリック更新
+    oneClickUpdateHint: InsightFlare Deploy で最新の公式ビルドに更新
   scheduledTasks:
     subtitle: システムのスケジュールタスクを表示・管理します。
     empty: スケジュールタスクはまだありません。
@@ -2531,7 +3059,7 @@ adminUsers:
   creating: 作成中...
   delete: 削除
   deleting: 削除中...
-  deleteConfirm: このユーザーアカウントを削除しますか？
+  deleteConfirm: このユーザーアカウントを削除しますか？非公開のフィルターとダッシュボードは削除され、共有項目は各チームのオーナーに移管されます。
   deleteSuccess: ユーザーを削除しました。
   deleteFailed: ユーザーを削除できません。
   generateResetLink: パスワードリセットリンクを生成
@@ -2857,93 +3385,202 @@ systemSettings:
   testFailed: テストメールを送信できません。
   loadFailed: メール設定を読み込めません。
 systemPerformance:
-  title: システムパフォーマンス
-  subtitle: Analytics Engine v2 の呼び出し記録を使用して、Worker と Durable Object の性能上のボトルネックとリソース消費を分析します。
-  refresh: 更新
-  loadFailed: システムパフォーマンスデータを読み込めません。
-  noData: この期間にシステムパフォーマンスデータはありません。
-  range15m: 過去 15 分
-  range1h: 過去 1 時間
-  range6h: 過去 6 時間
-  range24h: 過去 24 時間
-  totalEvents: 受理イベント
-  p95Latency: P95 推定遅延
-  p50Latency: P50
-  p75Latency: P75
-  p50Label: P50
-  p75Label: P75
-  p95Label: P95
-  dataFreshness: データ鮮度
-  noRecentWrite: 最近の書き込みなし
-  clockAnomalies: 時計 / 遅延異常
-  delayed: 遅延
-  future: 未来のタイムスタンプ
-  latencyPercentileTrend: 遅延パーセンタイル推移
-  latencyPercentileTrendDescription: 受信イベントの P50、P75、P95 推定遅延を表示します。
-  throughputTrend: 受理イベントスループット
-  throughputTrendDescription: 受信イベントのスループットを表示します。
-  visits: 訪問
-  customEvents: カスタムイベント
-  anomalyBucket: 異常分類
-  openVisitHealth: 未終了訪問バックログ
-  openVisitHealthDescription: leave、ルート変更、タイムアウト確定でまだ閉じられていない未終了行です。
-  open: 未終了
-  stale: 停滞
-  timedOut: タイムアウト
-  oldestOpen: 最古の未終了
-  latestActivity: 最新アクティビティ
-  latencySampleHealth: 遅延サンプルの健全性
-  latencySampleHealthDescription: 信頼イベントの遅延を表示します。
-  trustedSamples: 信頼サンプル
-  topSitesTitle: システム負荷上位サイト
-  topSitesDescription: 現在受信イベント数が最も多いサイトです。
-  events: イベント
-  avgLatency: 平均遅延
-  slowestEventsTitle: 推定最遅イベント
-  slowestEventsDescription: 選択期間で書き込み時刻とイベント時刻の正の差が最大の記録です。
-  eventTime: イベント時刻
-  serverTime: サーバー書き込み時刻
-  estimatedDelay: 推定遅延
-  doDiagnosticTitle: DO バッファ診断
-  doDiagnosticDescription: 各サイトの専用 Durable Object のデータ停滞状況を診断します。
-  doDiagnosticLoadFailed: DO 診断データを読み込めません。
-  doDiagnosticLoading: サイトごとに DO 状態を取得中…
-  doDiagnosticRun: DO 診断を実行
-  doDiagnosticEmpty: DO 状態はありません。
-  doDiagnosticUnreachable: 一部の DO に到達できません
-  doDiagnosticReachableSites: 到達可能 DO
-  doDiagnosticTotalSites: 総サイト数
-  doDiagnosticActiveAlarms: アクティブなアラームタイマー
-  doDiagnosticBufferedVisits: バッファ済み訪問
-  doDiagnosticOpenVisits: バッファ内未終了行
-  doDiagnosticOpenStale: 未終了アイドル >30分
-  doDiagnosticOpenTimedOut: 未終了アイドル >12時間
-  doDiagnosticOpenHardAged: 開始から >36時間
-  doDiagnosticOpenFutureSkew: 未来のタイムスタンプ
-  doDiagnosticStuckDirty: 未フラッシュで停滞
-  doDiagnosticMaxFlushAttempts: 最大再試行回数
-  doDiagnosticBufferedCustomEvents: バッファ済みカスタムイベント
-  doDiagnosticOldestOpen: 最古の未終了 started_at
-  doDiagnosticFutureMaxActivity: 未来側に最もずれた最終活動時刻
-  doDiagnosticSiteList: リスク上位サイト
-  doDiagnosticSiteListDescription: DO ごとのバッファ状態スナップショットをリスクスコア順に並べた上位 20 サイトです。
-  doDiagnosticSiteFailed: 到達不能
-  doDiagnosticSiteOpen: 未終了
-  doDiagnosticSiteStuck: 停滞
-  doDiagnosticSiteFuture: 未来のタイムスタンプ
-  doDiagnosticSiteHardAged: 36時間超過
-  doDiagnosticSiteAlarm: アラーム
-  doDiagnosticSiteAlarmNone: なし
-  doDiagnosticSiteAlarmDue: 期限到来
-  doDiagnosticSiteNextDue: 次回期限
-  doDiagnosticSiteNextDueFlush: フラッシュ
-  doDiagnosticSiteNextDueHidden: 非表示フォールバック
-  doDiagnosticSiteNextDueTimeout: 訪問タイムアウト
-  doDiagnosticSiteResponseMs: 応答時間
-  doDiagnosticThresholdsHint:
-    "しきい値：stale {stale}、timeout {timeout}、hardAged
-    {hardAged}、stuck flush_attempts ≥ {stuck}"
-  doDiagnosticHealthy: 異常なバッファ行は検出されませんでした。
+  title: "システムパフォーマンス"
+  subtitle: "Worker と Durable Object の処理時間、D1 コスト、エラー。"
+  sampledHint: "データは Analytics Engine のサンプリングに基づく推定値です。"
+  refresh: "更新"
+  loading: "読み込み中…"
+  emptyValue: "—"
+  tabs:
+    overview: "概要"
+    hotspots: "遅いクエリ"
+    errors: "エラー"
+    samples: "サンプル"
+    durableObjects: "Durable Objects"
+  sources:
+    all: "すべてのソース"
+    worker: "Worker"
+    do: "Durable Object"
+  triggers:
+    request: "リクエスト"
+    alarm: "Alarm"
+    scheduled: "定期タスク"
+    websocket: "WebSocket"
+  results:
+    ok: "成功"
+    client_error: "クライアントエラー"
+    failure: "失敗"
+    canceled: "キャンセル"
+  categories:
+    database: "データベース"
+    application: "アプリケーション"
+    infrastructure: "インフラ"
+    unknown: "不明"
+  status:
+    readerNotConfigured: "Analytics Engine の読み取りトークンが未設定のため、パフォーマンスデータを表示できません。"
+    writerNotBound: "このデプロイにはパフォーマンスデータセットがバインドされていないため、呼び出しは記録されません。"
+    disabled: "パフォーマンスデータの収集はオフです。"
+    queryFailed: "Analytics Engine のクエリに失敗しました。しばらくしてから再試行してください。"
+    noData: "選択した期間に呼び出しの記録はありません。"
+    partial: "一部の呼び出しでコストが記録されていません。≥ 付きの値は下限です。"
+    limited: "結果が多いため、先頭の一部のみ表示しています。"
+  filters:
+    route: "ルート"
+    version: "バージョン"
+    query: "クエリ"
+    errorCode: "エラーコード"
+    result: "結果"
+    trigger: "トリガー"
+    source: "ソース"
+    clearAll: "フィルターをクリア"
+    remove: "フィルターを解除：{label}"
+  metrics:
+    invocations: "呼び出し数"
+    invocationsDetail: "サンプル {samples} 件"
+    handlerP95: "処理時間 P95"
+    handlerP95Detail: "P50 {p50} · P99 {p99}"
+    d1Rows: "D1 読み取り行数"
+    d1RowsDetail: "{statements} ステートメント"
+    failureRate: "失敗率"
+    failureRateDetail: "失敗 {count} 回"
+  trend:
+    title: "処理時間"
+    description: "リクエスト処理時間のパーセンタイル推移。"
+    p50: "P50"
+    p95: "P95"
+    p99: "P99"
+    empty: "選択した期間に処理時間のデータはありません。"
+  cost:
+    title: "リソースコスト"
+    description: "選択した期間の合計値。"
+    d1Rows: "D1 読み取り行数"
+    d1Engine: "D1 SQL 実行"
+    d1Api: "D1 呼び出し待ち"
+    doFetch: "DO 呼び出し時間"
+    doRows: "DO SQLite 読み取り行数"
+    notRecorded: "記録なし"
+  routes:
+    title: "ルート"
+    description: "呼び出し数順。行をクリックすると詳細を表示します。"
+    empty: "選択した期間にルートのデータはありません。"
+  columns:
+    route: "ルート"
+    source: "ソース"
+    version: "バージョン"
+    invocations: "呼び出し数"
+    p95: "P95"
+    d1Rows: "D1 読み取り行数"
+    time: "時刻"
+    result: "結果"
+    duration: "合計時間"
+    handler: "処理時間"
+    dominantPhase: "主なフェーズ"
+    query: "クエリ"
+    filterShape: "フィルター条件"
+    errorCode: "エラーコード"
+    category: "カテゴリ"
+    operation: "操作"
+    total: "合計"
+    average: "1 回あたり"
+  hotspots:
+    title: "遅いクエリ"
+    kinds:
+      api-hot: "待ち時間"
+      sql-engine-fallback: "実行時間"
+      scan: "読み取り行数"
+    kindDescriptions:
+      api-hot: "D1 を呼び出してから結果を受け取るまでの時間（ネットワーク往復を含む）。"
+      sql-engine-fallback: "D1 が報告した SQL 実行時間。"
+      scan: "各呼び出しで最も多くの行を読み取ったクエリ。"
+    empty: "並べ替えられるクエリはありません。"
+  errors:
+    title: "エラー"
+    description: "発生回数順。"
+    empty: "選択した期間にエラーはありません。"
+  samples:
+    title: "サンプル"
+    description: "直近にサンプリングされた 50 件の呼び出し。"
+    empty: "条件に合うサンプルはありません。"
+  actions:
+    viewSamples: "サンプルを表示"
+    viewHotspots: "遅いクエリを表示"
+    filterVersion: "このバージョンのみ"
+    filterRoute: "このルートのみ"
+  detail:
+    sampleTitle: "呼び出しの詳細"
+    routeTitle: "ルートの詳細"
+    hotspotTitle: "クエリの詳細"
+    errorTitle: "エラーの詳細"
+    summary: "概要"
+    phases: "フェーズ"
+    phasesHint: "フェーズは重なる場合があるため、合計は総時間と一致しません。"
+    errorDiagnostics: "エラー診断"
+    diagnosticId: "診断 ID"
+    diagnosticHint: "安全性を確認した限定的な診断情報です。この ID で Workers Logs を検索できます。対応するログが期限切れ、またはサンプリングで除外されている場合があります。"
+    errorMessageUnavailable: "元のエラーメッセージは Analytics Engine に安全に保存できません。"
+    fingerprint: "エラー指紋"
+    errorStack: "スタックフレーム（記録位置）"
+    errorCauses: "原因の概要"
+    queries: "D1 クエリ"
+    noDetails: "この呼び出しのフェーズ詳細は記録されていません。"
+    truncated: "詳細が長すぎるため、{count} 件は記録されていません。"
+    sampleWeight: "サンプル重み"
+    sampleWeightValue: "1 件あたり約 {count} 回の呼び出しに相当"
+    httpStatus: "HTTP ステータス"
+    variant: "実行方式"
+    apiWait: "待ち"
+    engine: "実行"
+    rowsRead: "読み取り"
+    rowsWritten: "書き込み"
+    attempts: "試行"
+    failed: "失敗"
+    calls: "{count} 回"
+    owner: "コードの場所"
+    granularity: "集計粒度"
+    granularities:
+      provider-family: "クエリファミリー"
+      query-operation: "クエリ操作"
+      sql-template: "SQL テンプレート"
+      unknown: "不明"
+    lowerBound: "一部の呼び出しは記録されていないため、実際の値はこれ以上です。"
+  durableObjects:
+    snapshotTitle: "サイトのスナップショット"
+    snapshotDescription: "1 つのサイトの Durable Object の現在のバッファ状態を読み取ります。"
+    chooseTeam: "チームを選択"
+    chooseSite: "サイトを選択"
+    inspect: "スナップショットを取得"
+    idle: "サイトを選択するとスナップショットを取得できます。"
+    failed: "取得に失敗しました：{reason}"
+    snapshotAt: "取得時刻"
+    responseTime: "応答時間"
+    bufferedVisits: "バッファ中の訪問"
+    pendingWrites: "書き込み待ち"
+    openVisits: "未終了の訪問"
+    stale: "{duration} 以上停滞"
+    timedOut: "{duration} 以上未終了"
+    hardAged: "開始から {duration} 以上"
+    futureSkew: "未来のタイムスタンプ"
+    stuck: "書き込み停止"
+    maxAttempts: "最大再試行回数"
+    customEvents: "バッファ中のカスタムイベント"
+    nextAlarm: "次の Alarm"
+    none: "なし"
+    healthy: "異常なバッファデータはありません。"
+    scanTitle: "一括スキャン"
+    scanDescription: "すべてのサイトの Durable Object を {count} 件ずつ読み取ります。"
+    scan: "スキャン開始"
+    rescan: "再スキャン"
+    continue: "続きをスキャン"
+    scanProgress: "{total} サイト中 {done} サイトをスキャン済み"
+    scanUnreachable: "{count} 件に接続できません"
+    scanEmpty: "スキャン結果はまだありません。"
+    site: "サイト"
+    state: "状態"
+    reachable: "正常"
+    unreachable: "接続不可"
+    attention: "要確認"
+    invocationsHint: "Durable Object の処理時間とエラーは、サンプルでソースを絞り込むと確認できます。"
+    viewSamples: "DO のサンプルを表示"
 loginForm:
   signingIn: サインイン中...
   verifyingSecurity: セキュリティ検証中...
@@ -2960,6 +3597,441 @@ sidebarFooter:
   loggingOut: サインアウト中...
   logoutSuccess: サインアウトしました。
   logoutFailed: サインアウトできません。もう一度お試しください。
-teamEntry:
-  title: チームを選択
-  description: 複数のチームにアクセスできます。続行するチームを選択してください。
+onboarding:
+  aeRequestReaderMissing: "Analytics Engine の読み取り資格情報が未設定のため、リクエスト観測データを表示できません。"
+  requestNormalDescription: "通常のリクエストとその分類を確認します。"
+  requestBotDescription: "ボットや自動化されたリクエストを識別します。"
+  requestGeoDescription: "リクエストの地理的な分布を確認します。"
+  requestLatencyDescription: "Worker のリクエスト処理時間の傾向を確認します。"
+  aeDeployAction: "Deploy で有効化"
+  aeDeployDescription: "InsightFlare Deploy を使用して、インスタンスの Analytics Engine を有効化し、アクセス権限を設定することをおすすめします。"
+  aeManual: "手動設定"
+  aeManualDescription: "自分でデプロイを管理する場合は、手動で Analytics Engine を有効化して設定できます。"
+  welcome: "InsightFlare へようこそ。最初のサイトを接続しましょう。"
+  firstSite: "最初のサイトを追加"
+  firstSiteDescription: "サイトを接続し、アクセス傾向、訪問者、コンバージョンを把握します。"
+  noPermission: "サイトを作成する権限がありません。チーム管理者にお問い合わせください。"
+  explore: "InsightFlare を探索"
+  traffic: "トラフィック分析"
+  trafficDescription: "アクセス傾向と流入元を把握します。"
+  realtime: "リアルタイム分析"
+  realtimeDescription: "現在の訪問者とアクティビティを確認します。"
+  conversion: "コンバージョン分析"
+  conversionDescription: "目標とファネルでコンバージョンを測定します。"
+  dashboards: "カスタムダッシュボード"
+  dashboardsDescription: "必要なデータを一つのビューにまとめます。"
+  quickStart: "クイックスタート"
+  install: "トラッキングスクリプトを設置"
+  analyze: "データ分析を開始"
+  resources: "リソースとヘルプ"
+  docs: "ドキュメント"
+  demo: "オンラインデモ"
+  preview: "ガイドのプレビュー中 · 実際の変更は行われません。"
+  guide: "設定ガイド"
+  featurePreview: "機能プレビュー"
+  aeEnable: "Analytics Engine を有効化"
+  aeConnect: "Analytics Engine を接続"
+  aeBinding: "デプロイのバインディングを確認"
+  deployDocs: "デプロイのドキュメントを開く"
+workspace:
+  title: ワークスペース
+  pulseTitle: "サイトの脈拍"
+  pulseHint: "各セルはサイト自身の普段の訪問者数と比べた値です。"
+  pulse:
+    usual: "普段"
+    above: "普段より多い"
+    below: "普段より少ない"
+    versusUsual: "普段比 {percent}"
+  greetings:
+    morning: "おはようございます、{name} さん"
+    afternoon: "こんにちは、{name} さん"
+    evening: "こんばんは、{name} さん"
+  allSitesTitle: "すべてのサイト"
+  totalsTitle: "サイト合計"
+  totalsHint: "アクセスできるすべてのサイト（前期比）"
+  summary: "{teams} チーム · {sites} サイト"
+  recentSites: 作業を再開
+  attention: 未対応
+  noAttention: 対応が必要な通知はありません
+  viewAllNotifications: すべての通知
+  searchSites: サイトを検索…
+  columns:
+    site: サイト
+    team: チーム
+    change: 前期比
+    trend: 推移
+  noSites: アクセスできるサイトはまだありません
+  noMatch: 一致するサイトはありません
+  changesTitle: 大きな変化
+  changesHint: "横軸は訪問者数、縦軸は前期比です。±{percent}% を超えるサイトにラベルを表示します。"
+  noChanges: 前期と比べて訪問者数が大きく変化したサイトはありません
+  partial: "一部のチームのデータを読み込めませんでした：{teams}"
+  limited: "最初の {count} チームのデータのみ表示しています"
+  backToWorkspace: 個人ワークスペースへ戻る
+  personal: 個人
+  personalDashboards: 個人ダッシュボード
+  teamDashboards: チームダッシュボード
+  newDashboard: ダッシュボードを作成
+  systemManagement: システム管理
+  help: ヘルプ
+  documentation: ドキュメント
+  apiReference: API リファレンス
+  github: GitHub
+  feedback: フィードバック
+customDashboards:
+  showMore: "さらに {count} 件を表示"
+  showLess: 折りたたむ
+  shared: チームと共有中
+  owner: "所有者: {name}"
+  loadFailed: ダッシュボードを読み込めませんでした。しばらくしてから再試行してください。
+  notFound: ダッシュボードが存在しないか、アクセス権がありません。
+  empty: このダッシュボードにはまだカードがありません。
+  emptyList: ダッシュボードはまだありません
+  comparedToPrevious: 前期間比
+  card:
+    filterUnsupported: "チームソースはフィルターに対応していません"
+    error: データを一時的に読み込めません
+    unavailable: ソースが利用できないか、アクセス権がありません
+    unsupported: このデータはまだサポートされていません
+    noData: データなし
+    expand: 拡大表示
+    activeHours: アクティブな時間帯
+    currentPeriod: 現在の期間
+  definitions:
+    traffic.visitors: 訪問者
+    traffic.views: 閲覧数
+    traffic.sessions: セッション
+    traffic.bounces: 直帰数
+    traffic.bounce-rate: 直帰率
+    traffic.avg-duration: 平均滞在時間
+    traffic.views-per-session: セッションあたり閲覧数
+    event.count: "イベント数"
+    event.types: "イベント種類数"
+    event.sessions: "イベントのあるセッション"
+    event.visitors: "イベントのある訪問者"
+    event.avg-per-session: "セッションあたりイベント数"
+    goal.conversion-rate: "目標コンバージョン率"
+    goal.converted: "目標コンバージョン数"
+    goal.total: "目標の母数"
+    funnel.steps: "ファネルステップ"
+    performance.lcp: "LCP"
+    performance.fcp: "FCP"
+    performance.ttfb: "TTFB"
+    performance.inp: "INP"
+    performance.cls: "CLS"
+    realtime.active-visitors: "現在のアクティブ訪問者"
+    retention.cohorts: "リテンション"
+    calculated: "計算指標"
+  other: "その他"
+  returnedCategoryShare: "取得したカテゴリ件数の割合（重複する場合があります）"
+  fullCategoryOther: "その他 / 未分類"
+  dimensions:
+    site: "サイト"
+    page.path: "ページパス"
+    page.title: "ページタイトル"
+    page.hostname: "ホスト名"
+    page.entry: "入口ページ"
+    page.exit: "離脱ページ"
+    source.domain: "参照元ドメイン"
+    source.link: "参照元リンク"
+    source.channel: "チャネル"
+    client.browser: "ブラウザー"
+    client.osVersion: "OS バージョン"
+    client.deviceType: "デバイス種別"
+    client.language: "言語"
+    client.screenSize: "画面サイズ"
+    geo.country: "国/地域"
+    geo.region: "地域"
+    geo.city: "都市"
+    geo.continent: "大陸"
+    geo.timezone: "タイムゾーン"
+    geo.organization: "組織"
+    event.name: "イベント名"
+  visualizations:
+    metric: "指標"
+    metric-list: "指標グループ"
+    time-series: "トレンド"
+    category-bar: "カテゴリー棒グラフ"
+    ranking: "ランキング"
+    donut: "ドーナツ"
+    ratio-bar: "比率バー"
+    table: "テーブル"
+    funnel: "ファネル"
+    geo-map: "地図"
+    heatmap: "ヒートマップ"
+    retention: "リテンション"
+    radar: "レーダー"
+    text: "テキスト"
+  sizes:
+    cube: "キューブ 1×1"
+    fat: "横長 2×1"
+    tall: "縦長 1×2"
+    bigCube: "大 2×2"
+  actions:
+    saveDefaultRange: "現在の期間をデフォルトにする"
+    saveDefaultFilters: "現在のフィルターをデフォルトにする"
+    edit: "編集"
+    more: "その他の操作"
+    settings: "ダッシュボード設定"
+    duplicate: "ダッシュボードを複製"
+    delete: "ダッシュボードを削除"
+    addCard: "カードを追加"
+    save: "保存"
+    saving: "保存中..."
+    cancel: "キャンセル"
+    resetLayout: "自動レイアウトに戻す"
+    undo: "元に戻す"
+    redo: "やり直す"
+    addCardTile: "カードを追加"
+    done: "完了"
+  editing: "編集中 · {columns} 列レイアウト（{mode}）"
+  layoutAuto: "自動"
+  layoutCustom: "カスタム"
+  editingHint: "カードをドラッグして並べ替えます。2 列または 4 列での変更はその列数にのみ適用されます。"
+  cardActions:
+    edit: "カードを編集"
+    size: "サイズ"
+    moveEarlier: "前へ移動"
+    moveLater: "後ろへ移動"
+    duplicate: "カードを複製"
+    remove: "カードを削除"
+  editor:
+    multipleSites: "複数のサイト…"
+    sitesNotice: "複数サイトのデータは各サイトの集計の合計で、複数サイトを訪れた訪問者は重複して数えられます。"
+    calculation: "計算"
+    operands: "オペランド"
+    addOperand: "オペランドを追加"
+    operandSource: "ソース"
+    operandInherit: "カードのソースに従う"
+    formula: "数式"
+    formulaHint: "A–F、数値、+ − × ÷ と括弧が使えます。"
+    formulaInvalid: "数式が無効です"
+    presets: "よく使う式"
+    presetRatio: "比率"
+    presetShare: "構成比"
+    presetDifference: "差"
+    presetSum: "合計"
+    presetRelativeChange: "変化率"
+    format: "表示形式"
+    formatNumber: "整数"
+    formatPercent: "パーセント"
+    formatDuration: "時間"
+    formatDecimal: "小数"
+    decimals: "小数点以下"
+    polarity: "増減の意味"
+    polarityHigher: "高いほど良い"
+    polarityLower: "低いほど良い"
+    polarityNeutral: "中立"
+    goal: "目標"
+    goalPlaceholder: "目標を選択"
+    funnel: "ファネル"
+    funnelPlaceholder: "ファネルを選択"
+    basis: "集計単位"
+    basisSessions: "セッション"
+    basisVisitors: "訪問者"
+    statistic: "統計量"
+    granularity: "粒度"
+    granularityDay: "日別"
+    granularityWeek: "週別"
+    wholeTeam: "チーム全体（アクセス可能なサイト）"
+    teamNotice: "チームのデータは各サイトの集計の合計で、複数サイトを訪れた訪問者は重複して数えられます。"
+    realtimeNotice: "リアルタイムデータは期間に依存せず、有効なフィルターが空である必要があります。"
+    dateRange: "期間"
+    dateInherit: "ダッシュボードの期間を継承"
+    dateFrom: "開始日"
+    dateTo: "終了日（当日を含む）"
+    dateInvalid: "366日以内の有効な期間を選択してください。"
+    dateAxisMismatch: "同じ時系列スロットでは期間を統一してください。"
+    heatmapNotice: "選択した期間の時間別データを曜日 × 時間で集計します。"
+    addTitle: "カードを追加"
+    editTitle: "カードを編集"
+    description: "グラフを選んでデータを設定すると、右側にプレビューが表示されます。"
+    type: "グラフの種類"
+    titleLabel: "タイトル"
+    titlePlaceholder: "空欄の場合は自動生成"
+    data: "データ"
+    metric: "指標"
+    dimension: "ディメンション"
+    source: "ソース"
+    sourcePlaceholder: "サイトを選択"
+    addSource: "ソースを追加"
+    removeSource: "ソースを削除"
+    seriesLabel: "表示名"
+    filterMode: "フィルター"
+    filterInherit: "ダッシュボードのフィルターを継承"
+    filterIndependent: "独立したフィルター"
+    filterDsl: "追加のフィルター条件"
+    filterDslPlaceholder: '例: geo.country eq "cn"'
+    filterInvalid: "フィルター式が無効です"
+    sectionBasics: "基本情報"
+    sectionSources: "データソース"
+    filterAdd: "フィルターを追加"
+    filterEdit: "フィルターを編集（{count}）"
+    filterClear: "フィルターをクリア"
+    filterApply: "適用"
+    display: "表示"
+    trend: "トレンド"
+    trendArea: "エリア"
+    trendSparkline: "スパークライン"
+    trendOff: "非表示"
+    style: "スタイル"
+    styleLine: "折れ線"
+    styleArea: "エリア"
+    styleBar: "棒"
+    text: "内容"
+    size: "サイズ"
+    preview: "プレビュー"
+    configure: "設定"
+    incomplete: "必須のデータ設定を完了してください。"
+    cancel: "キャンセル"
+    add: "カードを追加"
+    apply: "完了"
+  settings:
+    title: "ダッシュボード設定"
+    name: "名前"
+    description: "説明"
+    visibility: "公開範囲"
+    private: "自分のみ"
+    team: "チームと共有"
+    teamHint: "ダッシュボードのすべての設定（カード、フィルター、名前）がチームメンバーに表示され、以降の変更も共有されます。"
+    save: "保存"
+  create:
+    templates: "テンプレート"
+    templateCount: "{count} 件のテンプレート"
+    details: "詳細"
+    sourcesRequired: "すべてのデータソースを選択すると作成できます。"
+    title: "新しいダッシュボード"
+    subtitle: "テンプレートまたは空白のダッシュボードから始めます。"
+    sources: "データソース"
+    create: "作成して編集"
+    creating: "作成中..."
+    defaultName: "新しいダッシュボード"
+  templates:
+    blank: "空白"
+    traffic-overview: "サイト概要"
+    content: "コンテンツ分析"
+    acquisition: "集客と参照元"
+    audience: "ユーザー属性とデバイス"
+    engagement: "エンゲージメントと継続率"
+    web-vitals: "Web Vitals"
+    site-comparison: "サイト比較"
+    team-overview: "チーム概要"
+  templateDescriptions:
+    blank: "ゼロからカードを追加"
+    traffic-overview: "主要指標、訪問者の推移、人気ページと参照元、デバイス、地図、時間帯"
+    content: "閲覧と滞在、ページ一覧、入口ページ、離脱ページ、タイトルと参照元"
+    acquisition: "チャネル構成、参照ドメイン、ランディングページ、訪問者の推移と地域"
+    audience: "デバイスとブラウザ、OS、画面、言語、地域、活発な時間帯"
+    engagement: "イベントと参加率、人気イベント、継続率コホート、リアルタイム"
+    web-vitals: "LCP、INP、CLS、FCP、TTFB の p75 値と推移"
+    site-comparison: "2 つのサイトの訪問者、閲覧、直帰率とデバイス、チャネル、国の比較"
+    team-overview: "チーム全サイトの合計推移と主要指標、サイトごとの割合"
+  templateCardTitles:
+    viewsPerVisitor: "訪問者あたりの閲覧数"
+    mobileShare: "モバイル訪問者の割合"
+    eventParticipation: "イベント参加率"
+  sourceSlots:
+    primary: "サイト"
+    secondary: "比較サイト"
+    team: "チーム"
+  deleteDialog:
+    title: "ダッシュボードを削除しますか？"
+    description: "この操作は取り消せません。"
+    sharedDescription: "この操作は取り消せません。チームメンバーも閲覧できなくなります。"
+    confirm: "削除"
+  toasts:
+    defaultRangeSaved: "デフォルト期間を更新しました"
+    defaultFiltersSaved: "デフォルトフィルターを更新しました"
+    saved: "ダッシュボードを保存しました"
+    conflict: "このダッシュボードは別の場所で変更されています。再読み込みしてから保存してください。"
+    reload: "再読み込み"
+    saveFailed: "保存できませんでした。しばらくしてから再試行してください。"
+    created: "ダッシュボードを作成しました"
+    deleted: "ダッシュボードを削除しました"
+    duplicated: "ダッシュボードを複製しました"
+    outOfScope: "この範囲で利用できないデータソースが含まれています。"
+    incomplete: "設定が完了していないカードがあります。"
+  unsavedChanges: "保存されていない変更があります。移動しますか？"
+  copySuffix: "{name}（コピー）"
+  copyDialog:
+    description: "同じデータソースを一括置換します。元のダッシュボードは変更されません。"
+    invalidSource: "サイト集合に重複するサイトを含めることはできません。"
+    resources: "新しいソースの目標とファネルを選択してください。"
+    incompatibleResource: "このリソースには互換性のある単一サイトが必要です。"
+search:
+  title: 検索
+  description: 分析ページ・指標・サイト・データを検索します。
+  trigger: 検索
+  placeholders:
+    root: チームを検索…
+    team: サイトを検索…
+    site: ページ・指標・データを検索…
+  groups:
+    recent: 最近のアクセス
+    teams: チーム
+    sites: サイト
+    sections: 分析ページ
+    metrics: 指標
+    data: データ
+    actions: 操作
+  types:
+    all: すべて
+    page: ページ
+    event: イベント
+    referrer: 参照元
+    visitor: 訪問者
+    session: セッション
+    eventRecord: イベントレコード
+    id: 訪問者またはイベントレコード
+    campaign: キャンペーン
+    browser: ブラウザ
+  lookup:
+    value: 「{value}」を {site} で検索
+    retry: 「{value}」を再検索
+    searching: 検索中…
+    noMatch: 一致するデータはありません
+    failed: 検索に失敗しました
+    enterValue: 検索する値を入力してください
+    invalid: この値では検索できません
+  actions:
+    switchSite: サイトを切り替え
+    switchTeam: チームを切り替え
+    back: 戻る
+  range:
+    label: 検索期間
+    apply: 適用
+    cancel: キャンセル
+  keys:
+    select: 選択
+    open: 開く
+    close: 閉じる
+  empty: 一致する結果はありません
+  unavailable: 対象が存在しないか、アクセス権がありません。
+siteAnnotations:
+  title: "サイトの注釈"
+  description: "リリースや障害などの出来事を記録し、分析データに背景情報を追加します。"
+  currentRange: "現在の範囲"
+  allHistory: "すべての履歴"
+  create: "注釈を追加"
+  edit: "注釈を編集"
+  deleteTitle: "注釈を削除"
+  name: "タイトル"
+  occurredAt: "発生日時"
+  notes: "説明（任意）"
+  emptyRange: "この期間に注釈はありません。"
+  loadError: "注釈を読み込めませんでした。"
+  saveError: "注釈を保存できませんでした。"
+  confirmDelete: "この注釈を削除しますか？この操作は取り消せません。"
+  cancel: "キャンセル"
+  save: "保存"
+  delete: "削除"
+  back: "戻る"
+  previous: "前へ"
+  next: "次へ"
+  retry: "再試行"
+  invalidTime: "有効なローカル日時を入力してください。"
+  loading: "注釈を読み込み中"
+  readOnly: "読み取り専用"
+  emptyAll: "注釈はまだありません。"
+  truncated: "一部の注釈が表示されていません。注釈管理ですべての履歴を確認できます。"
+  ambiguousTime: "このローカル時刻は2回発生します。UTC オフセットを選択してください。"

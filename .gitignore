@@ -20,3 +20,29 @@ playwright-report/
 test-results/
 .tmp/
 /AGENTS.md
+
+# Internal development artifacts (never publish)
+.agent/
+.agents/
+plans/
+reports/
+report/
+audit/
+audits/
+evidence/
+output/
+.playwright-cli/
+/.github/engineering/
+
+# Generated translation implementation (edit src/i18n/*.yaml)
+/src/lib/i18n/generated/
+
+# Generated, versioned Flagpack SVG assets.
+/public/images/flagpack/
+
+# Generated static asset cache configuration.
+/public/_headers
+
+# Generated technology SVGs from product-ui canonical assets.
+/public/images/browser/
+/public/images/os/

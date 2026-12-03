@@ -74,11 +74,11 @@ export function EventIcon({ event }: { event: JourneyEvent }) {
     <span
       className={cn(
         "inline-flex size-[34px] shrink-0 self-center items-center justify-center rounded-none",
-        isSessionStart && "bg-amber-500/15 text-amber-600 dark:text-amber-400",
+        isSessionStart && "bg-event-start-surface text-event-start-text",
         event.kind === "pageview" &&
-          "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
-        isLeave && "bg-rose-500/15 text-rose-600 dark:text-rose-400",
-        isCustom && "bg-sky-500/15 text-sky-600 dark:text-sky-400",
+          "bg-event-view-surface text-event-view-text",
+        isLeave && "bg-event-leave-surface text-event-leave-text",
+        isCustom && "bg-event-custom-surface text-event-custom-text",
       )}
     >
       {isSessionStart ? (
@@ -435,7 +435,7 @@ export const SessionEventCard = memo(function SessionEventCard({
       duration={0.14}
       aria-label={eventDisplayTitle(labels, event)}
     >
-      <Card size="sm" className="border border-foreground/10 py-0 ring-0">
+      <Card size="sm" className="py-0">
         <CardContent className="p-0">
           <div className="flex items-center gap-2 px-1.5 py-1">
             <EventIcon event={event} />
@@ -476,7 +476,7 @@ export const SessionEventCard = memo(function SessionEventCard({
 });
 export function SessionEventSkeletonCard() {
   return (
-    <Card size="sm" className="border border-foreground/10 py-0 ring-0">
+    <Card size="sm" className="py-0">
       <CardContent className="p-0">
         <div className="flex items-center gap-2 px-1.5 py-1">
           <Skeleton className="size-[34px] shrink-0" />
@@ -506,6 +506,7 @@ export const VisitDetailsTab = memo(function VisitDetailsTab({
   timeZone,
   onOpenEvent,
   loading = false,
+  error = false,
 }: {
   locale: Locale;
   messages: AppMessages;
@@ -517,6 +518,7 @@ export const VisitDetailsTab = memo(function VisitDetailsTab({
   timeZone: string;
   onOpenEvent: (event: JourneyEvent) => void;
   loading?: boolean;
+  error?: boolean;
 }) {
   const chronologicalEvents = useMemo(
     () =>
@@ -529,7 +531,7 @@ export const VisitDetailsTab = memo(function VisitDetailsTab({
       }),
     [events],
   );
-  const eventContentKey = loading ? "loading" : "content";
+  const eventContentKey = loading ? "loading" : error ? "error" : "content";
   const loadMoreInFlightRef = useRef(false);
 
   useEffect(() => {
@@ -575,6 +577,8 @@ export const VisitDetailsTab = memo(function VisitDetailsTab({
                   <SessionEventSkeletonCard key={`event-skeleton-${index}`} />
                 ))}
               </div>
+            ) : error ? (
+              <EmptyState key="error">{labels.loadError}</EmptyState>
             ) : chronologicalEvents.length === 0 && !hasMore ? (
               <EmptyState key="empty">{labels.emptyEvents}</EmptyState>
             ) : (

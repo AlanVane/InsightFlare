@@ -1,6 +1,6 @@
 -- D1 schema (generated). Do not edit by hand; run `pnpm run generate:schema`
 
--- Regenerates the current table structure by replaying migrations/.
+-- Complete initialization for a new empty D1 database, including seed data and migration history.
 
 CREATE TABLE account_action_tokens (
   id TEXT PRIMARY KEY,
@@ -48,6 +48,28 @@ CREATE INDEX idx_analysis_definitions_site_archived
   ON analysis_definitions(site_id, archived_at);
 CREATE INDEX idx_analysis_definitions_site_kind
   ON analysis_definitions(site_id, kind);
+
+CREATE TABLE annotations (
+  id TEXT PRIMARY KEY NOT NULL,
+  site_id TEXT NOT NULL,
+  occurred_at INTEGER NOT NULL CHECK (occurred_at >= 0),
+  title TEXT NOT NULL CHECK (length(trim(title)) BETWEEN 1 AND 120),
+  description TEXT NOT NULL DEFAULT '' CHECK (length(description) <= 2000),
+  source TEXT NOT NULL DEFAULT 'manual',
+  external_id TEXT,
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  created_by_user_id TEXT,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  FOREIGN KEY (site_id) REFERENCES sites(id) ON DELETE CASCADE,
+  FOREIGN KEY (created_by_user_id) REFERENCES users(id) ON DELETE SET NULL
+);
+
+CREATE UNIQUE INDEX idx_annotations_external
+  ON annotations(site_id, source, external_id)
+  WHERE external_id IS NOT NULL;
+CREATE INDEX idx_annotations_site_time
+  ON annotations(site_id, occurred_at, id);
 
 CREATE TABLE api_keys (
   id TEXT PRIMARY KEY,
@@ -212,6 +234,45 @@ CREATE INDEX idx_custom_events_site_pk_time
   ON custom_events(site_pk, occurred_at, event_pk);
 CREATE INDEX idx_custom_events_site_pk_visit_time
   ON custom_events(site_pk, visit_id, occurred_at, event_pk);
+
+CREATE TABLE dashboards (
+  id TEXT PRIMARY KEY,
+  owner_user_id TEXT NOT NULL,
+  team_id TEXT,
+  visibility TEXT NOT NULL DEFAULT 'private'
+    CHECK (visibility IN ('private', 'team')),
+  name TEXT NOT NULL
+    CHECK (length(trim(name)) BETWEEN 1 AND 120),
+  description TEXT NOT NULL DEFAULT ''
+    CHECK (length(description) <= 2000),
+  icon TEXT NOT NULL DEFAULT ''
+    CHECK (length(icon) <= 64),
+  -- Cards with bindings plus defaults and layout. The application contract
+  -- for config_version validates it.
+  config_json TEXT NOT NULL
+    CHECK (length(config_json) <= 262144),
+  config_version INTEGER NOT NULL DEFAULT 1
+    CHECK (config_version >= 1),
+  -- Optimistic concurrency token incremented on every write.
+  revision INTEGER NOT NULL DEFAULT 1
+    CHECK (revision >= 1),
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  CHECK (team_id IS NOT NULL OR visibility = 'private'),
+  FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE RESTRICT,
+  FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+);
+
+CREATE INDEX idx_dashboards_owner_team_updated
+  ON dashboards(owner_user_id, team_id, updated_at DESC, id DESC);
+CREATE INDEX idx_dashboards_team_visibility_updated
+  ON dashboards(team_id, visibility, updated_at DESC, id DESC);
+
+CREATE TABLE ingest_streams (
+  site_pk INTEGER PRIMARY KEY REFERENCES site_identities(site_pk) ON DELETE CASCADE,
+  epoch INTEGER NOT NULL CHECK (epoch >= 0),
+  to_seq INTEGER NOT NULL CHECK (to_seq >= 0)
+);
 
 CREATE TABLE notification_messages (
   id TEXT PRIMARY KEY,
@@ -433,6 +494,8 @@ CREATE TABLE teams (
   FOREIGN KEY (owner_user_id) REFERENCES users(id)
 );
 
+CREATE INDEX idx_teams_owner_user ON teams(owner_user_id);
+
 CREATE TABLE users (
   id TEXT PRIMARY KEY,
   email TEXT NOT NULL UNIQUE,
@@ -442,9 +505,8 @@ CREATE TABLE users (
   updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
   username TEXT,
   system_role TEXT NOT NULL DEFAULT 'user',
-  timezone TEXT NOT NULL DEFAULT '',
   notification_preferences_json TEXT NOT NULL DEFAULT '{}',
-  preferred_locale TEXT NOT NULL DEFAULT ''
+  preferences_json TEXT NOT NULL DEFAULT '{}'
 );
 
 CREATE INDEX idx_users_system_role ON users(system_role);
@@ -577,3 +639,61 @@ CREATE TABLE widgets (
 );
 
 CREATE INDEX idx_widgets_site_type ON widgets(site_id, type);
+
+INSERT INTO "scheduled_task_schedule_state" ("task_key", "enabled", "next_run_at", "last_run_at", "claim_token", "claim_expires_at", "last_error") VALUES ('database_maintenance', 1, 0, NULL, NULL, NULL, NULL);
+
+INSERT INTO "scheduled_task_schedule_state" ("task_key", "enabled", "next_run_at", "last_run_at", "claim_token", "claim_expires_at", "last_error") VALUES ('notification_tick', 1, 0, NULL, NULL, NULL, NULL);
+
+INSERT INTO "scheduled_task_schedule_state" ("task_key", "enabled", "next_run_at", "last_run_at", "claim_token", "claim_expires_at", "last_error") VALUES ('visit_hourly_rollup', 1, 0, NULL, NULL, NULL, NULL);
+
+CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL);
+
+INSERT INTO d1_migrations (name) VALUES
+  ('0001_initial.sql'),
+  ('0002_archive_objects.sql'),
+  ('0003_account_system.sql'),
+  ('0004_team_owner_consistency.sql'),
+  ('0005_remove_pageviews_ip_extra_json.sql'),
+  ('0006_remove_pageviews_bot_columns.sql'),
+  ('0007_remove_pageviews_colo.sql'),
+  ('0008_rebuild_analytics.sql'),
+  ('0009_reduce_write_indexes.sql'),
+  ('0010_drop_session_visitor_indexes.sql'),
+  ('0011_minimize_custom_event_context.sql'),
+  ('0012_create_widgets.sql'),
+  ('0013_add_visit_performance_metrics.sql'),
+  ('0014_restore_detail_target_indexes.sql'),
+  ('0015_user_timezone_preference.sql'),
+  ('0016_team_member_roles.sql'),
+  ('0017_structured_custom_events.sql'),
+  ('0019_add_user_identity.sql'),
+  ('0020_create_analysis_definitions.sql'),
+  ('0021_visit_hourly_rollups.sql'),
+  ('0022_drop_visits_archive.sql'),
+  ('0023_visit_rollup_open_index.sql'),
+  ('0024_scheduled_task_runs.sql'),
+  ('0025_visit_visitor_last_activity_index.sql'),
+  ('0026_api_keys.sql'),
+  ('0027_notification_rules_messages.sql'),
+  ('0028_user_preferred_locale.sql'),
+  ('0029_notification_rule_state.sql'),
+  ('0030_account_action_tokens.sql'),
+  ('0031_team_member_site_access.sql'),
+  ('0032_visit_open_last_activity_index.sql'),
+  ('0033_performance_foundation_controls.sql'),
+  ('0034_retire_performance_foundation.sql'),
+  ('0035_system_performance_created_at_indexes.sql'),
+  ('0036_create_saved_filters.sql'),
+  ('0037_remove_redundant_indexes.sql'),
+  ('0038_drop_remaining_redundant_indexes.sql'),
+  ('0039_site_identity_keys.sql'),
+  ('0040_switch_site_identity_indexes.sql'),
+  ('0041_contract_site_identity_keys.sql'),
+  ('0042_internal_scheduled_tasks.sql'),
+  ('0043_add_saved_filter_scope_preference.sql'),
+  ('0044_migrate_legacy_bot_analytics_config.sql'),
+  ('0045_team_owner_lookup_index.sql'),
+  ('0046_create_dashboards.sql'),
+  ('0047_user_account_preferences.sql'),
+  ('0048_create_annotations.sql'),
+  ('0049_create_ingest_streams.sql');

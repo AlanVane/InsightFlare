@@ -143,6 +143,7 @@ export function buildEventAnalyticsSourceCte(options?: {
   eventNames?: string[];
   cteName?: string;
   selectColumns?: string;
+  visitTarget?: "session" | "visitor";
 }): string {
   const cteName = options?.cteName ?? "event_source";
   const selectColumns =
@@ -231,6 +232,7 @@ ${cteName} AS (
    AND v.visit_id = ce.visit_id
   WHERE ${eventNamePredicate} ce.site_pk = ${SITE_PK_FROM_SITE_ID_SQL}
     AND ce.occurred_at >= ? AND ce.occurred_at < ?
+    ${options?.visitTarget ? "AND v." + (options.visitTarget === "session" ? "session_id" : "visitor_id") + " = ?" : ""}
 )`;
 }
 export function buildEventFilteredSourceCte(
@@ -238,7 +240,11 @@ export function buildEventFilteredSourceCte(
   window: QueryWindow,
   filters: FilterDocument,
   eventName?: string,
-  options?: { materialize?: boolean },
+  options?: {
+    materialize?: boolean;
+    summaryProjection?: boolean;
+    inlineVisitEvidence?: boolean;
+  },
 ): {
   cte: string;
   bindings: Array<string | number | null>;
@@ -250,6 +256,7 @@ export function buildEventFilteredSourceCte(
       plan: scopedMetadata.plan,
       siteIds: [siteId],
       window,
+      inlineVisitEvidence: options?.inlineVisitEvidence,
     });
     const eventNameClause = eventName
       ? "WHERE TRIM(COALESCE(es.event_name, '')) = ?"
@@ -259,7 +266,7 @@ export function buildEventFilteredSourceCte(
 WITH
 ${dataset.ctes},
 filtered_events ${options?.materialize ? "AS MATERIALIZED" : "AS"} (
-  SELECT *
+  SELECT ${options?.summaryProjection ? "event_name, pathname, title, hostname, session_id, visitor_id" : "*"}
   FROM ${dataset.eventRelation} es
   ${eventNameClause}
 )`,
@@ -284,7 +291,7 @@ filtered_events ${options?.materialize ? "AS MATERIALIZED" : "AS"} (
 WITH
 ${sourceCtes},
 filtered_events ${options?.materialize ? "AS MATERIALIZED" : "AS"} (
-  SELECT *
+  SELECT ${options?.summaryProjection ? "event_name, pathname, title, hostname, session_id, visitor_id" : "*"}
   FROM event_source es
   ${filter.clause}
 )`,

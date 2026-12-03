@@ -1,13 +1,15 @@
 import { type ReactNode, useMemo } from "react";
-import { Icon } from "@iconify/react";
+import { FlagIcon } from "@insightflare/product-ui/flag-icon";
 import {
-  BROWSER_APPLE_ICON_KEYS,
-  BROWSER_ICON_DIR,
+  resolveBrowserIconUrl,
+  resolveOsIconUrl,
+} from "@insightflare/product-ui/icons";
+import {
+  BROWSER_MONOCHROME_ICON_KEYS,
   DomainOrUrlIcon,
   formatRelativeTime,
   LogoIcon,
-  OS_APPLE_ICON_KEYS,
-  OS_ICON_DIR,
+  OS_MONOCHROME_ICON_KEYS,
   UNKNOWN_ICON_KEY,
   useRealtimeClock,
 } from "@insightflare/product-ui/realtime";
@@ -52,7 +54,10 @@ import {
 import type { Locale } from "@/lib/i18n/config";
 import type { AppMessages } from "@/lib/i18n/messages";
 import { formatI18nTemplate } from "@/lib/i18n/template";
-import type { RealtimeEvent } from "@/lib/realtime/types";
+import type {
+  RealtimeEvent,
+  RealtimeEventCollection,
+} from "@/lib/realtime/types";
 import { cn } from "@/lib/utils";
 
 import {
@@ -127,7 +132,7 @@ function RealtimeVisitorHistorySection({
   now: number;
   timeZone: string;
   event: RealtimeEvent;
-  events: RealtimeEvent[];
+  events: RealtimeEventCollection;
   onSelect: (event: RealtimeEvent) => void;
 }) {
   const timelineEvents = useMemo(() => {
@@ -135,12 +140,10 @@ function RealtimeVisitorHistorySection({
     if (!visitorId) return [];
 
     const dedupedEvents = new Map<string, RealtimeEvent>();
-    for (const candidate of events) {
-      if (candidate.visitorId.trim() !== visitorId || !candidate.id) {
-        continue;
-      }
+    events.forEach((candidate) => {
+      if (candidate.visitorId.trim() !== visitorId || !candidate.id) return;
       dedupedEvents.set(candidate.id, candidate);
-    }
+    });
 
     return Array.from(dedupedEvents.values()).sort(
       (left, right) => left.eventAt - right.eventAt,
@@ -328,7 +331,7 @@ export function RealtimeLogEventDetailsDrawer({
   event: RealtimeEvent | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  events: RealtimeEvent[];
+  events: RealtimeEventCollection;
   onSelect: (event: RealtimeEvent) => void;
   onOpenVisitor?: (visitorId: string) => void;
   onOpenSession?: (sessionId: string) => void;
@@ -633,9 +636,9 @@ export function RealtimeLogEventDetailsDrawer({
         <RealtimeEventDetailValue
           icon={
             <LogoIcon
-              src={`${BROWSER_ICON_DIR}/${browserIconKey}.svg`}
-              fallbackSrc={`${BROWSER_ICON_DIR}/${UNKNOWN_ICON_KEY}.svg`}
-              invertInDark={BROWSER_APPLE_ICON_KEYS.has(browserIconKey)}
+              src={resolveBrowserIconUrl(browserIconKey)}
+              fallbackSrc={resolveBrowserIconUrl(UNKNOWN_ICON_KEY)}
+              invertInDark={BROWSER_MONOCHROME_ICON_KEYS.has(browserIconKey)}
             />
           }
           value={browserLabel}
@@ -661,9 +664,9 @@ export function RealtimeLogEventDetailsDrawer({
         <RealtimeEventDetailValue
           icon={
             <LogoIcon
-              src={`${OS_ICON_DIR}/${osIconKey}.svg`}
-              fallbackSrc={`${OS_ICON_DIR}/${UNKNOWN_ICON_KEY}.svg`}
-              invertInDark={OS_APPLE_ICON_KEYS.has(osIconKey)}
+              src={resolveOsIconUrl(osIconKey)}
+              fallbackSrc={resolveOsIconUrl(UNKNOWN_ICON_KEY)}
+              invertInDark={OS_MONOCHROME_ICON_KEYS.has(osIconKey)}
             />
           }
           value={osLabel}
@@ -712,7 +715,7 @@ export function RealtimeLogEventDetailsDrawer({
         <RealtimeEventDetailValue
           icon={
             countryFlagCode ? (
-              <Icon
+              <FlagIcon
                 icon={`flagpack:${countryFlagCode.toLowerCase()}`}
                 style={{ width: 16, height: 12 }}
                 className="block shrink-0"

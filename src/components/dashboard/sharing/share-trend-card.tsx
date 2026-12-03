@@ -14,16 +14,28 @@ import {
   CardTitle,
 } from "@insightflare/ui/card";
 import { RiLineChartLine } from "@remixicon/react";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  queryOptions,
+  useQuery,
+} from "@tanstack/react-query";
 
+import {
+  AnnotationCoverageNotice,
+  type AnnotationCoverageStatus,
+} from "@/components/dashboard/annotations/annotation-coverage-notice";
+import { useSiteChartAnnotations } from "@/components/dashboard/annotations/site-annotations-context";
 import {
   dashboardComparisonLabel,
   useDashboardComparisonQuery,
 } from "@/components/dashboard/comparison/use-dashboard-comparison-query";
+import { useDashboardQueryReady } from "@/components/dashboard/shell/dashboard-query-provider";
 import {
   addZonedInterval,
   startOfZonedInterval,
 } from "@/lib/analytics/time-zone";
+import type { PrivateReadTransport } from "@/lib/dashboard/client/data/types";
+import type { DashboardComparisonQuery } from "@/lib/dashboard/comparison-query";
 import { filterQueryKey } from "@/lib/dashboard/filter-query-key";
 import type {
   DashboardInterval,
@@ -36,6 +48,7 @@ import type {
 import type { FilterDocument } from "@/lib/filter-contract/index";
 import type { Locale } from "@/lib/i18n/config";
 import type { AppMessages } from "@/lib/i18n/messages";
+import type { Annotation } from "@/lib/site-annotations/client/api";
 const CHART_COLORS = [
   "var(--color-chart-1)",
   "var(--color-chart-2)",
@@ -65,6 +78,7 @@ export type ShareTrendFetcher = (
   options?: {
     limit?: number;
     signal?: AbortSignal;
+    transport?: PrivateReadTransport;
   },
 ) => Promise<BrowserTrendData>;
 interface ShareTrendCardProps {
@@ -76,6 +90,7 @@ interface ShareTrendCardProps {
   queryKey: readonly unknown[];
   title: string;
   fetchTrend: ShareTrendFetcher;
+  transport?: PrivateReadTransport;
   limit?: number;
   otherLabel?: string;
   headerBelow?: ReactNode;
@@ -163,7 +178,7 @@ type ShareTrendDataWindow = Pick<
   "from" | "to" | "interval" | "timeZone"
 >;
 function buildShareTrendSeries(
-  trendData: BrowserTrendData,
+  seriesData: BrowserTrendData["series"],
   otherLabel: string,
   palette: ReadonlyArray<string>,
   formatSeriesLabel?: (series: BrowserTrendSeries) => string,
@@ -171,7 +186,7 @@ function buildShareTrendSeries(
     series: BrowserTrendSeries,
   ) => ComponentType<{ className?: string }> | undefined,
 ): ShareTrendAreaSeries[] {
-  return trendData.series.map((series, index) => ({
+  return seriesData.map((series, index) => ({
     key: series.key,
     label: seriesDisplayLabel(series, otherLabel, formatSeriesLabel),
     icon: series.isOther ? undefined : resolveSeriesIcon?.(series),
@@ -283,12 +298,12 @@ function alignComparisonTrendData(
   };
 }
 function buildShareTrendAreaData(
-  trendData: BrowserTrendData,
+  points: BrowserTrendData["data"],
   dataWindow: ShareTrendDataWindow,
   hydrated: boolean,
 ): ShareTrendAreaPoint[] {
   return hydrated
-    ? trendData.data.map((point) => ({
+    ? points.map((point) => ({
         timestampMs: point.timestampMs,
         totalVisitors: point.totalVisitors,
         values: point.visitorsBySeries,
@@ -301,6 +316,8 @@ function ShareTrendPeriodLabel({ label }: { label: string }) {
   );
 }
 export interface ShareTrendChartCardProps {
+  annotations?: readonly Annotation[];
+  annotationStatus?: AnnotationCoverageStatus;
   locale: Locale;
   messages: AppMessages;
   title: string;
@@ -326,6 +343,8 @@ export const ShareTrendChartCard = memo(function ShareTrendChartCard({
   title,
   trendData,
   dataWindow,
+  annotations,
+  annotationStatus,
   comparisonTrendData,
   comparisonDataWindow,
   comparisonLabel,
@@ -341,7 +360,7 @@ export const ShareTrendChartCard = memo(function ShareTrendChartCard({
   const chartSeries = useMemo(
     () =>
       buildShareTrendSeries(
-        trendData,
+        trendData.series,
         otherLabel,
         CHART_COLORS,
         formatSeriesLabel,
@@ -360,7 +379,7 @@ export const ShareTrendChartCard = memo(function ShareTrendChartCard({
     () =>
       alignedComparisonTrendData
         ? buildShareTrendSeries(
-            alignedComparisonTrendData,
+            alignedComparisonTrendData.series,
             otherLabel,
             COMPARISON_CHART_COLORS,
             formatSeriesLabel,
@@ -376,21 +395,14 @@ export const ShareTrendChartCard = memo(function ShareTrendChartCard({
   );
   const initialChartLoading = loading && !hydrated;
   const chartData = useMemo(
-    () => buildShareTrendAreaData(trendData, dataWindow, hydrated),
-    [
-      dataWindow.from,
-      dataWindow.interval,
-      dataWindow.timeZone,
-      dataWindow.to,
-      hydrated,
-      trendData.data,
-    ],
+    () => buildShareTrendAreaData(trendData.data, dataWindow, hydrated),
+    [dataWindow, hydrated, trendData.data],
   );
   const comparisonChartData = useMemo(
     () =>
       alignedComparisonTrendData && comparisonDataWindow
         ? buildShareTrendAreaData(
-            alignedComparisonTrendData,
+            alignedComparisonTrendData.data,
             comparisonDataWindow,
             true,
           )
@@ -418,6 +430,9 @@ export const ShareTrendChartCard = memo(function ShareTrendChartCard({
         {headerBelow ? <div>{headerBelow}</div> : null}
       </CardHeader>
       <CardContent>
+        {annotationStatus ? (
+          <AnnotationCoverageNotice locale={locale} status={annotationStatus} />
+        ) : null}
         <ContentSwitch
           loading={false}
           hasContent={shouldRenderChart || hasComparison}
@@ -443,6 +458,8 @@ export const ShareTrendChartCard = memo(function ShareTrendChartCard({
                         ) : null}
                         <ShareTrendAreaChart
                           data={chartData}
+                          annotations={annotations}
+                          annotationRange={dataWindow}
                           series={chartSeries}
                           locale={locale}
                           timeZone={dataWindow.timeZone}
@@ -540,6 +557,7 @@ function areShareTrendCardPropsEqual(
     previous.filters === next.filters &&
     previous.title === next.title &&
     previous.fetchTrend === next.fetchTrend &&
+    previous.transport === next.transport &&
     previous.limit === next.limit &&
     previous.otherLabel === next.otherLabel &&
     previous.headerBelow === next.headerBelow &&
@@ -549,53 +567,46 @@ function areShareTrendCardPropsEqual(
     previous.queryKey.every((value, index) => value === next.queryKey[index])
   );
 }
-export const ShareTrendCard = memo(function ShareTrendCard({
-  locale,
-  messages,
-  siteId,
-  window,
-  filters,
-  queryKey,
-  title,
-  fetchTrend,
-  limit = 5,
-  otherLabel = messages.browsers.otherLabel,
-  headerBelow,
-  formatSeriesLabel,
-  resolveSeriesIcon,
-}: ShareTrendCardProps) {
-  const filtersKey = useMemo(() => filterQueryKey(filters), [filters]);
-  const comparisonQuery = useDashboardComparisonQuery(window, filters);
-  const comparisonFiltersKey = useMemo(
-    () => (comparisonQuery ? filterQueryKey(comparisonQuery.filters) : "none"),
-    [comparisonQuery],
-  );
-  const currentDataWindow = useMemo(
-    () => ({
-      from: window.from,
-      to: window.to,
-      interval: window.interval,
-      timeZone: window.timeZone,
-    }),
-    [window.from, window.interval, window.timeZone, window.to],
-  );
-  const comparisonDataWindow = useMemo(
-    () =>
-      comparisonQuery
-        ? {
-            from: comparisonQuery.window.from,
-            to: comparisonQuery.window.to,
-            interval: comparisonQuery.window.interval,
-            timeZone: comparisonQuery.window.timeZone,
-          }
-        : null,
-    [comparisonQuery],
-  );
+/** Identical observers (overview and chart) share one cancellable query. */
+export function shareTrendQueryOptions(input: {
+  siteId: string;
+  window: TimeWindow;
+  filters: FilterDocument;
+  queryKey: readonly unknown[];
+  fetchTrend: ShareTrendFetcher;
+  comparisonQuery: DashboardComparisonQuery | null;
+  transport?: PrivateReadTransport;
+  limit?: number;
+}) {
   const {
-    data: trendQueryData,
-    isFetching,
-    isPending,
-  } = useQuery({
+    siteId,
+    window,
+    filters,
+    queryKey,
+    fetchTrend,
+    comparisonQuery,
+    transport,
+    limit = 5,
+  } = input;
+  const filtersKey = filterQueryKey(filters);
+  const comparisonFiltersKey = comparisonQuery
+    ? filterQueryKey(comparisonQuery.filters)
+    : "none";
+  const currentDataWindow = {
+    from: window.from,
+    to: window.to,
+    interval: window.interval,
+    timeZone: window.timeZone,
+  };
+  const comparisonDataWindow = comparisonQuery
+    ? {
+        from: comparisonQuery.window.from,
+        to: comparisonQuery.window.to,
+        interval: comparisonQuery.window.interval,
+        timeZone: comparisonQuery.window.timeZone,
+      }
+    : null;
+  return queryOptions({
     queryKey: [
       "dashboard",
       "share-trend",
@@ -622,6 +633,7 @@ export const ShareTrendCard = memo(function ShareTrendCard({
         fetchTrend(siteId, requestedWindow, requestedFilters, {
           limit,
           signal,
+          ...(transport ? { transport } : {}),
         }).catch((error) =>
           fallbackUnlessAborted(error, () =>
             emptyTrendData(requestedWindow.interval),
@@ -640,7 +652,64 @@ export const ShareTrendCard = memo(function ShareTrendCard({
         comparisonDataWindow,
       };
     },
-    enabled: !import.meta.env.SSR,
+  });
+}
+
+export const ShareTrendCard = memo(function ShareTrendCard({
+  locale,
+  messages,
+  siteId,
+  window,
+  filters,
+  queryKey,
+  title,
+  fetchTrend,
+  transport,
+  limit = 5,
+  otherLabel = messages.browsers.otherLabel,
+  headerBelow,
+  formatSeriesLabel,
+  resolveSeriesIcon,
+}: ShareTrendCardProps) {
+  const queryReady = useDashboardQueryReady();
+  const comparisonQuery = useDashboardComparisonQuery(window, filters);
+  const currentDataWindow = useMemo(
+    () => ({
+      from: window.from,
+      to: window.to,
+      interval: window.interval,
+      timeZone: window.timeZone,
+    }),
+    [window.from, window.to, window.interval, window.timeZone],
+  );
+  const comparisonDataWindow = useMemo(
+    () =>
+      comparisonQuery
+        ? {
+            from: comparisonQuery.window.from,
+            to: comparisonQuery.window.to,
+            interval: comparisonQuery.window.interval,
+            timeZone: comparisonQuery.window.timeZone,
+          }
+        : null,
+    [comparisonQuery],
+  );
+  const {
+    data: trendQueryData,
+    isFetching,
+    isPending,
+  } = useQuery({
+    ...shareTrendQueryOptions({
+      siteId,
+      window,
+      filters,
+      queryKey,
+      fetchTrend,
+      comparisonQuery,
+      transport,
+      limit,
+    }),
+    enabled: queryReady,
     placeholderData: keepPreviousData,
   });
   const loading = isPending || isFetching;
@@ -650,6 +719,15 @@ export const ShareTrendCard = memo(function ShareTrendCard({
   );
   const trendData = trendQueryData?.trendData ?? fallbackTrendData;
   const dataWindow = trendQueryData?.dataWindow ?? currentDataWindow;
+  const { annotations, annotationStatus } = useSiteChartAnnotations(
+    siteId,
+    currentDataWindow,
+    {
+      enabled: queryReady,
+      transport,
+      displayRange: dataWindow,
+    },
+  );
   const comparisonTrendData = comparisonQuery
     ? trendQueryData?.comparisonTrendData
     : undefined;
@@ -671,6 +749,8 @@ export const ShareTrendCard = memo(function ShareTrendCard({
       messages={messages}
       title={title}
       trendData={trendData}
+      annotations={annotations}
+      annotationStatus={annotationStatus}
       dataWindow={dataWindow}
       comparisonTrendData={comparisonTrendData}
       comparisonDataWindow={resolvedComparisonDataWindow}

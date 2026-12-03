@@ -5,6 +5,9 @@ import path from "path";
 import { defineConfig } from "vitest/config";
 import { parse } from "yaml";
 
+import { BalancedCISequencer } from "./scripts/ci-test-sequencer";
+import { regenerateAppMessages } from "./scripts/i18n-check/prune";
+
 // Keep the test pool bounded on high-core machines.  V8 coverage writes one
 // temporary file per worker; an unbounded pool makes that merge flaky under
 // the full check and can also starve the integration tests of CPU.
@@ -32,7 +35,7 @@ const NODE_TEST_FILES = [
   NODE_TEST_SCOPES[NODE_TEST_SCOPES.length - 1],
 ];
 
-export default defineConfig({
+const config = defineConfig({
   plugins: [
     {
       name: "yaml-as-json",
@@ -60,6 +63,8 @@ export default defineConfig({
         test: {
           name: "node",
           environment: "node",
+          // Isolate native node:sqlite and V8 coverage from shared worker threads on Windows.
+          pool: process.platform === "win32" ? "forks" : "threads",
           include: NODE_TEST_FILES,
         },
       },
@@ -85,6 +90,9 @@ export default defineConfig({
     globals: true,
     pool: "threads",
     maxWorkers: VITEST_MAX_WORKERS,
+    ...(process.env.INSIGHTFLARE_CI_BALANCED_SHARDS === "1"
+      ? { sequence: { sequencer: BalancedCISequencer } }
+      : {}),
     alias: {
       "@": path.resolve(__dirname, "./src"),
       "cloudflare:workers": path.resolve(
@@ -135,6 +143,7 @@ export default defineConfig({
         "src/**/analytics.ts",
         "src/**/management.ts",
         "src/lib/i18n/messages.ts",
+        "src/lib/i18n/generated/**",
         "src/tracker/*.min.ts",
         "src/tracker/sdk.no-perf.min.ts",
         "src/lib/dashboard-api/contract/types/**",
@@ -171,4 +180,9 @@ export default defineConfig({
       ),
     },
   },
+});
+
+export default defineConfig(async () => {
+  await regenerateAppMessages();
+  return config;
 });

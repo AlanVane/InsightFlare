@@ -10,6 +10,8 @@ import { PageHeading } from "@insightflare/ui/page-heading";
 import { RiPulseLine, RiRepeat2Line } from "@remixicon/react";
 import { useQuery } from "@tanstack/react-query";
 
+import { AnnotationCoverageNotice } from "@/components/dashboard/annotations/annotation-coverage-notice";
+import { useSiteChartAnnotations } from "@/components/dashboard/annotations/site-annotations-context";
 import {
   dashboardComparisonLabel,
   useDashboardComparisonQuery,
@@ -58,16 +60,16 @@ export function RetentionClientPage({
     [comparisonQuery],
   );
   const granularity = timeWindow.interval;
+  const { annotations, annotationStatus } = useSiteChartAnnotations(
+    siteId,
+    timeWindow,
+    {
+      enabled: !comparisonQuery,
+    },
+  );
   const loadingShape = useMemo(
     () => retentionLoadingShape(timeWindow, granularity, filters),
-    [
-      filters,
-      filtersKey,
-      granularity,
-      timeWindow.from,
-      timeWindow.timeZone,
-      timeWindow.to,
-    ],
+    [filters, granularity, timeWindow],
   );
 
   const {
@@ -120,17 +122,18 @@ export function RetentionClientPage({
   const initialLoading = isPending && queryData === undefined;
   const resolvedLoading = loading || initialLoading;
 
+  const currentData = queryData?.current;
   const viewModel = useMemo(
     () =>
       buildRetentionViewModel(
-        queryData?.current ?? null,
+        currentData ?? null,
         locale,
         messages,
         labels,
         granularity,
         timeWindow,
       ),
-    [queryData?.current, locale, messages, labels, granularity, timeWindow],
+    [currentData, locale, messages, labels, granularity, timeWindow],
   );
   const comparisonViewModel = useMemo(() => {
     if (!comparisonQuery || !queryData?.comparison) return null;
@@ -190,15 +193,23 @@ export function RetentionClientPage({
 
       {resolvedLoading || (!error && !isEmpty) ? (
         <div className="space-y-4">
-          <RetentionMatrix
-            locale={locale}
-            labels={viewLabels}
-            viewModel={viewModel}
-            comparisonViewModel={comparisonViewModel}
-            comparisonLabel={comparisonLabel}
-            loading={resolvedLoading}
-            loadingShape={loadingShape}
-          />
+          <div>
+            <AnnotationCoverageNotice
+              locale={locale}
+              status={annotationStatus}
+            />
+            <RetentionMatrix
+              locale={locale}
+              labels={viewLabels}
+              viewModel={viewModel}
+              annotations={annotations}
+              annotationWindow={timeWindow}
+              comparisonViewModel={comparisonViewModel}
+              comparisonLabel={comparisonLabel}
+              loading={resolvedLoading}
+              loadingShape={loadingShape}
+            />
+          </div>
         </div>
       ) : (
         <AutoTransition

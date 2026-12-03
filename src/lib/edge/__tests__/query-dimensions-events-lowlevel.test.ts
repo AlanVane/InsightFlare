@@ -216,8 +216,13 @@ describe("edge query dimensions low-level coverage", () => {
     expect(calls).toHaveLength(2);
     expect(calls[0].sql).toContain("ranked_session_visits AS");
     expect(calls[0].sql).toContain("ROW_NUMBER() OVER");
-    expect(calls[0].sql).toContain("latest_rank = 1");
+    expect(calls[0].sql).toContain("LAST_VALUE(");
+    expect(calls[0].sql).toContain("last_path AS value");
+    expect(calls[0].sql).toContain(
+      "ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING",
+    );
     expect(calls[1].sql).toContain("first_rank = 1");
+    expect(calls[1].sql).not.toContain("LAST_VALUE(");
     expect(calls[0].sql).not.toContain("SELECT COALESCE(fv2.pathname");
     expect(calls[0].sql).toContain("WHERE TRIM(value) != ''");
     expect(calls[0].bindings).toEqual([
@@ -1173,7 +1178,10 @@ describe("edge query event handlers low-level coverage", () => {
   it("uses a keyset cursor for event records and maps current rows", async () => {
     const { env, calls } = createD1Env([
       [
-        { ...eventRecord({ eventId: "evt-1" }), eventPk: 11 },
+        {
+          ...eventRecord({ eventId: "evt-1", userId: "account-42" }),
+          eventPk: 11,
+        },
         { ...eventRecord({ eventId: "evt-2" }), eventPk: 10 },
       ],
     ]);
@@ -1194,7 +1202,9 @@ describe("edge query event handlers low-level coverage", () => {
     await expect(response.json()).resolves.toMatchObject({
       ok: true,
       data: {
-        items: [{ eventId: "evt-1", eventName: "Signup" }],
+        items: [
+          { eventId: "evt-1", eventName: "Signup", userId: "account-42" },
+        ],
         pagination: {
           limit: 1,
           returned: 1,
@@ -1208,6 +1218,7 @@ describe("edge query event handlers low-level coverage", () => {
     );
     expect(calls[0].sql).not.toContain("OFFSET");
     expect(calls[0].sql).toContain("FROM scope_final_events es");
+    expect(calls[0].sql).toContain("user_id AS userId");
     expect(calls[0].bindings).toEqual([
       ...visitBindings(),
       ...eventBindings(),
@@ -1787,6 +1798,6 @@ describe("edge paginated dimensions low-level coverage", () => {
       items: [],
       pagination: { returned: 0, hasMore: false, nextCursor: null },
     });
-    expect(exit.calls[0].sql).toContain("latest_rank");
+    expect(exit.calls[0].sql).toContain("last_path AS value");
   });
 });

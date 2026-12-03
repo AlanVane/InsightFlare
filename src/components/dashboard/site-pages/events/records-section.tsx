@@ -6,6 +6,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import {
@@ -22,7 +23,11 @@ import {
   RiFileList3Line,
   RiSearchLine,
 } from "@remixicon/react";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import {
+  infiniteQueryOptions,
+  useInfiniteQuery,
+  useQuery,
+} from "@tanstack/react-query";
 
 import {
   AnalyticsDetailsTooltipTarget,
@@ -34,20 +39,39 @@ import {
   CountryRegionMeta,
   DeviceMeta,
   formatPath,
-  formatRelativeTime,
   OsMeta,
   ReferrerMeta,
+  RelativeTimeValue,
+  resolveVisitorAvatarSeed,
   VisitorAvatar,
 } from "@/components/dashboard/journeys/journey-display";
+import { useDashboardQueryReady } from "@/components/dashboard/shell/dashboard-query-provider";
+import { ListActivityNotice } from "@/components/dashboard/site-pages/common/list-activity-notice";
+import {
+  isLiveListWindow,
+  useListActivityRefresh,
+  useLiveListRegistration,
+} from "@/components/dashboard/site-pages/common/use-dashboard-query";
 import { EventDetailDrawer } from "@/components/dashboard/site-pages/events/event-detail-drawer";
+import { useRealtimeListActivity } from "@/hooks/use-realtime-channel";
 import {
   fetchEventRecordDetail,
   fetchEventsRecords,
 } from "@/lib/dashboard/client/data/index";
+import type { PrivateReadTransport } from "@/lib/dashboard/client/data/types";
+import {
+  pushUrlWithoutNavigation,
+  replaceUrlWithoutNavigation,
+  useLiveSearchParams,
+} from "@/lib/dashboard/client/history";
 import { filterQueryKey } from "@/lib/dashboard/filter-query-key";
+import { serializeDashboardSearchParams } from "@/lib/dashboard/filter-state";
 import { numberFormat } from "@/lib/dashboard/format";
 import type { TimeWindow } from "@/lib/dashboard/query-state";
-import type { EventRecord } from "@/lib/dashboard-api/client/edge";
+import type {
+  EventRecord,
+  EventsRecordsData,
+} from "@/lib/dashboard-api/client/edge";
 import type { FilterDocument } from "@/lib/filter-contract/index";
 import type { Locale } from "@/lib/i18n/config";
 import type { AppMessages } from "@/lib/i18n/messages";
@@ -66,6 +90,7 @@ import {
   type EventRecordTableColumnId,
   type SortDirection,
 } from "./types";
+const EVENT_RECORD_QUERY_PARAM = "eventRecordId";
 function SortIndicator({
   active,
   direction,
@@ -159,6 +184,7 @@ function EventRowSkeletonContent({
     <>
       {columns.map((columnId) => (
         <TableCell
+          adjustCheckboxPadding={false}
           key={`${index}-${columnId}`}
           className={columnId === "visitor" ? "pl-4" : undefined}
         >
@@ -197,14 +223,12 @@ const EventRecordTableRowContent = memo(function EventRecordTableRowContent({
   messages,
   labels,
   row,
-  now,
   columns,
 }: {
   locale: Locale;
   messages: AppMessages;
   labels: EventPageCopy;
   row: EventRecord;
-  now: number;
   columns: readonly EventRecordTableColumnId[];
 }) {
   const visitorDisplayId = row.visitorId || row.sessionId || row.visitId;
@@ -213,225 +237,317 @@ const EventRecordTableRowContent = memo(function EventRecordTableRowContent({
     : row.sessionId.trim()
       ? { label: messages.sessionDetail.sessionId, value: row.sessionId.trim() }
       : { label: labels.visit, value: row.visitId.trim() };
-  const referrerHost = row.referrerHost.trim();
-  const cells: Record<EventRecordTableColumnId, ReactNode> = {
-    visitor: (
-      <TableCell className="max-w-36 pl-4">
-        <div className="flex w-28 min-w-0 items-center gap-2">
-          <VisitorAvatar
-            seed={visitorDisplayId || row.eventId}
-            className="size-6"
-          />
-          <AnalyticsDetailsTooltipTarget
-            className="min-w-0 truncate"
-            locale={locale}
-            request={{
-              key: `event-visitor:${row.eventId}:${visitorIdentifier.label}:${visitorIdentifier.value}`,
-              items: [
-                {
-                  label: visitorIdentifier.label,
-                  value: visitorIdentifier.value || messages.common.unknown,
-                  copyValue: visitorIdentifier.value || undefined,
-                },
-              ],
-            }}
-          >
-            <span className="min-w-0 truncate font-mono">
-              {visitorDisplayId}
-            </span>
-          </AnalyticsDetailsTooltipTarget>
-        </div>
-      </TableCell>
-    ),
-    eventName: (
-      <TableCell className="max-w-48">
-        <AnalyticsDetailsTooltipTarget
-          className="block truncate"
-          locale={locale}
-          request={{
-            key: `event-name:${row.eventId}:${row.eventName}`,
-            items: [
-              {
-                label: labels.eventName,
-                value: row.eventName || messages.common.unknown,
-                copyValue: row.eventName || undefined,
-              },
-            ],
-          }}
-        >
-          <span className="block truncate font-medium">{row.eventName}</span>
-        </AnalyticsDetailsTooltipTarget>
-      </TableCell>
-    ),
-    eventId: (
-      <TableCell className="max-w-32">
-        <AnalyticsDetailsTooltipTarget
-          className="block truncate"
-          locale={locale}
-          request={{
-            key: `event-id:${row.eventId}`,
-            items: [
-              {
-                label: labels.eventId,
-                value: row.eventId || messages.common.unknown,
-                copyValue: row.eventId || undefined,
-              },
-            ],
-          }}
-        >
-          <span className="block truncate font-mono text-muted-foreground">
-            {row.eventId}
-          </span>
-        </AnalyticsDetailsTooltipTarget>
-      </TableCell>
-    ),
-    occurredAt: (
-      <TableCell className="max-w-36 text-center font-mono text-muted-foreground">
-        <AnalyticsTimeTooltipTarget
-          className="block truncate"
-          locale={locale}
-          timestamp={row.occurredAt}
-        >
-          {formatRelativeTime(locale, row.occurredAt, now)}
-        </AnalyticsTimeTooltipTarget>
-      </TableCell>
-    ),
-    page: (
-      <TableCell className="max-w-64">
-        <AnalyticsDetailsTooltipTarget
-          className="block truncate"
-          locale={locale}
-          request={{
-            key: `event-page:${row.eventId}:${row.pathname}`,
-            items: [
-              {
-                label: labels.page,
-                value: formatPath(row.pathname),
-                copyValue: formatPath(row.pathname),
-              },
-            ],
-          }}
-        >
-          <span className="block truncate font-mono">
-            {formatPath(row.pathname)}
-          </span>
-        </AnalyticsDetailsTooltipTarget>
-      </TableCell>
-    ),
-    referrer: (
-      <TableCell className="max-w-44">
-        <AnalyticsDetailsTooltipTarget
-          className="block"
-          locale={locale}
-          request={{
-            key: `event-referrer:${row.eventId}:${referrerHost}`,
-            items: [
-              referrerHost
-                ? {
-                    label: messages.common.referrerHost,
-                    value: referrerHost,
-                    copyValue: referrerHost,
-                  }
-                : {
-                    label: messages.common.referrer,
-                    value: messages.overview.direct,
-                  },
-            ],
-          }}
-        >
-          <ReferrerMeta
-            referrerHost={row.referrerHost || ""}
-            directLabel={messages.overview.direct}
-            className="w-full"
-          />
-        </AnalyticsDetailsTooltipTarget>
-      </TableCell>
-    ),
-    location: (
-      <TableCell className="max-w-52">
-        <AnalyticsDetailsTooltipTarget
-          className="block"
-          locale={locale}
-          request={{
-            key: `event-location:${row.eventId}:${row.country}:${row.region}:${row.city}`,
-            items: [
-              {
-                label: messages.common.location,
-                value: (
+  const cells: ReactNode[] = [];
+  for (const columnId of columns) {
+    switch (columnId) {
+      case "visitor":
+        cells.push(
+          <Fragment key={columnId}>
+            {
+              <TableCell
+                adjustCheckboxPadding={false}
+                className="max-w-36 pl-4"
+              >
+                <div className="flex w-28 min-w-0 items-center gap-2">
+                  <VisitorAvatar
+                    seed={resolveVisitorAvatarSeed(row.userId, row.visitorId)}
+                    className="size-6"
+                  />
+                  <AnalyticsDetailsTooltipTarget
+                    className="min-w-0 truncate"
+                    locale={locale}
+                    request={{
+                      key: `event-visitor:${row.eventId}:${visitorIdentifier.label}:${visitorIdentifier.value}`,
+                      items: [
+                        {
+                          label: visitorIdentifier.label,
+                          value:
+                            visitorIdentifier.value || messages.common.unknown,
+                          copyValue: visitorIdentifier.value || undefined,
+                        },
+                      ],
+                    }}
+                  >
+                    <span className="min-w-0 truncate font-mono">
+                      {visitorDisplayId}
+                    </span>
+                  </AnalyticsDetailsTooltipTarget>
+                </div>
+              </TableCell>
+            }
+          </Fragment>,
+        );
+        break;
+      case "eventName":
+        cells.push(
+          <Fragment key={columnId}>
+            {
+              <TableCell adjustCheckboxPadding={false} className="max-w-48">
+                <AnalyticsDetailsTooltipTarget
+                  className="block truncate"
+                  locale={locale}
+                  request={{
+                    key: `event-name:${row.eventId}:${row.eventName}`,
+                    items: [
+                      {
+                        label: labels.eventName,
+                        value: row.eventName || messages.common.unknown,
+                        copyValue: row.eventName || undefined,
+                      },
+                    ],
+                  }}
+                >
+                  <span className="block truncate font-medium">
+                    {row.eventName}
+                  </span>
+                </AnalyticsDetailsTooltipTarget>
+              </TableCell>
+            }
+          </Fragment>,
+        );
+        break;
+      case "eventId":
+        cells.push(
+          <Fragment key={columnId}>
+            {
+              <TableCell adjustCheckboxPadding={false} className="max-w-32">
+                <AnalyticsDetailsTooltipTarget
+                  className="block truncate"
+                  locale={locale}
+                  request={{
+                    key: `event-id:${row.eventId}`,
+                    items: [
+                      {
+                        label: labels.eventId,
+                        value: row.eventId || messages.common.unknown,
+                        copyValue: row.eventId || undefined,
+                      },
+                    ],
+                  }}
+                >
+                  <span className="block truncate font-mono text-muted-foreground">
+                    {row.eventId}
+                  </span>
+                </AnalyticsDetailsTooltipTarget>
+              </TableCell>
+            }
+          </Fragment>,
+        );
+        break;
+      case "occurredAt":
+        cells.push(
+          <Fragment key={columnId}>
+            {
+              <TableCell
+                adjustCheckboxPadding={false}
+                className="max-w-36 text-center font-mono text-muted-foreground"
+              >
+                <AnalyticsTimeTooltipTarget
+                  className="block truncate"
+                  locale={locale}
+                  timestamp={row.occurredAt}
+                >
+                  <RelativeTimeValue
+                    locale={locale}
+                    timestamp={row.occurredAt}
+                  />
+                </AnalyticsTimeTooltipTarget>
+              </TableCell>
+            }
+          </Fragment>,
+        );
+        break;
+      case "page":
+        cells.push(
+          <Fragment key={columnId}>
+            {
+              <TableCell adjustCheckboxPadding={false} className="max-w-64">
+                <AnalyticsDetailsTooltipTarget
+                  className="block truncate"
+                  locale={locale}
+                  request={{
+                    key: `event-page:${row.eventId}:${row.pathname}`,
+                    items: [
+                      {
+                        label: labels.page,
+                        value: formatPath(row.pathname),
+                        copyValue: formatPath(row.pathname),
+                      },
+                    ],
+                  }}
+                >
+                  <span className="block truncate font-mono">
+                    {formatPath(row.pathname)}
+                  </span>
+                </AnalyticsDetailsTooltipTarget>
+              </TableCell>
+            }
+          </Fragment>,
+        );
+        break;
+      case "referrer": {
+        const referrerHost = row.referrerHost.trim();
+        cells.push(
+          <Fragment key={columnId}>
+            {
+              <TableCell adjustCheckboxPadding={false} className="max-w-44">
+                <AnalyticsDetailsTooltipTarget
+                  className="block"
+                  locale={locale}
+                  request={{
+                    key: `event-referrer:${row.eventId}:${referrerHost}`,
+                    items: [
+                      referrerHost
+                        ? {
+                            label: messages.common.referrerHost,
+                            value: referrerHost,
+                            copyValue: referrerHost,
+                          }
+                        : {
+                            label: messages.common.referrer,
+                            value: messages.overview.direct,
+                          },
+                    ],
+                  }}
+                >
+                  <ReferrerMeta
+                    referrerHost={row.referrerHost || ""}
+                    directLabel={messages.overview.direct}
+                    className="w-full"
+                  />
+                </AnalyticsDetailsTooltipTarget>
+              </TableCell>
+            }
+          </Fragment>,
+        );
+        break;
+      }
+      case "location":
+        cells.push(
+          <Fragment key={columnId}>
+            {
+              <TableCell adjustCheckboxPadding={false} className="max-w-52">
+                <AnalyticsDetailsTooltipTarget
+                  className="block"
+                  locale={locale}
+                  request={{
+                    key: `event-location:${row.eventId}:${row.country}:${row.region}:${row.city}`,
+                    items: [
+                      {
+                        label: messages.common.location,
+                        value: (
+                          <CountryRegionMeta
+                            locale={locale}
+                            messages={messages}
+                            country={row.country || ""}
+                            region={row.region}
+                            city={row.city}
+                            className="max-w-none text-background [&_.text-foreground]:text-background"
+                          />
+                        ),
+                      },
+                    ],
+                  }}
+                >
                   <CountryRegionMeta
                     locale={locale}
                     messages={messages}
                     country={row.country || ""}
                     region={row.region}
-                    city={row.city}
-                    className="max-w-none text-background [&_.text-foreground]:text-background"
+                    className="w-full"
                   />
-                ),
-              },
-            ],
-          }}
-        >
-          <CountryRegionMeta
-            locale={locale}
-            messages={messages}
-            country={row.country || ""}
-            region={row.region}
-            className="w-full"
-          />
-        </AnalyticsDetailsTooltipTarget>
-      </TableCell>
-    ),
-    os: (
-      <TableCell className="max-w-40">
-        <OsMeta
-          os={row.os || ""}
-          version={row.osVersion}
-          unknownLabel={messages.common.unknown}
-          className="w-full"
-        />
-      </TableCell>
-    ),
-    browser: (
-      <TableCell className="max-w-40">
-        <BrowserMeta
-          browser={row.browser || ""}
-          version={row.browserVersion}
-          unknownLabel={messages.common.unknown}
-          className="w-full"
-        />
-      </TableCell>
-    ),
-    device: (
-      <TableCell className="max-w-36">
-        <DeviceMeta
-          deviceType={row.deviceType || ""}
-          deviceLabels={messages.common.deviceLabels}
-          unknownLabel={messages.common.unknown}
-          className="w-full"
-        />
-      </TableCell>
-    ),
-    payload: (
-      <TableCell className="pr-4 text-right font-mono tabular-nums">
-        {numberFormat(locale, row.valueCount)}
-      </TableCell>
-    ),
-    nodeCount: (
-      <TableCell className="pr-4 text-right font-mono tabular-nums">
-        {numberFormat(locale, row.nodeCount)}
-      </TableCell>
-    ),
-  };
-
-  return (
-    <>
-      {columns.map((columnId) => (
-        <Fragment key={columnId}>{cells[columnId]}</Fragment>
-      ))}
-    </>
-  );
+                </AnalyticsDetailsTooltipTarget>
+              </TableCell>
+            }
+          </Fragment>,
+        );
+        break;
+      case "os":
+        cells.push(
+          <Fragment key={columnId}>
+            {
+              <TableCell adjustCheckboxPadding={false} className="max-w-40">
+                <OsMeta
+                  os={row.os || ""}
+                  version={row.osVersion}
+                  unknownLabel={messages.common.unknown}
+                  className="w-full"
+                />
+              </TableCell>
+            }
+          </Fragment>,
+        );
+        break;
+      case "browser":
+        cells.push(
+          <Fragment key={columnId}>
+            {
+              <TableCell adjustCheckboxPadding={false} className="max-w-40">
+                <BrowserMeta
+                  browser={row.browser || ""}
+                  version={row.browserVersion}
+                  unknownLabel={messages.common.unknown}
+                  className="w-full"
+                />
+              </TableCell>
+            }
+          </Fragment>,
+        );
+        break;
+      case "device":
+        cells.push(
+          <Fragment key={columnId}>
+            {
+              <TableCell adjustCheckboxPadding={false} className="max-w-36">
+                <DeviceMeta
+                  deviceType={row.deviceType || ""}
+                  deviceLabels={messages.common.deviceLabels}
+                  unknownLabel={messages.common.unknown}
+                  className="w-full"
+                />
+              </TableCell>
+            }
+          </Fragment>,
+        );
+        break;
+      case "payload":
+        cells.push(
+          <Fragment key={columnId}>
+            {
+              <TableCell
+                adjustCheckboxPadding={false}
+                className="pr-4 text-right font-mono tabular-nums"
+              >
+                {numberFormat(locale, row.valueCount)}
+              </TableCell>
+            }
+          </Fragment>,
+        );
+        break;
+      case "nodeCount":
+        cells.push(
+          <Fragment key={columnId}>
+            {
+              <TableCell
+                adjustCheckboxPadding={false}
+                className="pr-4 text-right font-mono tabular-nums"
+              >
+                {numberFormat(locale, row.nodeCount)}
+              </TableCell>
+            }
+          </Fragment>,
+        );
+        break;
+      default: {
+        const unexpectedColumn: never = columnId;
+        cells.push(<Fragment key={unexpectedColumn} />);
+      }
+    }
+  }
+  return <>{cells}</>;
 });
 const EventRecordsTable = memo(function EventRecordsTable({
+  notice,
   locale,
   messages,
   labels,
@@ -447,6 +563,7 @@ const EventRecordsTable = memo(function EventRecordsTable({
   onLoadMore,
   visibleColumnIds,
 }: {
+  notice?: ReactNode;
   locale: Locale;
   messages: AppMessages;
   labels: EventPageCopy;
@@ -462,13 +579,6 @@ const EventRecordsTable = memo(function EventRecordsTable({
   onLoadMore: () => void;
   visibleColumnIds: readonly EventRecordTableColumnId[];
 }) {
-  const [now, setNow] = useState(() => Date.now());
-
-  useEffect(() => {
-    const interval = window.setInterval(() => setNow(Date.now()), 30_000);
-    return () => window.clearInterval(interval);
-  }, []);
-
   const headers = useMemo<Record<EventRecordTableColumnId, ReactNode>>(
     () => ({
       visitor: <TableHead className="pl-4">{labels.visitor}</TableHead>,
@@ -540,7 +650,6 @@ const EventRecordsTable = memo(function EventRecordsTable({
           messages={messages}
           labels={labels}
           row={row}
-          now={now}
           columns={visibleColumnIds}
         />
       ),
@@ -557,7 +666,7 @@ const EventRecordsTable = memo(function EventRecordsTable({
         },
       },
     }),
-    [labels, locale, messages, now, onOpenRecord, visibleColumnIds],
+    [labels, locale, messages, onOpenRecord, visibleColumnIds],
   );
   const renderSkeletonRow = useCallback(
     (index: number) => (
@@ -569,6 +678,7 @@ const EventRecordsTable = memo(function EventRecordsTable({
 
   return (
     <AnalyticsDataTable
+      notice={notice}
       minTableWidth="92rem"
       tableClassName="min-w-[92rem]"
       header={header}
@@ -592,6 +702,63 @@ const EventRecordsTable = memo(function EventRecordsTable({
     />
   );
 });
+export function eventRecordsQueryOptions(input: {
+  siteId: string;
+  window: TimeWindow;
+  filters: FilterDocument;
+  eventName?: string;
+  search?: string;
+  sort?: EventRecordSortState;
+  transport?: PrivateReadTransport;
+  enabled?: boolean;
+}) {
+  const {
+    siteId,
+    window: timeWindow,
+    filters,
+    eventName,
+    search = "",
+    sort = DEFAULT_EVENT_RECORD_SORT,
+    transport,
+    enabled: queryReady = true,
+  } = input;
+  const filtersKey = filterQueryKey(filters);
+  return infiniteQueryOptions({
+    queryKey: [
+      "dashboard",
+      "event-records",
+      siteId,
+      timeWindow.from,
+      timeWindow.to,
+      timeWindow.interval,
+      timeWindow.timeZone,
+      filtersKey,
+      search,
+      sort.key,
+      sort.direction,
+      eventName ?? "",
+    ],
+    queryFn: ({ pageParam, signal }) =>
+      fetchEventsRecords(siteId, timeWindow, filters, {
+        cursor: pageParam,
+        limit: EVENT_PAGE_SIZE,
+        sortBy: sort.key,
+        sortDir: sort.direction,
+        search: search,
+        eventName,
+        signal,
+        ...(transport ? { transport } : {}),
+      }),
+    initialPageParam: null as string | null,
+    getNextPageParam: (lastPage) => {
+      const pagination = lastPage.data?.pagination;
+      return pagination?.hasMore && pagination.nextCursor
+        ? pagination.nextCursor
+        : undefined;
+    },
+    enabled: queryReady,
+  });
+}
 export const EventRecordsSection = memo(function EventRecordsSection({
   locale,
   messages,
@@ -601,6 +768,7 @@ export const EventRecordsSection = memo(function EventRecordsSection({
   window: timeWindow,
   filters,
   eventName,
+  transport,
 }: {
   locale: Locale;
   messages: AppMessages;
@@ -610,14 +778,18 @@ export const EventRecordsSection = memo(function EventRecordsSection({
   window: TimeWindow;
   filters: FilterDocument;
   eventName?: string;
+  transport?: PrivateReadTransport;
 }) {
+  const queryReady = useDashboardQueryReady();
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [sort, setSort] = useState<EventRecordSortState>(
     DEFAULT_EVENT_RECORD_SORT,
   );
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [selectedEventId, setSelectedEventId] = useState("");
+  const searchParams = useLiveSearchParams();
+  const selectedEventId =
+    searchParams.get(EVENT_RECORD_QUERY_PARAM)?.trim() ?? "";
+  const openedRecordFromListRef = useRef(false);
   const eventColumnDefinitions = useMemo<
     readonly AnalyticsTableColumnDefinition<EventRecordTableColumnId>[]
   >(
@@ -641,7 +813,10 @@ export const EventRecordsSection = memo(function EventRecordsSection({
     storageKey: "insightflare:analytics-table-columns:events",
     columns: eventColumnDefinitions,
   });
-  const filtersKey = useMemo(() => filterQueryKey(filters), [filters]);
+
+  useEffect(() => {
+    if (!selectedEventId) openedRecordFromListRef.current = false;
+  }, [selectedEventId]);
 
   useEffect(() => {
     const timeoutId = window.setTimeout(() => {
@@ -649,6 +824,78 @@ export const EventRecordsSection = memo(function EventRecordsSection({
     }, 300);
     return () => window.clearTimeout(timeoutId);
   }, [query]);
+
+  const listGeneration = JSON.stringify([
+    siteId,
+    timeWindow.preset,
+    timeWindow.from,
+    timeWindow.to,
+    timeWindow.interval,
+    timeWindow.timeZone,
+    filterQueryKey(filters),
+    eventName ?? "",
+    debouncedQuery,
+    sort.key,
+    sort.direction,
+    queryReady,
+  ]);
+  // Named event details, custom bounds and arbitrary filters keep SQL semantics.
+  const activityEnabled =
+    queryReady &&
+    Boolean(siteId) &&
+    !siteId.startsWith("public:") &&
+    filters.root === null &&
+    !eventName?.trim() &&
+    !query.trim() &&
+    !debouncedQuery &&
+    timeWindow.preset !== "custom" &&
+    isLiveListWindow(timeWindow);
+  useLiveListRegistration(
+    siteId,
+    activityEnabled
+      ? "live"
+      : eventName?.trim() || query.trim() || debouncedQuery
+        ? "search"
+        : null,
+  );
+  const activity = useRealtimeListActivity(
+    siteId,
+    "event",
+    listGeneration,
+    timeWindow.from,
+    activityEnabled,
+  );
+  const listRefresh = useListActivityRefresh<EventsRecordsData>({
+    generation: listGeneration,
+    enabled: activityEnabled,
+    baseWindow: timeWindow,
+    queryKey: (window) =>
+      eventRecordsQueryOptions({
+        siteId,
+        window,
+        filters,
+        eventName,
+        search: debouncedQuery,
+        sort,
+      }).queryKey,
+    fetchFirstPage: (window, signal) =>
+      fetchEventsRecords(siteId, window, filters, {
+        limit: EVENT_PAGE_SIZE,
+        sortBy: sort.key,
+        sortDir: sort.direction,
+        search: debouncedQuery,
+        eventName,
+        signal,
+        strict: true,
+      }),
+    onRefreshStarted: activity.beginRefresh,
+    onSuccess: (page, window) =>
+      activity.acknowledge(
+        new Map(page.data.items.map((row) => [row.eventId, row.occurredAt])),
+        window.from,
+        window.to,
+      ),
+  });
 
   const {
     data,
@@ -659,40 +906,18 @@ export const EventRecordsSection = memo(function EventRecordsSection({
     isFetching,
     isFetchingNextPage,
     isPending,
-  } = useInfiniteQuery({
-    queryKey: [
-      "dashboard",
-      "event-records",
+  } = useInfiniteQuery(
+    eventRecordsQueryOptions({
       siteId,
-      timeWindow.from,
-      timeWindow.to,
-      timeWindow.interval,
-      timeWindow.timeZone,
-      filtersKey,
-      debouncedQuery,
-      sort.key,
-      sort.direction,
-      eventName ?? "",
-    ],
-    queryFn: ({ pageParam, signal }) =>
-      fetchEventsRecords(siteId, timeWindow, filters, {
-        cursor: pageParam,
-        limit: EVENT_PAGE_SIZE,
-        sortBy: sort.key,
-        sortDir: sort.direction,
-        search: debouncedQuery,
-        eventName,
-        signal,
-      }),
-    initialPageParam: null as string | null,
-    getNextPageParam: (lastPage) => {
-      const pagination = lastPage.data?.pagination;
-      return pagination?.hasMore && pagination.nextCursor
-        ? pagination.nextCursor
-        : undefined;
-    },
-    enabled: typeof window !== "undefined",
-  });
+      window: listRefresh.window,
+      filters,
+      eventName,
+      search: debouncedQuery,
+      sort,
+      transport,
+      enabled: queryReady,
+    }),
+  );
   const rows = useMemo(
     () =>
       data?.pages.reduce<EventRecord[]>(
@@ -708,9 +933,23 @@ export const EventRecordsSection = memo(function EventRecordsSection({
   const replacingRows = isPending || (isFetching && !isFetchingNextPage);
   const hasMore = hasNextPage ?? false;
   const loadNextPage = useCallback(() => {
-    if (loadingInitial || loadingMore || appendError || !hasMore) return;
+    if (
+      loadingInitial ||
+      loadingMore ||
+      appendError ||
+      !hasMore ||
+      listRefresh.refreshing
+    )
+      return;
     void fetchNextPage();
-  }, [appendError, fetchNextPage, hasMore, loadingInitial, loadingMore]);
+  }, [
+    appendError,
+    fetchNextPage,
+    hasMore,
+    loadingInitial,
+    loadingMore,
+    listRefresh.refreshing,
+  ]);
 
   const detailQuery = useQuery({
     queryKey: [
@@ -718,16 +957,15 @@ export const EventRecordsSection = memo(function EventRecordsSection({
       "event-record-detail",
       siteId,
       selectedEventId,
-      timeWindow.from,
-      timeWindow.to,
+      listRefresh.window.from,
+      listRefresh.window.to,
     ],
     queryFn: ({ signal }) =>
-      fetchEventRecordDetail(siteId, selectedEventId, timeWindow, {
+      fetchEventRecordDetail(siteId, selectedEventId, listRefresh.window, {
         signal,
         preserveErrors: true,
       }),
-    enabled:
-      typeof window !== "undefined" && drawerOpen && Boolean(selectedEventId),
+    enabled: typeof window !== "undefined" && Boolean(selectedEventId),
   });
   const detail = detailQuery.data?.data ?? null;
   const detailLoading = detailQuery.isPending && !detail;
@@ -744,10 +982,33 @@ export const EventRecordsSection = memo(function EventRecordsSection({
     );
   }, []);
 
-  const openRecord = useCallback((eventId: string) => {
-    setSelectedEventId(eventId);
-    setDrawerOpen(true);
-  }, []);
+  const openRecord = useCallback(
+    (eventId: string) => {
+      const normalizedEventId = eventId.trim();
+      if (!normalizedEventId) return;
+      const params = new URLSearchParams(searchParams.toString());
+      if (params.get(EVENT_RECORD_QUERY_PARAM)?.trim() === normalizedEventId)
+        return;
+      params.set(EVENT_RECORD_QUERY_PARAM, normalizedEventId);
+      openedRecordFromListRef.current = true;
+      const query = serializeDashboardSearchParams(params);
+      pushUrlWithoutNavigation(query ? `${pathname}?${query}` : pathname);
+    },
+    [pathname, searchParams],
+  );
+
+  const closeRecord = useCallback(() => {
+    const params = new URLSearchParams(globalThis.window.location.search);
+    if (!params.has(EVENT_RECORD_QUERY_PARAM)) return;
+    if (openedRecordFromListRef.current) {
+      openedRecordFromListRef.current = false;
+      globalThis.window.history.back();
+      return;
+    }
+    params.delete(EVENT_RECORD_QUERY_PARAM);
+    const query = serializeDashboardSearchParams(params);
+    replaceUrlWithoutNavigation(query ? `${pathname}?${query}` : pathname);
+  }, [pathname]);
 
   return (
     <section className="space-y-3">
@@ -780,22 +1041,37 @@ export const EventRecordsSection = memo(function EventRecordsSection({
         </div>
       </div>
 
-      <EventRecordsTable
-        locale={locale}
-        messages={messages}
-        labels={labels}
-        rows={rows}
-        sort={sort}
-        onSort={toggleSort}
-        onOpenRecord={openRecord}
-        loadingRows={replacingRows}
-        loadingMore={loadingMore}
-        error={error}
-        appendError={appendError}
-        hasMore={hasMore}
-        onLoadMore={loadNextPage}
-        visibleColumnIds={eventColumns.visibleIds}
-      />
+      <div>
+        <EventRecordsTable
+          notice={
+            <ListActivityNotice
+              messages={messages.realtime}
+              kind="event"
+              enabled={activityEnabled}
+              count={activity.count}
+              unknown={activity.unknown}
+              refreshing={listRefresh.refreshing}
+              fetching={isFetching}
+              refreshError={listRefresh.refreshError}
+              onRefresh={() => void listRefresh.refresh()}
+            />
+          }
+          locale={locale}
+          messages={messages}
+          labels={labels}
+          rows={rows}
+          sort={sort}
+          onSort={toggleSort}
+          onOpenRecord={openRecord}
+          loadingRows={replacingRows}
+          loadingMore={loadingMore}
+          error={error}
+          appendError={appendError}
+          hasMore={hasMore}
+          onLoadMore={loadNextPage}
+          visibleColumnIds={eventColumns.visibleIds}
+        />
+      </div>
 
       <EventDetailDrawer
         locale={locale}
@@ -803,8 +1079,10 @@ export const EventRecordsSection = memo(function EventRecordsSection({
         labels={labels}
         siteId={siteId}
         pathname={pathname}
-        open={drawerOpen}
-        onOpenChange={setDrawerOpen}
+        open={Boolean(selectedEventId)}
+        onOpenChange={(open) => {
+          if (!open) closeRecord();
+        }}
         detail={detail}
         loading={detailLoading}
         error={detailError}

@@ -1,3 +1,5 @@
+import type { RealtimeViewsBaseline } from "@/lib/realtime/types";
+
 import type { PaginatedCollection } from "./pagination";
 
 export interface OverviewMetrics {
@@ -40,6 +42,7 @@ export interface OverviewDetailData {
 export interface OverviewData {
   ok: boolean;
   data: OverviewMetrics;
+  viewsBaseline?: RealtimeViewsBaseline;
   previousData?: OverviewMetrics;
   changeRates?: OverviewChangeRates;
   detail?: OverviewDetailData;
@@ -87,6 +90,8 @@ export interface OverviewGeoDimensionTabsData {
 }
 
 export interface OverviewGeoPointsData {
+  /** Exclusive SQL cutoff, present only for an opted-in private live report. */
+  liveCutMs?: number;
   ok: boolean;
   data: Array<{
     latitude: number;
@@ -122,7 +127,7 @@ export interface OverviewGeoPointsData {
 
 export interface OverviewTabData {
   ok: boolean;
-  data: PaginatedCollection<OverviewTableRow>;
+  data: PaginatedCollection<OverviewTableRow> & { totalViews?: number };
 }
 
 export interface OverviewGeoTabData {

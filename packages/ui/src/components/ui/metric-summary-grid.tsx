@@ -30,6 +30,7 @@ export interface MetricSummaryItem {
   tone?: MetricSummaryTone;
   loading?: boolean;
   detailLoading?: boolean;
+  detailLoadingIndicator?: "spinner" | "skeleton" | "none";
   onClick?: () => void;
   pressed?: boolean;
   disabled?: boolean;
@@ -54,17 +55,17 @@ const COLUMN_CLASSES: Record<
 
 const VALUE_TONE_CLASSES: Record<MetricSummaryTone, string> = {
   default: "text-foreground",
-  positive: "text-primary",
-  warning: "text-amber-500",
-  critical: "text-destructive",
+  positive: "text-success-text",
+  warning: "text-warning-text",
+  critical: "text-danger-text",
 };
 
 const CHANGE_TONE_CLASSES: Record<
   NonNullable<MetricSummaryChange["tone"]>,
   string
 > = {
-  positive: "text-emerald-600",
-  negative: "text-rose-600",
+  positive: "text-metric-positive",
+  negative: "text-metric-negative",
   neutral: "text-muted-foreground",
 };
 
@@ -76,7 +77,8 @@ function MetricSummaryCell({
   loading: boolean;
 }) {
   const isLoading = item.loading ?? loading;
-  const isDetailLoading = isLoading || item.detailLoading;
+  const isDetailLoading =
+    item.detailLoadingIndicator !== "none" && (isLoading || item.detailLoading);
   const contentKey = isLoading
     ? "loading"
     : `${item.value}:${item.change?.value ?? ""}:${
@@ -151,10 +153,16 @@ function MetricSummaryCell({
         presenceMode="wait"
       >
         {isDetailLoading ? (
-          <Skeleton
-            key="loading"
-            className="h-full w-[min(12rem,72%)] rounded-none"
-          />
+          item.detailLoadingIndicator === "spinner" ? (
+            <div key="loading" className="flex h-full items-center">
+              <Spinner className="size-3" />
+            </div>
+          ) : (
+            <Skeleton
+              key="loading"
+              className="h-full w-[min(12rem,72%)] rounded-none"
+            />
+          )
         ) : (
           <p
             key={item.detail ?? "detail"}

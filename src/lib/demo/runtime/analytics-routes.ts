@@ -18,6 +18,7 @@ import {
   generateDemoReferrerRadar,
 } from "@/lib/demo/realtime/browser-client";
 import {
+  generateDemoEventComparison,
   generateDemoEventFields,
   generateDemoEventRecordDetail,
   generateDemoEventsRecords,
@@ -270,7 +271,7 @@ export function handleDemoAnalyticsRoutes(
     );
   }
   if (path.includes("/overview-geo-points")) {
-    return generateDemoGeoPoints(siteId, params);
+    return generateDemoGeoPoints(siteId, params, true);
   }
   if (
     path.includes("/journey-event-detail") ||
@@ -321,6 +322,14 @@ export function handleDemoAnalyticsRoutes(
   if (path.includes("/event-type-detail")) {
     return generateDemoEventTypeDetail(siteId, params);
   }
+  const eventComparisonTab =
+    /\/events-compare-(name|path|title|hostname)$/.exec(path)?.[1];
+  if (eventComparisonTab)
+    return generateDemoEventComparison(
+      siteId,
+      eventComparisonTab as "name" | "path" | "title" | "hostname",
+      params,
+    );
   if (path.includes("/events-summary")) {
     return generateDemoEventsSummary(siteId, params);
   }
@@ -356,7 +365,7 @@ export function handleDemoAnalyticsRoutes(
     return generateDemoPerformance(siteId, params);
   }
   if (path.includes("/overview")) {
-    return generateDemoOverview(siteId, params);
+    return generateDemoOverview(siteId, params, true);
   }
   if (path.includes("/browser-cross-breakdown")) {
     return generateDemoBrowserCrossBreakdown(siteId, params);

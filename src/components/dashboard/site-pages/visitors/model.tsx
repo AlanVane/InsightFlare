@@ -24,6 +24,7 @@ import { type SessionSortState } from "@/components/dashboard/sessions/sessions-
 import type { VisitorLocationPoint } from "@/components/dashboard/site-pages/visitors/visitor-detail-map-stage";
 import { EMPTY_DASHBOARD_FILTER_DOCUMENT } from "@/lib/dashboard/filter-state";
 import { intlLocale, numberFormat } from "@/lib/dashboard/format";
+import type { TimeWindow } from "@/lib/dashboard/query-state";
 import type {
   JourneyEvent,
   JourneyPerformanceMetricSummary,
@@ -43,6 +44,7 @@ export interface VisitorDetailClientPageProps {
   siteId: string;
   pathname: string;
   visitorId: string;
+  timeWindow?: TimeWindow;
   onOpenSession?: (sessionId: string) => void;
 }
 export type VisitorDetail = NonNullable<VisitorDetailData["data"]>;
@@ -125,18 +127,18 @@ const VISITOR_PERFORMANCE_THRESHOLDS: Record<
 };
 const VISITOR_PERFORMANCE_STATUS_STYLE = {
   great: {
-    labelClassName: "text-chart-4",
-    softClassName: "bg-chart-4/10 text-chart-4",
+    labelClassName: "text-success-text",
+    softClassName: "bg-success-surface text-success-text",
     icon: RiCheckboxCircleFill,
   },
   "needs-improvement": {
-    labelClassName: "text-[oklch(0.75_0.16_80)]",
-    softClassName: "bg-[oklch(0.75_0.16_80_/_0.12)] text-[oklch(0.75_0.16_80)]",
+    labelClassName: "text-warning-text",
+    softClassName: "bg-warning-surface text-warning-text",
     icon: RiErrorWarningFill,
   },
   poor: {
-    labelClassName: "text-destructive",
-    softClassName: "bg-destructive/10 text-destructive",
+    labelClassName: "text-danger-text",
+    softClassName: "bg-danger-surface text-danger-text",
     icon: RiCloseCircleFill,
   },
   none: {

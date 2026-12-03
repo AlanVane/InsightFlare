@@ -6,7 +6,7 @@ import {
 } from "@insightflare/product-ui/realtime";
 import { useReducedMotion } from "motion/react";
 
-import { useDashboardQueryControls } from "@/components/dashboard/shell/dashboard-query-provider";
+import { useDashboardTimeZone } from "@/components/dashboard/shell/dashboard-query-provider";
 import { SessionDetailClientPage } from "@/components/dashboard/site-pages/sessions/session-detail-client-page";
 import { VisitorDetailClientPage } from "@/components/dashboard/site-pages/visitors/visitor-detail-client-page";
 import { intlLocale, shortDateTime } from "@/lib/dashboard/format";
@@ -31,7 +31,7 @@ export const RealtimeLogStreamCard = memo(function RealtimeLogStreamCard({
   siteId,
   pathname,
 }: RealtimeLogStreamCardProps) {
-  const { timeZone } = useDashboardQueryControls();
+  const timeZone = useDashboardTimeZone();
   const reduceLogItemMotion = useReducedMotion() ?? false;
   const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_EVENTS);
   const [selectedEvent, setSelectedEvent] = useState<RealtimeEvent | null>(
@@ -92,10 +92,10 @@ export const RealtimeLogStreamCard = memo(function RealtimeLogStreamCard({
       }),
     [locale, messages, timeZone, visibleEvents],
   );
-  const eventsRef = useRef(events);
+  const eventsRef = useRef(visibleEvents);
   useEffect(() => {
-    eventsRef.current = events;
-  }, [events]);
+    eventsRef.current = visibleEvents;
+  }, [visibleEvents]);
 
   useEffect(() => {
     setVisibleCount((previous) => {
@@ -230,12 +230,13 @@ export const RealtimeLogStreamCard = memo(function RealtimeLogStreamCard({
   );
 
   useEffect(() => {
+    const closeTimers = nestedEventDetailCloseTimersRef.current;
     return () => {
       clearSelectedEventTimer();
-      nestedEventDetailCloseTimersRef.current.forEach((timerId) => {
+      closeTimers.forEach((timerId) => {
         window.clearTimeout(timerId);
       });
-      nestedEventDetailCloseTimersRef.current.clear();
+      closeTimers.clear();
       if (nestedEventDetailsClearTimerRef.current !== null) {
         window.clearTimeout(nestedEventDetailsClearTimerRef.current);
       }

@@ -11,10 +11,22 @@ import {
 import { Skeleton } from "@insightflare/ui/skeleton";
 import { Spinner } from "@insightflare/ui/spinner";
 import { RiSearchLine } from "@remixicon/react";
-import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Customized,
+  XAxis,
+  YAxis,
+} from "recharts";
 
+import { ChartAnnotationLayer } from "../annotations/chart-annotation-layer";
+import {
+  type ChartAnnotationOptions,
+  useCategoricalAnnotationProps,
+} from "../annotations/use-annotation-layer";
 import { cn } from "../utils/cn";
-import { buildComplementaryOklchPalette } from "./chart-colors";
+import { buildDisplayCategoryPalette } from "./chart-colors";
 import { intlLocale, numberFormat } from "./chart-format";
 import {
   createChartAxisDateFormatter,
@@ -59,7 +71,7 @@ export interface EventTrendLegendProps {
   comparisonLabel?: string;
   onSelectEvent?: (eventName: string) => void;
 }
-export interface EventTrendBarChartProps {
+export interface EventTrendBarChartProps extends ChartAnnotationOptions {
   data: ReadonlyArray<EventTrendChartDataPoint>;
   series: ReadonlyArray<EventTrendChartSeries>;
   locale: Locale;
@@ -87,9 +99,7 @@ export function createEventTrendChartSeries(
 ): EventTrendChartSeries[] {
   const palette =
     colors ??
-    buildComplementaryOklchPalette(
-      series.filter((item) => !item.isOther).length,
-    );
+    buildDisplayCategoryPalette(series.filter((item) => !item.isOther).length);
   let paletteIndex = 0;
 
   return series.map((item) => {
@@ -102,7 +112,9 @@ export function createEventTrendChartSeries(
     }
 
     const color =
-      palette[paletteIndex] ?? palette[palette.length - 1] ?? "#2dd4bf";
+      palette[paletteIndex] ??
+      palette[palette.length - 1] ??
+      "var(--color-chart-3)";
     paletteIndex += 1;
 
     return {
@@ -141,9 +153,7 @@ export function createEventTrendComparisonChartSeries(
   });
   const currentPalette =
     colors ??
-    buildComplementaryOklchPalette(
-      entries.filter((item) => !item.isOther).length,
-    );
+    buildDisplayCategoryPalette(entries.filter((item) => !item.isOther).length);
   let currentPaletteIndex = 0;
 
   const current = entries.map((item) => {
@@ -618,6 +628,8 @@ export const EventTrendBarChart = memo(function EventTrendBarChart({
   comparisonLabel,
   onSelectEvent,
   className,
+  annotations,
+  annotationRange,
 }: EventTrendBarChartProps) {
   const axisFormatter = useMemo(
     () => createChartAxisDateFormatter(locale, interval, timeZone, "regular"),
@@ -664,6 +676,13 @@ export const EventTrendBarChart = memo(function EventTrendBarChart({
       timeZone,
       to,
     ],
+  );
+  const annotationLayer = useCategoricalAnnotationProps(
+    data,
+    { annotations, annotationRange },
+    locale,
+    timeZone,
+    interval,
   );
   const yAxisNumberFormatter = useMemo(
     () => createChartNumberFormatter(intlLocale(locale)),
@@ -905,6 +924,11 @@ export const EventTrendBarChart = memo(function EventTrendBarChart({
                       )}
                     />
                   ))}
+              {annotationLayer ? (
+                <Customized
+                  component={<ChartAnnotationLayer {...annotationLayer} />}
+                />
+              ) : null}
             </BarChart>
           </ChartContainer>
         ) : (

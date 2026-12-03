@@ -38,7 +38,8 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 
-import { useReportingTimeZone } from "@/components/time-zone-provider";
+import { useAccountPreferences } from "@/components/time-zone-provider";
+import { readAccountPreferences } from "@/lib/account-preferences";
 import {
   buildTimeZoneOptions,
   FALLBACK_TIME_ZONE,
@@ -47,13 +48,21 @@ import {
   supportedTimeZones,
 } from "@/lib/analytics/time-zone";
 import { intlLocale } from "@/lib/dashboard/format";
-import type { AccountNotificationPreferencesInitialData } from "@/lib/dashboard/management-data";
+import {
+  type AccountNotificationPreferencesInitialData,
+  managementQueryOptions,
+} from "@/lib/dashboard/management-data";
 import { requestAdminService } from "@/lib/dashboard-api/client/admin-service";
 import {
   type AccountUserData,
   normalizeNotificationPreferencesData,
   type NotificationPreferencesData,
 } from "@/lib/dashboard-api/client/edge";
+import {
+  isColorVisionPreference,
+  isContrastPreference,
+  normalizeDisplayPreferences,
+} from "@/lib/display-preferences";
 import { isValidLocale, type Locale } from "@/lib/i18n/config";
 import type { AppMessages } from "@/lib/i18n/messages";
 import { nativeLocaleName } from "@/lib/i18n/native-locale-names";
@@ -63,6 +72,7 @@ interface AccountSettingsClientProps {
   messages: AppMessages;
   user: AccountUserData;
   initialData?: AccountNotificationPreferencesInitialData | null;
+  deferredData?: Promise<AccountNotificationPreferencesInitialData | null> | null;
 }
 type TimeZoneMode = "browser" | "custom";
 type PreferredLocale = "" | Locale;
@@ -85,11 +95,30 @@ function sameNotificationPreferences(
       normalizedRight.attention.alertsCreateUnread
   );
 }
+export function accountPreferencesQueryOptions(
+  userId: string,
+  deferred?: Promise<AccountNotificationPreferencesInitialData | null> | null,
+  retainInFlight = false,
+) {
+  return managementQueryOptions(
+    ["dashboard", "notification-preferences", userId],
+    (signal) =>
+      requestAdminService<NotificationPreferencesData>(
+        "notifications/preferences",
+        { signal },
+      ).then(normalizeNotificationPreferencesData),
+    (snapshot: AccountNotificationPreferencesInitialData) =>
+      snapshot.preferences,
+    deferred,
+    retainInFlight,
+  );
+}
 export function AccountSettingsClient({
   locale,
   messages,
   user,
   initialData = null,
+  deferredData,
 }: AccountSettingsClientProps) {
   const copy = messages.accountSettings;
   const notificationCopy = messages.notificationCenter;
@@ -98,8 +127,19 @@ export function AccountSettingsClient({
     timeZone,
     timeZonePreference,
     browserTimeZone,
-    setTimeZonePreference,
-  } = useReportingTimeZone();
+    setAccountPreferences,
+  } = useAccountPreferences();
+  const [displayDraft, setDisplayDraft] = useState(() =>
+    normalizeDisplayPreferences(user.preferences),
+  );
+  const [displaySaved, setDisplaySaved] = useState(() =>
+    normalizeDisplayPreferences(user.preferences),
+  );
+  const [displaySaving, setDisplaySaving] = useState(false);
+  const displayChanged =
+    displayDraft.contrastPreference !== displaySaved.contrastPreference ||
+    displayDraft.colorVisionPreference !== displaySaved.colorVisionPreference ||
+    displayDraft.adaptiveIconInversion !== displaySaved.adaptiveIconInversion;
   const [profileUser, setProfileUser] = useState(user);
   const [profileName, setProfileName] = useState(user.name || "");
   const [profileUsername, setProfileUsername] = useState(user.username || "");
@@ -125,12 +165,7 @@ export function AccountSettingsClient({
     useState(false);
   const appliedNotificationPreferencesUserIdRef = useRef<string | null>(null);
   const notificationPreferencesQuery = useQuery({
-    queryKey: ["dashboard", "notification-preferences", user.id],
-    queryFn: ({ signal }) =>
-      requestAdminService<NotificationPreferencesData>(
-        "notifications/preferences",
-        { signal },
-      ).then(normalizeNotificationPreferencesData),
+    ...accountPreferencesQueryOptions(user.id, deferredData),
     initialData: initialData?.preferences,
     initialDataUpdatedAt: initialData?.fetchedAt,
     enabled: typeof window !== "undefined",
@@ -197,6 +232,9 @@ export function AccountSettingsClient({
   );
 
   useEffect(() => {
+    const next = normalizeDisplayPreferences(user.preferences);
+    setDisplayDraft(next);
+    setDisplaySaved(next);
     setProfileUser(user);
     setProfileName(user.name || "");
     setProfileUsername(user.username || "");
@@ -222,7 +260,6 @@ export function AccountSettingsClient({
     }
     if (notificationPreferencesQuery.isError) {
       toast.error(notificationCopy.preferencesSaveFailed);
-      appliedNotificationPreferencesUserIdRef.current = user.id;
       return;
     }
     const normalized = normalizeNotificationPreferencesData(
@@ -405,9 +442,10 @@ export function AccountSettingsClient({
     try {
       const data = await requestAdminService<AccountUserData>("profile", {
         method: "POST",
-        body: { preferredLocale },
+        body: { preferences: { preferredLocale } },
       });
       applySavedUser(data);
+      setAccountPreferences(readAccountPreferences(data.preferences, data));
       toast.success(copy.preferredLanguageSaved);
       router.refresh();
     } catch (error) {
@@ -418,6 +456,49 @@ export function AccountSettingsClient({
       );
     } finally {
       setPreferredLocaleSaving(false);
+    }
+  }
+
+  async function handleDisplayPreferencesSubmit(
+    event: React.FormEvent<HTMLFormElement>,
+  ) {
+    event.preventDefault();
+    if (displaySaving || !displayChanged) return;
+    setDisplaySaving(true);
+    try {
+      const data = await requestAdminService<AccountUserData>("profile", {
+        method: "PATCH",
+        body: {
+          preferences: {
+            ...(displayDraft.contrastPreference !==
+            displaySaved.contrastPreference
+              ? { contrastPreference: displayDraft.contrastPreference }
+              : {}),
+            ...(displayDraft.colorVisionPreference !==
+            displaySaved.colorVisionPreference
+              ? { colorVisionPreference: displayDraft.colorVisionPreference }
+              : {}),
+            ...(displayDraft.adaptiveIconInversion !==
+            displaySaved.adaptiveIconInversion
+              ? { adaptiveIconInversion: displayDraft.adaptiveIconInversion }
+              : {}),
+          },
+        },
+      });
+      const saved = normalizeDisplayPreferences(data.preferences);
+      setDisplayDraft(saved);
+      setDisplaySaved(saved);
+      setAccountPreferences(readAccountPreferences(data.preferences, data));
+      applySavedUser(data);
+      toast.success(copy.displayPreferencesSaved);
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : copy.displayPreferencesSaveFailed,
+      );
+    } finally {
+      setDisplaySaving(false);
     }
   }
 
@@ -433,15 +514,17 @@ export function AccountSettingsClient({
     try {
       const data = await requestAdminService<AccountUserData>("profile", {
         method: "POST",
-        body: { timeZone: nextPreference },
+        body: { preferences: { timeZone: nextPreference } },
       });
-      const savedTimeZone = normalizeTimeZone(data.timeZone) || "";
-      setTimeZonePreference(savedTimeZone);
+      const preferences = readAccountPreferences(data.preferences, data);
+      const savedTimeZone = preferences.timeZone;
+      setAccountPreferences(preferences);
       setMode(savedTimeZone ? "custom" : "browser");
       if (savedTimeZone) {
         setCustomTimeZone(savedTimeZone);
       }
       toast.success(copy.saved);
+      router.refresh();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : copy.saveFailed);
     } finally {
@@ -642,21 +725,43 @@ export function AccountSettingsClient({
             </CardDescription>
           </CardHeader>
           <CardContent className="flex h-full flex-col">
-            <AutoResizer initial duration={0.28} ease={[0.22, 1, 0.36, 1]}>
+            <AutoResizer
+              initial={false}
+              duration={0.28}
+              ease={[0.22, 1, 0.36, 1]}
+            >
               <AutoTransition
                 initial={false}
                 duration={0.2}
                 type="fade"
                 presenceMode="wait"
                 transitionKey={
-                  notificationPreferencesLoading ||
+                  notificationPreferencesQuery.isError &&
                   !draftNotificationPreferences
-                    ? "loading"
-                    : "preferences"
+                    ? "error"
+                    : notificationPreferencesLoading ||
+                        !draftNotificationPreferences
+                      ? "loading"
+                      : "preferences"
                 }
               >
-                {notificationPreferencesLoading ||
+                {notificationPreferencesQuery.isError &&
                 !draftNotificationPreferences ? (
+                  <div className="flex h-32 flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
+                    <span>{notificationCopy.preferencesSaveFailed}</span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() =>
+                        void notificationPreferencesQuery.refetch()
+                      }
+                    >
+                      {notificationCopy.refresh}
+                    </Button>
+                  </div>
+                ) : notificationPreferencesLoading ||
+                  !draftNotificationPreferences ? (
                   <div
                     key="loading"
                     className="flex h-32 items-center justify-center text-sm text-muted-foreground"
@@ -864,6 +969,132 @@ export function AccountSettingsClient({
                       </span>
                     )}
                   </AutoTransition>
+                </Button>
+              </div>
+            </form>
+          </CardContent>
+        </Card>
+
+        <Card className="h-full lg:col-span-2">
+          <CardHeader>
+            <CardTitle className="inline-flex items-center gap-2">
+              <RiComputerLine className="size-4" />
+              {copy.displayPreferencesTitle}
+            </CardTitle>
+            <CardDescription>
+              {copy.displayPreferencesDescription}
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <form
+              className="flex flex-col gap-5"
+              onSubmit={handleDisplayPreferencesSubmit}
+            >
+              <Field>
+                <FieldLabel htmlFor="account-color-vision">
+                  {copy.colorVisionLabel}
+                </FieldLabel>
+                <Select
+                  value={displayDraft.colorVisionPreference}
+                  disabled={displaySaving}
+                  onValueChange={(value) => {
+                    if (isColorVisionPreference(value))
+                      setDisplayDraft((current) => ({
+                        ...current,
+                        colorVisionPreference: value,
+                      }));
+                  }}
+                >
+                  <SelectTrigger id="account-color-vision" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="standard">
+                      {copy.displayStandard}
+                    </SelectItem>
+                    <SelectItem value="accessible">
+                      {copy.colorVisionAccessible}
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+                <FieldDescription>
+                  {copy.colorVisionDescription}
+                </FieldDescription>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="account-contrast">
+                  {copy.contrastLabel}
+                </FieldLabel>
+                <Select
+                  value={displayDraft.contrastPreference}
+                  disabled={displaySaving}
+                  onValueChange={(value) => {
+                    if (isContrastPreference(value))
+                      setDisplayDraft((current) => ({
+                        ...current,
+                        contrastPreference: value,
+                      }));
+                  }}
+                >
+                  <SelectTrigger id="account-contrast" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="system">{copy.displaySystem}</SelectItem>
+                    <SelectItem value="standard">
+                      {copy.displayStandard}
+                    </SelectItem>
+                    <SelectItem value="high">{copy.contrastHigh}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="account-adaptive-icon-inversion">
+                  {copy.adaptiveIconInversionLabel}
+                </FieldLabel>
+                <Select
+                  value={
+                    displayDraft.adaptiveIconInversion ? "enabled" : "disabled"
+                  }
+                  disabled={displaySaving}
+                  onValueChange={(value) => {
+                    if (value === "enabled" || value === "disabled")
+                      setDisplayDraft((current) => ({
+                        ...current,
+                        adaptiveIconInversion: value === "enabled",
+                      }));
+                  }}
+                >
+                  <SelectTrigger
+                    id="account-adaptive-icon-inversion"
+                    className="w-full"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="enabled">
+                      {copy.adaptiveIconInversionEnabled}
+                    </SelectItem>
+                    <SelectItem value="disabled">
+                      {copy.adaptiveIconInversionDisabled}
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+                <FieldDescription>
+                  {copy.adaptiveIconInversionDescription}
+                </FieldDescription>
+              </Field>
+              <div className="flex justify-start">
+                <Button
+                  type="submit"
+                  disabled={!displayChanged || displaySaving}
+                >
+                  {displaySaving ? (
+                    <Spinner data-icon="inline-start" />
+                  ) : (
+                    <RiSave3Line data-icon="inline-start" />
+                  )}
+                  {displaySaving ? copy.saving : copy.save}
                 </Button>
               </div>
             </form>

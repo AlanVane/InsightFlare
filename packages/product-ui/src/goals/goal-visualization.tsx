@@ -52,7 +52,7 @@ function ChangeRateInline({
   const Icon = change.direction === "up" ? RiArrowUpLine : RiArrowDownLine;
   return (
     <span
-      className={`inline-flex items-end gap-0.5 font-mono text-xs leading-none ${change.direction === "up" ? "text-emerald-600" : "text-rose-600"}`}
+      className={`inline-flex items-end gap-0.5 font-mono text-xs leading-none ${change.direction === "up" ? "text-metric-positive" : "text-metric-negative"}`}
     >
       <Icon className="size-3.5" />
       {change.text}
@@ -150,7 +150,7 @@ function VisitorConversionBar({
                 duration={0.18}
                 type="fade"
                 presenceMode="wait"
-                className="h-full w-full overflow-hidden bg-muted ring-1 ring-border/50"
+                className="h-full w-full overflow-hidden bg-muted border border-border/50"
               >
                 {loading ? (
                   <Skeleton
@@ -184,7 +184,7 @@ function VisitorConversionBar({
                   duration={0.18}
                   type="fade"
                   presenceMode="wait"
-                  className="h-full overflow-hidden bg-muted ring-1 ring-border/50"
+                  className="h-full overflow-hidden bg-muted border border-border/50"
                 >
                   {comparison.loading ? (
                     <Skeleton
@@ -203,7 +203,7 @@ function VisitorConversionBar({
                       aria-valuetext={comparison.valueText}
                     >
                       <div
-                        className="h-full bg-amber-500/80 transition-[width] motion-reduce:transition-none dark:bg-amber-300/80"
+                        className="h-full bg-data-comparison/80 transition-[width] motion-reduce:transition-none"
                         style={{
                           width: `${comparison.value.toFixed(2)}%`,
                         }}

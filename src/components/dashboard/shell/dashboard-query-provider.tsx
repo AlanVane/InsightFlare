@@ -10,10 +10,17 @@ import {
 } from "react";
 
 import { useReportingTimeZone } from "@/components/time-zone-provider";
+import { useHydrated } from "@/hooks/use-hydrated";
 import {
   replaceUrlWithoutNavigation,
   useLiveSearchParams,
 } from "@/lib/dashboard/client/history";
+import {
+  createDeferredPrivateReadTransport,
+  type DeferredPrivateReads,
+} from "@/lib/dashboard/client/request";
+import { resolveDashboardComparisonQuery } from "@/lib/dashboard/comparison-query";
+import { filterQueryKey } from "@/lib/dashboard/filter-query-key";
 import { EMPTY_DASHBOARD_FILTER_DOCUMENT } from "@/lib/dashboard/filter-state";
 import {
   readDashboardQueryPreferences,
@@ -44,6 +51,7 @@ import {
 } from "@/lib/filter-contract/index";
 interface DashboardQueryContextValue {
   range: RangePreset;
+  queryReady: boolean;
   window: TimeWindow;
   filters: FilterDocument;
   uiFilters: FilterDocument;
@@ -51,6 +59,7 @@ interface DashboardQueryContextValue {
   scopePreference: FilterScopePreference;
   customRange: CustomTimeRange | null;
   setRange: (range: RangePreset) => void;
+  refreshWindow: () => void;
   setCustomRange: (range: CustomTimeRange | null) => void;
   setInterval: (interval: DashboardInterval) => void;
   setUiFilters: (filters: FilterDocument, rawDsl?: string) => void;
@@ -65,6 +74,7 @@ interface DashboardQueryProviderProps {
   scopeKey?: string;
   maxRangeDays?: number;
   initialWindow?: TimeWindow;
+  navigationPending?: boolean;
   initialFilters?: FilterDocument;
   initialScopePreference?: FilterScopePreference;
 }
@@ -73,6 +83,25 @@ const DEFAULT_RANGE: RangePreset = DEFAULT_RANGE_PRESET;
 const DashboardQueryContext = createContext<DashboardQueryContextValue | null>(
   null,
 );
+type DashboardQueryData = Pick<
+  DashboardQueryContextValue,
+  "range" | "queryReady" | "window" | "filters" | "scopePreference"
+>;
+type DashboardTimeQuery = Pick<
+  DashboardQueryData,
+  "range" | "queryReady" | "window"
+>;
+const DashboardQueryDataContext = createContext<DashboardQueryData | null>(
+  null,
+);
+const DashboardTimeQueryContext = createContext<DashboardTimeQuery | null>(
+  null,
+);
+const DashboardWindowContext = createContext<TimeWindow | null>(null);
+const DashboardTimeZoneContext = createContext<string | null>(null);
+const DashboardReadyContext = createContext<boolean | null>(null);
+const DashboardScopeContext = createContext<FilterScopePreference | null>(null);
+
 function normalizeFilters(
   filters: FilterDocument | undefined | null,
 ): FilterDocument {
@@ -95,7 +124,7 @@ function readInitialScopePreference(): FilterScopePreference {
   return parseFilterScopePreference(window.location.search);
 }
 function filterDocumentKey(filters: FilterDocument): string {
-  return JSON.stringify(normalizeFilters(filters));
+  return filterQueryKey(normalizeFilters(filters));
 }
 function persistedRawDsl(value: unknown): string | undefined {
   return typeof value === "string" && value.trim().length > 0
@@ -207,10 +236,12 @@ export function DashboardQueryProvider({
   scopeKey = "",
   maxRangeDays,
   initialWindow,
+  navigationPending = false,
   initialFilters,
   initialScopePreference,
 }: DashboardQueryProviderProps) {
   const { timeZone: managedTimeZone } = useReportingTimeZone();
+  const hydrated = useHydrated();
   const routeSearchParams = useLiveSearchParams();
   const routeSearchParamsKey = routeSearchParams.toString();
   // During the first client render after SSR, useSyncExternalStore may still
@@ -274,12 +305,49 @@ export function DashboardQueryProvider({
   const [uiFilterDslDocumentKey, setUiFilterDslDocumentKey] = useState(() =>
     initial.uiFilterDsl ? filterDocumentKey(initial.uiFilters) : undefined,
   );
-  const previousScopeKeyRef = useRef(scopeKey);
-  const previousRouteSearchParamsKeyRef = useRef(routeSearchParamsKey);
+  const [appliedRoute, setAppliedRoute] = useState(() => ({
+    scopeKey,
+    searchKey: routeSearchParamsKey,
+  }));
+  // Sync selection before children render, not in passive effects. The URL
+  // can already describe the next site while the old outlet is still mounted.
+  const selectionChanged =
+    appliedRoute.scopeKey !== scopeKey ||
+    appliedRoute.searchKey !== routeSearchParamsKey;
+  if (!navigationPending && selectionChanged) {
+    const searchChanged = appliedRoute.searchKey !== routeSearchParamsKey;
+    const realSiteChange =
+      Boolean(appliedRoute.scopeKey) && appliedRoute.scopeKey !== scopeKey;
+    setAppliedRoute({ scopeKey, searchKey: routeSearchParamsKey });
+    if (searchChanged || realSiteChange) {
+      const normalized = searchChanged
+        ? normalizeFilters(routeQueryDocument)
+        : EMPTY_FILTERS;
+      const nextScope = normalized.root
+        ? parseFilterScopePreference(new URLSearchParams(routeSearchParamsKey))
+        : "auto";
+      const nextFilters = attachFilterScopePreference(normalized, nextScope);
+      const nextKey = filterDocumentKey(nextFilters);
+      setScopePreferenceState(nextScope);
+      if (filterDocumentKey(uiFilters) !== nextKey)
+        setUiFiltersState(nextFilters);
+      if (uiFilterDslDocumentKey !== nextKey || realSiteChange) {
+        setUiFilterDslState(undefined);
+        setUiFilterDslDocumentKey(undefined);
+      }
+    }
+  }
 
   useEffect(() => {
     setTimeZone(managedTimeZone);
   }, [managedTimeZone]);
+  // The SSR cookie may be stale or absent. Don't start a query with its
+  // fallback zone while the client manager is resolving the reporting zone.
+  const queryReady =
+    hydrated &&
+    timeZone === managedTimeZone &&
+    !navigationPending &&
+    !selectionChanged;
 
   const resolvedWindow = useMemo(
     () =>
@@ -294,8 +362,10 @@ export function DashboardQueryProvider({
       ),
     [range, maxRangeDays, customRange, interval, timeZone],
   );
-  const windowState = useMemo(() => {
-    const snapshot = initialWindowRef.current;
+  const canonicalWindow = useMemo(() => {
+    // Navigation can supply a newer canonical server window. Reuse it
+    // only when the current selection still matches.
+    const snapshot = initialWindow;
     const initialCustomRange =
       snapshot?.preset === "custom"
         ? { from: snapshot.from, to: snapshot.to }
@@ -307,8 +377,50 @@ export function DashboardQueryProvider({
       timeZone === snapshot.timeZone &&
       JSON.stringify(customRange) === JSON.stringify(initialCustomRange);
     return isInitialSelection ? snapshot : resolvedWindow;
-  }, [customRange, interval, range, resolvedWindow, timeZone]);
+  }, [customRange, initialWindow, interval, range, resolvedWindow, timeZone]);
 
+  // A refresh is a user action, scoped to this canonical selection.
+  // Never resurrect a previous refresh after switching selections or routes.
+  const refreshToken = useMemo(
+    () => ({ canonicalWindow, scopeKey }),
+    [canonicalWindow, scopeKey],
+  );
+  const [refreshed, setRefreshed] = useState<{
+    token: typeof refreshToken;
+    window: TimeWindow;
+  } | null>(null);
+  const activeRefresh =
+    refreshed?.token === refreshToken ? refreshed.window : null;
+  const windowState = activeRefresh ?? canonicalWindow;
+  const refreshWindow = useCallback(() => {
+    if (
+      !queryReady ||
+      canonicalWindow.preset === "custom" ||
+      canonicalWindow.preset === "yesterday"
+    )
+      return;
+    const now = Date.now();
+    if (
+      !Number.isSafeInteger(now) ||
+      now < windowState.to - 60_000 ||
+      (activeRefresh && now <= activeRefresh.to)
+    )
+      return;
+    const next = resolveTimeWindow(canonicalWindow.preset, now, {
+      interval: canonicalWindow.interval,
+      timeZone: canonicalWindow.timeZone,
+      alignPresetNow: false,
+    });
+    if (next.to === windowState.to && next.from === windowState.from) return;
+    setRefreshed({ token: refreshToken, window: next });
+  }, [
+    queryReady,
+    canonicalWindow,
+    windowState.to,
+    windowState.from,
+    activeRefresh,
+    refreshToken,
+  ]);
   useEffect(() => {
     const clamped = clampIntervalForRange(
       interval,
@@ -331,48 +443,7 @@ export function DashboardQueryProvider({
   }, [range, windowState.interval, customRange]);
 
   useEffect(() => {
-    if (previousScopeKeyRef.current === scopeKey) return;
-    const previousScopeKey = previousScopeKeyRef.current;
-    previousScopeKeyRef.current = scopeKey;
-    // The shell can render before its site list has resolved. Treat the
-    // initial empty-to-site transition as scope initialization so URL filters
-    // are not cleared after the first correctly scoped request completes.
-    if (!previousScopeKey) return;
-    // Site-scoped data filters are easy to carry across sites and cause empty states.
-    setUiFiltersState(EMPTY_FILTERS);
-    setUiFilterDslState(undefined);
-    setUiFilterDslDocumentKey(undefined);
-  }, [scopeKey]);
-
-  useEffect(() => {
-    if (previousRouteSearchParamsKeyRef.current === routeSearchParamsKey) {
-      return;
-    }
-    previousRouteSearchParamsKeyRef.current = routeSearchParamsKey;
-
-    const requestedScopePreference = parseFilterScopePreference(
-      new URLSearchParams(routeSearchParamsKey),
-    );
-    const normalizedFilters = normalizeFilters(routeQueryDocument);
-    const nextScopePreference = normalizedFilters.root
-      ? requestedScopePreference
-      : "auto";
-    const nextFilters = attachFilterScopePreference(
-      normalizedFilters,
-      nextScopePreference,
-    );
-    const nextDocumentKey = filterDocumentKey(nextFilters);
-
-    setScopePreferenceState(nextScopePreference);
-    setUiFiltersState(nextFilters);
-    if (uiFilterDslDocumentKey !== nextDocumentKey) {
-      setUiFilterDslState(undefined);
-      setUiFilterDslDocumentKey(undefined);
-    }
-  }, [routeQueryDocument, routeSearchParamsKey, uiFilterDslDocumentKey]);
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
+    if (typeof window === "undefined" || navigationPending) return;
 
     const params = new URLSearchParams(window.location.search);
     if (!params.has("scope")) return;
@@ -383,7 +454,7 @@ export function DashboardQueryProvider({
     replaceUrlWithoutNavigation(
       `${window.location.pathname}${search ? `?${search}` : ""}${window.location.hash}`,
     );
-  }, [routeSearchParamsKey]);
+  }, [routeSearchParamsKey, navigationPending]);
 
   const setRange = useCallback(
     (next: RangePreset) => {
@@ -438,7 +509,9 @@ export function DashboardQueryProvider({
         filterScopePreferenceFromDocument(next) ?? scopePreference;
       const scoped = attachFilterScopePreference(normalized, nextScope);
       const nextKey = filterDocumentKey(scoped);
-      setUiFiltersState(scoped);
+      setUiFiltersState((current) =>
+        filterDocumentKey(current) === nextKey ? current : scoped,
+      );
       if (rawDsl !== undefined) {
         const persisted = persistedRawDsl(rawDsl);
         setUiFilterDslState(persisted);
@@ -466,16 +539,27 @@ export function DashboardQueryProvider({
     [windowState.from, windowState.to],
   );
 
+  const filters = useMemo(() => normalizeFilters(uiFilters), [uiFilters]);
+  const timeQuery = useMemo<DashboardTimeQuery>(
+    () => ({ range, queryReady, window: windowState }),
+    [range, queryReady, windowState],
+  );
+  const queryData = useMemo<DashboardQueryData>(
+    () => ({ ...timeQuery, filters, scopePreference }),
+    [timeQuery, filters, scopePreference],
+  );
   const contextValue = useMemo<DashboardQueryContextValue>(
     () => ({
       range,
+      queryReady,
       window: windowState,
-      filters: normalizeFilters(uiFilters),
+      filters,
       uiFilters,
       uiFilterDsl,
       scopePreference,
       customRange,
       setRange,
+      refreshWindow,
       setCustomRange,
       setInterval,
       setUiFilters,
@@ -487,12 +571,15 @@ export function DashboardQueryProvider({
     }),
     [
       range,
+      queryReady,
       windowState,
+      filters,
       uiFilters,
       uiFilterDsl,
       scopePreference,
       customRange,
       setRange,
+      refreshWindow,
       setCustomRange,
       setInterval,
       setUiFilters,
@@ -506,7 +593,19 @@ export function DashboardQueryProvider({
 
   return (
     <DashboardQueryContext.Provider value={contextValue}>
-      {children}
+      <DashboardQueryDataContext.Provider value={queryData}>
+        <DashboardTimeQueryContext.Provider value={timeQuery}>
+          <DashboardWindowContext.Provider value={windowState}>
+            <DashboardTimeZoneContext.Provider value={timeZone}>
+              <DashboardReadyContext.Provider value={queryReady}>
+                <DashboardScopeContext.Provider value={scopePreference}>
+                  {children}
+                </DashboardScopeContext.Provider>
+              </DashboardReadyContext.Provider>
+            </DashboardTimeZoneContext.Provider>
+          </DashboardWindowContext.Provider>
+        </DashboardTimeQueryContext.Provider>
+      </DashboardQueryDataContext.Provider>
     </DashboardQueryContext.Provider>
   );
 }
@@ -516,6 +615,7 @@ function useDashboardQueryContext(): DashboardQueryContextValue {
     const fallbackWindow = resolveTimeWindow(DEFAULT_RANGE);
     return {
       range: DEFAULT_RANGE,
+      queryReady: !import.meta.env.SSR,
       window: fallbackWindow,
       filters: EMPTY_FILTERS,
       uiFilters: EMPTY_FILTERS,
@@ -523,6 +623,7 @@ function useDashboardQueryContext(): DashboardQueryContextValue {
       scopePreference: "auto",
       customRange: null,
       setRange: () => {},
+      refreshWindow: () => {},
       setCustomRange: () => {},
       setInterval: () => {},
       setUiFilters: () => {},
@@ -535,15 +636,98 @@ function useDashboardQueryContext(): DashboardQueryContextValue {
   }
   return context;
 }
-export function useDashboardQuery() {
-  const context = useDashboardQueryContext();
+export function useDashboardQuery(): DashboardQueryData {
+  const context = useContext(DashboardQueryDataContext);
+  if (context) return context;
   return {
-    range: context.range,
-    filters: context.filters,
-    window: context.window,
-    scopePreference: context.scopePreference,
+    range: DEFAULT_RANGE,
+    queryReady: !import.meta.env.SSR,
+    filters: EMPTY_FILTERS,
+    window: resolveTimeWindow(DEFAULT_RANGE),
+    scopePreference: "auto",
   };
+}
+export function useDashboardTimeQuery(): DashboardTimeQuery {
+  return (
+    useContext(DashboardTimeQueryContext) ?? {
+      range: DEFAULT_RANGE,
+      queryReady: !import.meta.env.SSR,
+      window: resolveTimeWindow(DEFAULT_RANGE),
+    }
+  );
+}
+export function useDashboardTimeWindow(): TimeWindow {
+  return useContext(DashboardWindowContext) ?? resolveTimeWindow(DEFAULT_RANGE);
+}
+export function useDashboardTimeZone(): string {
+  return (
+    useContext(DashboardTimeZoneContext) ??
+    resolveTimeWindow(DEFAULT_RANGE).timeZone
+  );
+}
+export function useDashboardQueryReady(): boolean {
+  return useContext(DashboardReadyContext) ?? !import.meta.env.SSR;
+}
+export function useDashboardScopePreference(): FilterScopePreference {
+  return useContext(DashboardScopeContext) ?? "auto";
 }
 export function useDashboardQueryControls() {
   return useDashboardQueryContext();
+}
+
+// Route-loader data can outlive the mounted page. Only its first committed
+// mount may adopt it; a later mount must use the normal query cache or API.
+const mountedDeferredReads = new WeakSet<DeferredPrivateReads>();
+
+/** Bind an SSR handoff to its first hydrated selection. Changing global
+ * filters, scope, comparison or time invalidates unused reads permanently
+ * for this mounted page, even if the user switches back immediately.
+ * Detail drawers and local pagination/sort changes are not global selection.
+ */
+export function useDashboardDeferredReadTransport(
+  reads: DeferredPrivateReads | null | undefined,
+) {
+  const { queryReady, window, filters } = useDashboardQuery();
+  const search = useLiveSearchParams();
+  const selection = useMemo(() => {
+    if (!reads || !queryReady) return null;
+    const urlFilters = parseFilterDocumentFromSearchParams(search);
+    const comparison = resolveDashboardComparisonQuery(search, window, filters);
+    return JSON.stringify([
+      window.from,
+      window.to,
+      window.interval,
+      window.timeZone,
+      filterQueryKey(filters),
+      filterQueryKey(urlFilters),
+      comparison?.mode,
+      comparison ? filterQueryKey(comparison.filters) : null,
+    ]);
+  }, [reads, queryReady, window, filters, search]);
+  const [binding, setBinding] = useState(() => ({
+    reads,
+    selection,
+    retired: Boolean(reads && mountedDeferredReads.has(reads)),
+  }));
+  useEffect(() => {
+    if (reads) mountedDeferredReads.add(reads);
+  }, [reads]);
+  let active = false;
+  if (binding.reads !== reads) {
+    const retired = Boolean(reads && mountedDeferredReads.has(reads));
+    setBinding({ reads, selection, retired });
+    active = !retired && selection !== null;
+  } else if (!binding.retired && selection !== null) {
+    if (binding.selection === null) {
+      setBinding({ reads, selection, retired: false });
+      active = true;
+    } else if (binding.selection !== selection) {
+      setBinding({ reads, selection: binding.selection, retired: true });
+    } else active = true;
+  }
+  return useMemo(
+    () =>
+      active && reads ? createDeferredPrivateReadTransport(reads) : undefined,
+    [active, reads],
+  );
 }

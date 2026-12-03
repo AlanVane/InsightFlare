@@ -6,10 +6,12 @@ import {
   useEffect,
   useRef,
 } from "react";
-import type { PartialOptions } from "overlayscrollbars";
 
 import { cn } from "../../lib/utils";
 import {
+  observeScrollbarResize,
+  SCROLLBAR_UPDATED_EVENT,
+  type ScrollbarOptions,
   useReactOverlayScrollbar,
   VERTICAL_SCROLLBAR_OPTIONS,
 } from "./overlay-scrollbar";
@@ -20,7 +22,7 @@ export interface VerticalScrollMaskProps extends ComponentPropsWithoutRef<"div">
   enabled?: boolean;
   hostRef?: Ref<HTMLDivElement>;
   maskClassName?: string;
-  scrollbarOptions?: PartialOptions;
+  scrollbarOptions?: ScrollbarOptions;
   syncKey?: string | number | boolean | null;
 }
 
@@ -54,23 +56,24 @@ export function VerticalScrollMask({
     (viewport = viewportRef.current) => {
       if (!viewport) return;
 
-      const { scrollTop, scrollHeight, clientHeight } = viewport;
-      const canScroll = scrollHeight > clientHeight + 1;
-      const showTop = enabled && canScroll && scrollTop > 10;
-      const showBottom =
-        enabled && canScroll && scrollTop < scrollHeight - clientHeight - 10;
+      const maxScrollTop = enabled
+        ? (scrollbarRef.current?.state().overflowAmount.y ??
+          viewport.scrollHeight - viewport.clientHeight)
+        : 0;
+      const canScroll = maxScrollTop > 1;
+      const scrollTop = canScroll ? viewport.scrollTop : 0;
+      const showTop = canScroll && scrollTop > 10;
+      const showBottom = canScroll && scrollTop < maxScrollTop - 10;
       topMaskRef.current?.classList.toggle("opacity-100", showTop);
       topMaskRef.current?.classList.toggle("opacity-0", !showTop);
       bottomMaskRef.current?.classList.toggle("opacity-100", showBottom);
       bottomMaskRef.current?.classList.toggle("opacity-0", !showBottom);
     },
-    [enabled],
+    [enabled, scrollbarRef],
   );
 
   const scheduleMaskSync = useCallback(() => {
-    if (frameRef.current !== null) {
-      cancelAnimationFrame(frameRef.current);
-    }
+    if (frameRef.current !== null) return;
     frameRef.current = requestAnimationFrame(() => {
       frameRef.current = null;
       syncMasks();
@@ -80,20 +83,20 @@ export function VerticalScrollMask({
   useEffect(() => {
     const viewport = viewportRef.current;
     if (!viewport) return;
-    const instance = scrollbarRef.current;
     const sync = () => scheduleMaskSync();
     viewport.addEventListener("scroll", sync, { passive: true });
-    instance?.on("updated", sync);
-    const resizeObserver = new ResizeObserver(sync);
-    resizeObserver.observe(viewport);
-    if (contentRef.current) resizeObserver.observe(contentRef.current);
-    const animationFrame = requestAnimationFrame(sync);
+    viewport.addEventListener(SCROLLBAR_UPDATED_EVENT, sync);
+    const stopObserving = observeScrollbarResize(
+      viewport,
+      contentRef.current,
+      sync,
+    );
+    scheduleMaskSync();
 
     return () => {
       viewport.removeEventListener("scroll", sync);
-      instance?.off("updated", sync);
-      resizeObserver.disconnect();
-      cancelAnimationFrame(animationFrame);
+      viewport.removeEventListener(SCROLLBAR_UPDATED_EVENT, sync);
+      stopObserving();
       if (frameRef.current !== null) {
         cancelAnimationFrame(frameRef.current);
         frameRef.current = null;
@@ -102,9 +105,13 @@ export function VerticalScrollMask({
   }, [enabled, scheduleMaskSync, scrollbarRef]);
 
   useEffect(() => {
-    scrollbarRef.current?.update();
     scheduleMaskSync();
-  }, [scheduleMaskSync, scrollbarRef, syncKey]);
+    if (!scrollbarRef.current) return;
+    const frame = window.requestAnimationFrame(() => {
+      scrollbarRef.current?.update();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [scheduleMaskSync, scrollbarRef, syncKey, props.dir]);
 
   return (
     <div className={cn("relative flex min-h-0 flex-col", className)} {...props}>

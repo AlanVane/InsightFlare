@@ -11,8 +11,10 @@ import { MetricSummaryGrid } from "@insightflare/ui/metric-summary-grid";
 import { RiPulseLine } from "@remixicon/react";
 import { useQuery } from "@tanstack/react-query";
 
+import { AnnotationCoverageNotice } from "@/components/dashboard/annotations/annotation-coverage-notice";
+import { useSiteChartAnnotations } from "@/components/dashboard/annotations/site-annotations-context";
 import { JourneyDetailStateSwitch } from "@/components/dashboard/journeys/journey-detail-state";
-import { useDashboardQuery } from "@/components/dashboard/site-pages/common/use-dashboard-query";
+import { useDashboardTimeWindow } from "@/components/dashboard/site-pages/common/use-dashboard-query";
 import { EventFieldsCard } from "@/components/dashboard/site-pages/events/fields-card";
 import { createEventMetricItems } from "@/components/dashboard/site-pages/events/metrics-components";
 import { EventPageHeader } from "@/components/dashboard/site-pages/events/page-header";
@@ -244,9 +246,7 @@ export const EventTypeDetailClientPage = memo(
     const modalClose = useDetailModalClose();
     const liveSearchParams = useLiveSearchParams();
     const labels = messages.events;
-    const { window } = useDashboardQuery() as {
-      window: TimeWindow;
-    };
+    const window = useDashboardTimeWindow();
     const eventsPath = pathname.replace(/\/detail$/, "");
     const siteBasePath = eventsPath.replace(/\/events$/, "");
     const liveSearchParamsKey = liveSearchParams.toString();
@@ -262,14 +262,7 @@ export const EventTypeDetailClientPage = memo(
           window,
           filters,
         ),
-      [
-        filters,
-        liveSearchParamsKey,
-        window.from,
-        window.interval,
-        window.timeZone,
-        window.to,
-      ],
+      [filters, liveSearchParamsKey, window],
     );
     const comparisonFiltersKey = useMemo(
       () =>
@@ -286,6 +279,10 @@ export const EventTypeDetailClientPage = memo(
         timeZone: window.timeZone,
       }),
       [window.from, window.interval, window.preset, window.timeZone, window.to],
+    );
+    const { annotations, annotationStatus } = useSiteChartAnnotations(
+      siteId,
+      requestWindow,
     );
     const requestKey = useMemo(
       () =>
@@ -564,8 +561,14 @@ export const EventTypeDetailClientPage = memo(
               </CardTitle>
             </CardHeader>
             <CardContent>
+              <AnnotationCoverageNotice
+                locale={locale}
+                status={annotationStatus}
+              />
               <TrafficPairBarChart
                 data={trendData}
+                annotations={annotations}
+                annotationRange={requestWindow}
                 locale={locale}
                 timeZone={requestWindow.timeZone}
                 interval={requestWindow.interval}

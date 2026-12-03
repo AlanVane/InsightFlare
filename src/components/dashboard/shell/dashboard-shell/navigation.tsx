@@ -20,6 +20,7 @@ import {
   RiWindow2Line,
 } from "@remixicon/react";
 
+import type { SiteSection } from "@/lib/dashboard/paths";
 import { type SiteData, type TeamData } from "@/lib/dashboard-api/client/edge";
 import type { Locale } from "@/lib/i18n/config";
 import type { AppMessages } from "@/lib/i18n/messages";
@@ -54,7 +55,12 @@ export type AnalyticsNavKey =
   | "settings"
   | "request-overview"
   | "request-abnormal"
-  | "request-normal";
+  | "request-normal"
+  | "perf-overview"
+  | "perf-hotspots"
+  | "perf-errors"
+  | "perf-samples"
+  | "perf-do";
 export const VALID_ANALYTICS_SECTIONS = new Set([
   "realtime",
   "pages",
@@ -72,6 +78,74 @@ export const VALID_ANALYTICS_SECTIONS = new Set([
   "goals",
   "retention",
 ]);
+
+type WorkspaceSiteSection = Exclude<SiteSection, "settings"> | "";
+
+export function isWorkspaceSiteSection(
+  section: string,
+): section is WorkspaceSiteSection {
+  return (
+    section === "" ||
+    (section !== "settings" && VALID_ANALYTICS_SECTIONS.has(section))
+  );
+}
+
+export interface WorkspaceSiteVisit {
+  teamId: string;
+  siteId: string;
+  siteSlug: string;
+  name: string;
+  section: WorkspaceSiteSection;
+}
+
+const workspaceVisitsKey = "insightflare-workspace-visits-v1";
+
+export function readWorkspaceSites(userId: string): WorkspaceSiteVisit[] {
+  try {
+    const visits: unknown = JSON.parse(
+      localStorage.getItem(`${workspaceVisitsKey}:${userId}`) ?? "[]",
+    );
+    if (!Array.isArray(visits)) return [];
+
+    return visits.filter(
+      (visit): visit is WorkspaceSiteVisit =>
+        !!visit &&
+        typeof visit.teamId === "string" &&
+        typeof visit.siteId === "string" &&
+        typeof visit.siteSlug === "string" &&
+        /^[A-Za-z0-9_-]+$/.test(visit.siteSlug) &&
+        typeof visit.name === "string" &&
+        typeof visit.section === "string" &&
+        isWorkspaceSiteSection(visit.section),
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function rememberWorkspaceSite(
+  userId: string,
+  visit: WorkspaceSiteVisit,
+): void {
+  try {
+    const visits = readWorkspaceSites(userId);
+    localStorage.setItem(
+      `${workspaceVisitsKey}:${userId}`,
+      JSON.stringify(
+        [
+          visit,
+          ...visits.filter(
+            (item) =>
+              item.teamId !== visit.teamId || item.siteId !== visit.siteId,
+          ),
+        ].slice(0, 5),
+      ),
+    );
+  } catch {
+    // Browser storage may be unavailable.
+  }
+}
+
 export const DASHBOARD_SCROLLBAR_OPTIONS =
   PERSISTENT_VERTICAL_SCROLLBAR_OPTIONS;
 export const SIDEBAR_COLLAPSE_SECTION_CLASS =
@@ -96,6 +170,8 @@ export interface SidebarRouteState {
   activeTeamSectionKey?: string;
   activeManagementSectionKey?: string;
   activeSiteSlug?: string;
+  /** Set on /app/dashboards/:id and /app/:team/dashboards/:id. */
+  activeDashboardId?: string;
 }
 export function getTeamSectionIcon(key: string) {
   if (key === "sites") return RiBarChartBoxLine;
@@ -204,6 +280,9 @@ export function parseSidebarRouteState(
   const appLocalPath = appIndex >= 0 ? segments.slice(appIndex + 1) : [];
 
   if (!activeTeamSlug) {
+    if (appLocalPath[0] === "dashboards") {
+      return { mode: "root", activeDashboardId: appLocalPath[1] };
+    }
     if (appLocalPath[0] === "inbox") {
       return {
         mode: "root",
@@ -247,6 +326,11 @@ export function parseSidebarRouteState(
       mode: "team",
       activeTeamSectionKey: "sites",
     };
+  }
+
+  if (localPath[0] === "dashboards") {
+    // Not a site slug: team dashboards live beside the site pages.
+    return { mode: "team", activeDashboardId: localPath[1] };
   }
 
   if (localPath[0] === "settings") {

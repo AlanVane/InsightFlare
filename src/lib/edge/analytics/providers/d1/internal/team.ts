@@ -1,4 +1,8 @@
-import { createDatabaseRuntime, D1_MAX_BOUND_PARAMETERS } from "@/lib/db";
+import {
+  createDatabaseRuntime,
+  D1_MAX_BOUND_PARAMETERS,
+  D1_MAX_SQL_UTF8_BYTES,
+} from "@/lib/db";
 import type { TeamDashboardData } from "@/lib/edge/analytics/contract";
 import {
   type FilterDocument,
@@ -13,6 +17,7 @@ import { sitePksFromSiteIdsSql } from "@/lib/edge/sites/identity-sql";
 import type { Env } from "@/lib/edge/types";
 
 import type {
+  DimensionRow,
   Interval,
   OverviewAggregateRow,
   QueryWindow,
@@ -149,30 +154,8 @@ visit_source AS MATERIALIZED (
     AND started_at >= ? AND started_at < ?
 )`;
 }
-export async function queryTeamOverviewFromD1(
-  env: Env,
-  siteIds: string[],
-  window: QueryWindow,
-  diagnostics?: D1ReadDiagnostics,
-  filters?: FilterDocument,
-): Promise<Map<string, OverviewAggregateRow>> {
-  if (siteIds.length === 0) return new Map();
-  const result = new Map<string, OverviewAggregateRow>();
-  const datasets = hasEffectiveFilter(filters)
-    ? scopedDatasetsForSites(siteIds, window, filters)
-    : siteIdChunks(siteIds).map((chunk) => ({
-        siteIds: chunk,
-        dataset: null,
-      }));
-  for (const { siteIds: chunk, dataset } of datasets) {
-    const sourceCte = dataset
-      ? `${dataset.ctes},`
-      : `${buildTeamOverviewSourceCte(chunk.length)},`;
-    const metricSource = dataset?.visitRelation ?? "visit_source";
-    const sql = `
-WITH
-${sourceCte}
-session_rollup AS (
+function teamOverviewCtes(metricSource: string): string {
+  return `session_rollup AS (
   SELECT site_id AS siteId, session_id, count(*) AS visit_count
   FROM ${metricSource}
   WHERE session_id != ''
@@ -200,8 +183,9 @@ combined AS (
     0 AS durationViews
   FROM session_rollup
   GROUP BY siteId
-)
-SELECT
+)`;
+}
+const TEAM_OVERVIEW_SELECT = `SELECT
   siteId,
   sum(views) AS views,
   sum(sessions) AS sessions,
@@ -210,7 +194,32 @@ SELECT
   sum(totalDuration) AS totalDuration,
   sum(durationViews) AS durationViews
 FROM combined
-GROUP BY siteId
+GROUP BY siteId`;
+export async function queryTeamOverviewFromD1(
+  env: Env,
+  siteIds: string[],
+  window: QueryWindow,
+  diagnostics?: D1ReadDiagnostics,
+  filters?: FilterDocument,
+): Promise<Map<string, OverviewAggregateRow>> {
+  if (siteIds.length === 0) return new Map();
+  const result = new Map<string, OverviewAggregateRow>();
+  const datasets = hasEffectiveFilter(filters)
+    ? scopedDatasetsForSites(siteIds, window, filters)
+    : siteIdChunks(siteIds).map((chunk) => ({
+        siteIds: chunk,
+        dataset: null,
+      }));
+  for (const { siteIds: chunk, dataset } of datasets) {
+    const sourceCte = dataset
+      ? `${dataset.ctes},`
+      : `${buildTeamOverviewSourceCte(chunk.length)},`;
+    const metricSource = dataset?.visitRelation ?? "visit_source";
+    const sql = `
+WITH
+${sourceCte}
+${teamOverviewCtes(metricSource)}
+${TEAM_OVERVIEW_SELECT}
 `;
     const rows = await queryD1All<Record<string, unknown>>(
       env,
@@ -293,7 +302,9 @@ export async function queryTeamTrendFromD1(
 ): Promise<TeamTrendRow[]> {
   if (siteIds.length === 0) return [];
   const buckets = buildTimeBuckets(window, interval);
-  const bucket = timeBucketCase(buckets, "started_at");
+  const bucket = timeBucketCase(buckets, "started_at", {
+    compactUniform: true,
+  });
   const result: TeamTrendRow[] = [];
   const datasets = hasEffectiveFilter(filters)
     ? scopedDatasetsForSites(siteIds, window, filters)
@@ -344,6 +355,117 @@ ORDER BY bucket ASC, siteId ASC
       left.bucket - right.bucket || left.siteId.localeCompare(right.siteId),
   );
 }
+/** Reuse an already-authorized, nonempty entity scope for both current-period
+ * readers. Do not combine current/reference periods: their membership differs.
+ */
+export async function queryTeamScopedCurrentFromD1(
+  env: Env,
+  siteIds: string[],
+  window: QueryWindow,
+  interval: Interval,
+  filters: FilterDocument,
+  diagnostics?: D1ReadDiagnostics,
+): Promise<{
+  overview: Map<string, OverviewAggregateRow>;
+  trend: TeamTrendRow[];
+}> {
+  const overview = new Map<string, OverviewAggregateRow>();
+  const trend: TeamTrendRow[] = [];
+  const buckets = buildTimeBuckets(window, interval);
+  const bucket = timeBucketCase(buckets, "started_at", {
+    compactUniform: true,
+  });
+  for (const { siteIds: chunk, dataset } of scopedDatasetsForSites(
+    siteIds,
+    window,
+    filters,
+  )) {
+    const sql = `
+WITH
+${dataset.ctes},
+shared_team_visits AS MATERIALIZED (
+  SELECT site_id, visitor_id, session_id, started_at, duration_ms
+  FROM ${dataset.visitRelation}
+),
+${teamOverviewCtes("shared_team_visits")},
+team_overview AS (${TEAM_OVERVIEW_SELECT}),
+team_trend AS (
+  SELECT site_id AS siteId,
+    ${bucket.sql} AS bucket,
+    count(*) AS views,
+    count(DISTINCT CASE WHEN visitor_id != '' THEN visitor_id ELSE NULL END) AS visitors
+  FROM shared_team_visits
+  GROUP BY siteId, bucket
+)
+SELECT 'overview' AS rowType, siteId, NULL AS bucket,
+  views, sessions, visitors, bounces, totalDuration, durationViews
+FROM team_overview
+UNION ALL
+SELECT 'trend', siteId, bucket, views, NULL, visitors, NULL, NULL, NULL
+FROM team_trend
+ORDER BY rowType, bucket, siteId
+`;
+    const bindings = [
+      ...dataset.bindings.map((binding) => binding.value),
+      ...bucket.bindings,
+    ];
+    // Combining two otherwise valid statements must not introduce a D1
+    // statement-size or parameter-limit failure.
+    if (
+      new TextEncoder().encode(sql).byteLength > D1_MAX_SQL_UTF8_BYTES ||
+      bindings.length > D1_MAX_BOUND_PARAMETERS
+    ) {
+      const [separateOverview, separateTrend] = await Promise.all([
+        queryTeamOverviewFromD1(env, chunk, window, diagnostics, filters),
+        queryTeamTrendFromD1(
+          env,
+          chunk,
+          window,
+          interval,
+          diagnostics,
+          filters,
+        ),
+      ]);
+      for (const [siteId, value] of separateOverview)
+        overview.set(siteId, value);
+      trend.push(...separateTrend);
+      continue;
+    }
+    const rows = await queryD1All<Record<string, unknown>>(
+      env,
+      sql,
+      bindings,
+      diagnostics,
+    );
+    for (const row of rows) {
+      const siteId = String(row.siteId ?? "");
+      if (row.rowType === "overview") {
+        overview.set(siteId, {
+          views: Number(row.views ?? 0),
+          sessions: Number(row.sessions ?? 0),
+          visitors: Number(row.visitors ?? 0),
+          bounces: Number(row.bounces ?? 0),
+          totalDuration: Number(row.totalDuration ?? 0),
+          durationViews: Number(row.durationViews ?? 0),
+        });
+      } else if (row.rowType === "trend") {
+        const index = Number(row.bucket ?? 0);
+        trend.push({
+          siteId,
+          bucket: index,
+          timestampMs: timeBucketTimestamp(buckets, index),
+          views: Number(row.views ?? 0),
+          visitors: Number(row.visitors ?? 0),
+        });
+      }
+    }
+  }
+  trend.sort(
+    (left, right) =>
+      left.bucket - right.bucket || left.siteId.localeCompare(right.siteId),
+  );
+  return { overview, trend };
+}
 async function queryTeamCurrentAggregates(
   env: Env,
   siteIds: string[],
@@ -359,6 +481,21 @@ async function queryTeamCurrentAggregates(
   trend: { value: TeamTrendRow[]; source: AnalyticsDataSource };
 }> {
   if (hasEffectiveFilter(filters)) {
+    const scope = scopedFilterMetadata(filters)?.plan.scope;
+    if (filters.root !== null && (scope === "session" || scope === "visitor")) {
+      const { overview, trend } = await queryTeamScopedCurrentFromD1(
+        env,
+        siteIds,
+        window,
+        interval,
+        filters,
+        diagnostics,
+      );
+      return {
+        overview: { value: overview, source: "raw" },
+        trend: { value: trend, source: "raw" },
+      };
+    }
     const [overview, trend] = await Promise.all([
       queryTeamOverviewFromD1(env, siteIds, window, diagnostics, filters),
       queryTeamTrendFromD1(
@@ -620,6 +757,7 @@ export async function queryTeamDashboardForTeam(
     return {
       ...site,
       overview,
+      previousOverview: previous,
       changeRates: {
         views: percentChange(overview.views, previous.views),
         visitors: percentChange(overview.visitors, previous.visitors),
@@ -670,4 +808,86 @@ export async function queryTeamDashboardForTeam(
     },
     source,
   };
+}
+
+/**
+ * Aggregate a typed scalar dimension across sites in one D1 statement per
+ * binding-budget chunk. DISTINCT identity counts stay site-local, matching
+ * the historical per-site providers before team-wide sums are applied.
+ *
+ * The filter plan is compiled by the same scoped-dataset compiler used for
+ * individual sites and team overview. This avoids accidentally crossing
+ * sites when matching visitor/session/entity membership.
+ */
+export async function queryTeamDimensionFromD1(
+  env: Env,
+  siteIds: string[],
+  window: QueryWindow,
+  filters: FilterDocument,
+  selectExpr: string,
+  diagnostics?: D1ReadDiagnostics,
+): Promise<DimensionRow[]> {
+  if (siteIds.length === 0) return [];
+  const metadata = scopedFilterMetadata(filters);
+  if (!metadata && filters.root !== null) {
+    throw new Error("team_dimension_prepared_scope_required");
+  }
+
+  const datasets = metadata
+    ? scopedDatasetsForSites(siteIds, window, filters)
+    : siteIdChunks(siteIds).map((chunk) => ({
+        siteIds: chunk,
+        dataset: null,
+      }));
+  const totals = new Map<string, DimensionRow>();
+  for (const { siteIds: chunk, dataset } of datasets) {
+    const sql = `
+WITH
+${dataset?.ctes ?? buildVisitSourceCteForSites(chunk.length)},
+per_site_rollup AS (
+  SELECT
+    site_pk,
+    COALESCE(${selectExpr}, '') AS value,
+    count(*) AS views,
+    count(DISTINCT CASE WHEN session_id != '' THEN session_id ELSE NULL END) AS sessions,
+    count(DISTINCT CASE WHEN visitor_id != '' THEN visitor_id ELSE NULL END) AS visitors
+  FROM ${dataset?.visitRelation ?? "visit_source"}
+  GROUP BY site_pk, value
+)
+SELECT
+  value,
+  sum(views) AS views,
+  sum(sessions) AS sessions,
+  sum(visitors) AS visitors
+FROM per_site_rollup
+WHERE TRIM(value) != ''
+GROUP BY value
+`;
+    const bindings = dataset
+      ? dataset.bindings.map((binding) => binding.value)
+      : visitSourceBindingsForSites(chunk, window);
+    const rows = await queryD1All<Record<string, unknown>>(
+      env,
+      sql,
+      bindings,
+      diagnostics,
+    );
+    for (const row of rows) {
+      const value = String(row.value ?? "");
+      const previous = totals.get(value);
+      const views = Number(row.views ?? 0);
+      const sessions = Number(row.sessions ?? 0);
+      const visitors = Number(row.visitors ?? 0);
+      totals.set(value, {
+        value,
+        views: (previous?.views ?? 0) + views,
+        sessions: (previous?.sessions ?? 0) + sessions,
+        visitors: (previous?.visitors ?? 0) + visitors,
+      });
+    }
+  }
+  return [...totals.values()].sort(
+    (left, right) =>
+      right.views - left.views || left.value.localeCompare(right.value),
+  );
 }

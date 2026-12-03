@@ -7,6 +7,7 @@ import {
   factEntityKindsForFilter,
   type FilterCondition,
   type FilterDocument,
+  type FilterExpression,
   type FilterValue,
   type ObservationPredicatePlan,
   planObservationFilter,
@@ -19,7 +20,11 @@ import {
   SITE_PK_FROM_SITE_ID_SQL,
   sitePksFromSiteIdsSql,
 } from "@/lib/edge/sites/identity-sql";
-import { filterDocumentUsesAdvancedExpressions } from "@/lib/filter-contract/filter-types";
+import {
+  filterDocumentHasSimpleEventFacts,
+  filterDocumentUsesAdvancedExpressions,
+} from "@/lib/filter-contract/filter-types";
+import type { FilterTargetExpression } from "@/lib/filter-contract/filters";
 import type { FilterScope } from "@/lib/filter-contract/scope-preference";
 
 import { buildVisitFilterSql } from "./core-filters";
@@ -53,9 +58,20 @@ export interface ScopedDatasetSql {
   readonly sessionRelation: string;
   readonly visitorRelation: string;
   readonly scope: FilterScope;
+  /** True only for the canonical materialized legacy Event qualification path. */
+  readonly materializedEventFacts?: boolean;
+  /** Canonical primary-key observations, with no amplifying qualification joins. */
+  readonly uniqueObservationIds?: boolean;
 }
 import { buildScopedFactsCtes, type ScopedFactKind } from "./scoped-facts";
+type ScopedDatasetTarget = {
+  readonly type: "session" | "visitor";
+  readonly value: string;
+};
+
 export interface ScopedDatasetCompilerInput {
+  /** Optional restriction for a reader of one entity, not a user filter. */
+  readonly target?: ScopedDatasetTarget;
   readonly filters: FilterDocument;
   readonly plan: ScopedFilterPlan;
   readonly siteIds: readonly string[];
@@ -67,12 +83,16 @@ export interface ScopedDatasetCompilerInput {
    * callers keep the full structured projection.
    */
   readonly compatibilityEventSource?: boolean;
+  /** Reader-proven hint; do not inline for other consumers of the shared dataset. */
+  readonly inlineVisitEvidence?: boolean;
 }
 
 export function scopedDatasetFor(
   siteId: string,
   window: QueryWindow,
   filters: FilterDocument,
+  target?: ScopedDatasetTarget,
+  options?: { readonly inlineVisitEvidence?: boolean },
 ): ScopedDatasetSql | null {
   const metadata = scopedFilterMetadata(filters);
   return metadata
@@ -81,6 +101,8 @@ export function scopedDatasetFor(
         plan: metadata.plan,
         siteIds: [siteId],
         window,
+        target,
+        inlineVisitEvidence: options?.inlineVisitEvidence,
       })
     : null;
 }
@@ -290,23 +312,29 @@ function siteIdsSql(siteIds: readonly string[]): string {
   if (siteIds.length === 0) throw new Error("scoped_dataset_requires_site");
   return sitePksFromSiteIdsSql(siteIds.length);
 }
-function visitSource(siteIds: readonly string[]): string {
+function visitSource(
+  siteIds: readonly string[],
+  target?: ScopedDatasetTarget,
+): string {
   return `
 scope_raw_visits AS MATERIALIZED (
   SELECT ${VISIT_SOURCE_COLUMNS}
   FROM visits
   WHERE site_pk IN ${siteIdsSql(siteIds)}
     AND started_at >= ? AND started_at < ?
+    ${target ? "AND " + entityColumn(target.type) + " = ?" : ""}
 )`;
 }
 function eventSource(
   siteIds: readonly string[],
   compatibility = false,
+  target?: ScopedDatasetTarget,
 ): string {
   // Custom events are windowed by occurred_at. The linked visit supplies
   // identity and context even when that visit started outside the window.
   return buildEventAnalyticsSourceCte({
     cteName: "scope_raw_events",
+    ...(target ? { visitTarget: target.type } : {}),
     ...(compatibility
       ? {
           selectColumns: `
@@ -617,6 +645,75 @@ function safeSqlIdentifier(value: string, label: string): string {
 export function assertSafeScopedObservationCtePrefix(prefix: string): string {
   return safeSqlIdentifier(prefix, "observation CTE prefix");
 }
+/**
+ * Keep base observations and conversion flags in one stream. Both domains
+ * use the same projected predicates as the matched-relation compiler.
+ * CASE treats SQL NULL exactly like a failed WHERE predicate.
+ */
+export function compileMarkedObservationSource(
+  dataset: ScopedDatasetSql,
+  filter: FilterDocument,
+  includeObservedAt: boolean,
+): { readonly cte: string; readonly bindings: readonly SqlBinding[] } {
+  const visitSource = safeSqlIdentifier(
+    dataset.visitRelation,
+    "scoped visit relation",
+  );
+  const eventSource = safeSqlIdentifier(
+    dataset.eventRelation,
+    "scoped event relation",
+  );
+  const plan = planObservationFilter(filter.root);
+  const bindings: SqlBinding[] = [];
+  const select = (
+    source: string,
+    alias: string,
+    predicate: ObservationPredicatePlan,
+    observedAt: "started_at" | "occurred_at",
+  ) => {
+    let marker = "1";
+    if (predicate.kind === "none") marker = "0";
+    else if (predicate.kind === "expression") {
+      const compiled = compileFilterDocument(
+        { version: 1, root: predicate.expression },
+        { alias, eventAlias: alias, sessionSource: visitSource },
+      );
+      // FilterSql.clause is either empty or starts with the compiler's WHERE.
+      const condition = compiled.clause
+        ? compiled.clause.slice("WHERE ".length)
+        : "1";
+      marker = `CASE WHEN (${condition}) THEN 1 ELSE 0 END`;
+      bindings.push(
+        ...compiled.bindings.map((value): SqlBinding => ({ value })),
+      );
+    }
+    const timestamp = includeObservedAt
+      ? `${alias}.${observedAt} AS observed_at, `
+      : "";
+    return `SELECT ${marker} AS is_goal, ${alias}.site_pk, ${timestamp}${alias}.session_id, ${alias}.visitor_id
+  FROM ${source} ${alias}`;
+  };
+  const visits = select(
+    visitSource,
+    "goal_visit_filter",
+    plan.visit,
+    "started_at",
+  );
+  const events = select(
+    eventSource,
+    "goal_event_filter",
+    plan.event,
+    "occurred_at",
+  );
+  return {
+    cte: `source_observations AS (
+  ${visits}
+  UNION ALL
+  ${events}
+)`,
+    bindings,
+  };
+}
 function scopedObservationRelation(
   relation: string,
   source: string,
@@ -749,9 +846,12 @@ function compileObservationRelation(
   alias: string,
   predicate: ObservationPredicatePlan,
   observation: "visit" | "event",
+  fullRows = false,
 ): BoundCteDefinition {
   const id = observation === "visit" ? "visit_id" : "event_id";
-  const projection = `${alias}.site_pk, ${alias}.${id}`;
+  const projection = fullRows
+    ? `${alias}.*`
+    : `${alias}.site_pk, ${alias}.${id}`;
   if (predicate.kind === "all") {
     return boundCte(
       name,
@@ -778,23 +878,228 @@ function compileObservationRelation(
     compiled.bindings,
   );
 }
+// Membership is existential per condition, not per observation: different
+// observations of the same entity may satisfy different AND operands.
+// Aggregate evidence independently before combining the Boolean expression.
+function compileSharedEntityMembership(
+  expression: EntitySetExpression,
+  entityKind: ScopedFactKind,
+): MembershipSql | null {
+  const conditions: FilterCondition[] = [];
+  let hasNegation = false;
+  let hasConjunction = false;
+  const compile = (node: EntitySetExpression): string | null => {
+    if (node.kind === "condition") {
+      if (!isVisitContextPredicate(node.condition)) return null;
+      const index = conditions.push(node.condition) - 1;
+      return `MAX(evidence_${index}) = 1`;
+    }
+    if (node.kind === "not") {
+      hasNegation = true;
+      const child = compile(node.child);
+      return child === null ? null : `NOT (${child})`;
+    }
+    if (node.kind === "and") hasConjunction = true;
+    const children = node.children.map(compile);
+    if (children.some((child) => child === null)) return null;
+    return `(${children.join(node.kind === "and" ? " AND " : " OR ")})`;
+  };
+  const predicate = compile(expression);
+  if (predicate === null || conditions.length < 2) return null;
+  const column = entityColumn(entityKind);
+  const bindings: Array<string | number> = [];
+  const relation = "scope_shared_membership";
+  if (!hasNegation) {
+    // A union of existential conditions is itself existential. Combine
+    // pure OR branches before deduplication. Positive conjunctions may
+    // have highly selective operands, so keep the original set joins.
+    if (hasConjunction) return null;
+    const document: FilterDocument = {
+      version: 1,
+      root: { kind: "or", children: conditions },
+    };
+    const source = (sourceRelation: string, alias: string) => {
+      const compiled = compileFilterDocument(document, {
+        alias,
+        eventAlias: alias,
+        sessionSource: "scope_raw_visits",
+      });
+      bindings.push(...compiled.bindings);
+      return `SELECT ${alias}.site_pk, ${alias}.${column} AS entity_id
+        FROM ${sourceRelation} ${alias}
+        ${compiled.clause}
+        AND TRIM(COALESCE(${alias}.${column}, '')) != ''`;
+    };
+    const sql = [
+      source("scope_raw_visits", "v"),
+      source("scope_raw_events", "e"),
+    ].join("\n  UNION\n  ");
+    return {
+      relation,
+      ctes: [boundCte(relation, `${relation} AS (\n  ${sql}\n)`, bindings)],
+    };
+  }
+  const source = (relation: string, alias: string) => {
+    const evidence = conditions.map((condition, index) => {
+      const compiled = compileFilterDocument(conditionDocument(condition), {
+        alias,
+        eventAlias: alias,
+        sessionSource: "scope_raw_visits",
+      });
+      bindings.push(...compiled.bindings);
+      return `MAX(CASE WHEN ${compiled.clause.slice("WHERE ".length)} THEN 1 ELSE 0 END) AS evidence_${index}`;
+    });
+    return `SELECT ${alias}.site_pk, ${alias}.${column} AS entity_id,
+      ${evidence.join(",\n      ")}
+    FROM ${relation} ${alias}
+    WHERE TRIM(COALESCE(${alias}.${column}, '')) != ''
+    GROUP BY ${alias}.site_pk, ${alias}.${column}`;
+  };
+  const evidenceSql = [
+    source("scope_raw_visits", "v"),
+    source("scope_raw_events", "e"),
+  ].join("\n  UNION ALL\n  ");
+  return {
+    relation,
+    ctes: [
+      boundCte(
+        "scope_membership_evidence",
+        `scope_membership_evidence AS (
+  ${evidenceSql}
+)`,
+        bindings,
+      ),
+      boundCte(
+        relation,
+        `${relation} AS (
+  SELECT site_pk, entity_id
+  FROM scope_membership_evidence
+  GROUP BY site_pk, entity_id
+  HAVING ${predicate}
+)`,
+      ),
+    ],
+  };
+}
+
+/**
+ * Only use the shared fact aggregate for the measured same-grain positive
+ * conjunctions. Event-count, cross-grain, OR/NOT and advanced collections
+ * retain the separate fact path, whose selectivity can be substantially better.
+ */
+function canShareFactAggregation(
+  expression: EntitySetExpression | null,
+  entityKind: ScopedFactKind,
+): boolean {
+  if (!expression) return false;
+  if (expression.kind === "and") {
+    return (
+      expression.children.length > 0 &&
+      expression.children.every((child) =>
+        canShareFactAggregation(child, entityKind),
+      )
+    );
+  }
+  if (expression.kind !== "condition") return false;
+  const { condition } = expression;
+  if (
+    condition.target.kind !== "field" ||
+    factKindForCondition(condition) !== entityKind
+  )
+    return false;
+  const fields =
+    entityKind === "session"
+      ? ["session.views", "session.durationMs", "session.bounce"]
+      : ["visitor.views", "visitor.sessions"];
+  return fields.includes(condition.target.field);
+}
+
+/**
+ * A positive event-count predicate cannot match an entity with zero events.
+ * Qualify it directly from the event grain instead of building every fact
+ * row in the visit/event universe. Preserve the old site_id grouping and
+ * DISTINCT membership key; cross-grain and zero-matching predicates fall back.
+ */
+function compilePositiveEventCountMembership(
+  expression: EntitySetExpression | null,
+  entityKind: ScopedFactKind,
+): MembershipSql | null {
+  if (expression?.kind !== "condition") return null;
+  const { condition } = expression;
+  if (
+    condition.target.kind !== "field" ||
+    condition.target.field !== `${entityKind}.events` ||
+    typeof condition.value !== "number" ||
+    !Number.isFinite(condition.value)
+  )
+    return null;
+  const value = condition.value;
+  const operator =
+    condition.operator === "gt" && value >= 0
+      ? ">"
+      : condition.operator === "gte" && value > 0
+        ? ">="
+        : condition.operator === "eq" && value > 0
+          ? "="
+          : null;
+  if (!operator) return null;
+  const column = entityColumn(entityKind);
+  const relation = "scope_membership_0";
+  return {
+    relation,
+    ctes: [
+      boundCte(
+        relation,
+        `${relation} AS (
+  SELECT DISTINCT site_pk, entity_id
+  FROM (
+    SELECT site_pk, ${column} AS entity_id
+    FROM scope_raw_events
+    WHERE site_pk IS NOT NULL AND site_id IS NOT NULL
+      AND TRIM(COALESCE(${column}, '')) != ''
+    GROUP BY site_pk, site_id, ${column}
+    HAVING COUNT(*) ${operator} ?
+  )
+)`,
+        [value],
+      ),
+    ],
+  };
+}
+
 function compileEntityMembership(
   expression: EntitySetExpression | null,
   entityKind: ScopedFactKind,
   factKinds: ReadonlySet<ScopedFactKind>,
 ): MembershipSql {
+  const positiveEvents = compilePositiveEventCountMembership(
+    expression,
+    entityKind,
+  );
+  if (positiveEvents) return positiveEvents;
+  if (expression && factKinds.size === 0) {
+    const shared = compileSharedEntityMembership(expression, entityKind);
+    if (shared) return shared;
+  }
   const column = entityColumn(entityKind);
-  // Existing fact builders emit several adjacent top-level CTEs. Keep
-  // their current SQL unchanged while assigning each definition an identity.
-  const factCtes = buildScopedFactsCtes(factKinds).flatMap((definition) => {
-    const sections = definition.trim().split(/\),\s*(?=scope_[a-z_]+ AS \()/g);
-    return sections.map((section, index) => {
-      const sql = index < sections.length - 1 ? `${section})` : section;
-      const name = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s+AS\s*\(/.exec(sql)?.[1];
-      if (!name) throw new TypeError("Invalid fact CTE definition.");
-      return boundCte(name, sql);
-    });
-  });
+  // Fact builders may emit several adjacent top-level CTEs. Assign each
+  // definition an identity before composing the qualification plan.
+  const sharedKind = canShareFactAggregation(expression, entityKind)
+    ? entityKind
+    : undefined;
+  const factCtes = buildScopedFactsCtes(factKinds, sharedKind).flatMap(
+    (definition) => {
+      const sections = definition
+        .trim()
+        .split(/\),\s*(?=scope_[a-z_]+ AS \()/g);
+      return sections.map((section, index) => {
+        const sql = index < sections.length - 1 ? `${section})` : section;
+        const name = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s+AS\s*\(/.exec(sql)?.[1];
+        if (!name) throw new TypeError("Invalid fact CTE definition.");
+        return boundCte(name, sql);
+      });
+    },
+  );
   const ctes: BoundCteDefinition[] = [
     ...factCtes,
     boundCte(
@@ -811,6 +1116,41 @@ scope_universe AS (
 )`,
     ),
   ];
+  // Each old AND operand is an existential fact membership set. Group
+  // by the actual membership key, not site_id, so even inconsistent legacy
+  // fact rows cannot change intersection semantics.
+  if (sharedKind && expression?.kind === "and") {
+    const conditions: FilterCondition[] = [];
+    const collect = (node: EntitySetExpression) => {
+      if (node.kind === "condition") conditions.push(node.condition);
+      else if (node.kind === "and") node.children.forEach(collect);
+      else throw new TypeError("Expected a same-grain fact conjunction.");
+    };
+    collect(expression);
+    if (conditions.length > 1) {
+      const alias = sharedKind === "session" ? "sf" : "vf";
+      const bindings: Array<string | number> = [];
+      const evidence = conditions.map(
+        (condition) =>
+          `MAX(CASE WHEN (${compileFactPredicate(condition, alias, bindings)}) THEN 1 ELSE 0 END) = 1`,
+      );
+      const relation = "scope_shared_fact_membership";
+      ctes.push(
+        boundCte(
+          relation,
+          `${relation} AS (
+  SELECT ${alias}.site_pk, ${alias}.${column} AS entity_id
+  FROM scope_${sharedKind}_facts ${alias}
+  WHERE ${alias}.site_pk IS NOT NULL
+  GROUP BY ${alias}.site_pk, ${alias}.${column}
+  HAVING ${evidence.join(" AND ")}
+)`,
+          bindings,
+        ),
+      );
+      return { relation, ctes };
+    }
+  }
   let index = 0;
 
   const compile = (node: EntitySetExpression | null): string => {
@@ -905,6 +1245,8 @@ interface FilterSqlDomains {
 function buildFilterSqlDomains(
   input: ScopedDatasetCompilerInput,
   time: QueryTime,
+  target?: ScopedDatasetTarget,
+  preserveSessionTimeline = false,
 ): FilterSqlDomains {
   const queryStart = input.window.startMs;
   const queryEnd = input.window.endExclusiveMs;
@@ -959,19 +1301,33 @@ function buildFilterSqlDomains(
     definitions.push(
       boundCte(
         readVisits,
-        visitSource(input.siteIds).replace(
+        visitSource(input.siteIds, target).replace(
           "scope_raw_visits AS MATERIALIZED",
           `${readVisits} AS MATERIALIZED`,
         ),
-        [...input.siteIds, readStart, readEnd],
+        [
+          ...input.siteIds,
+          readStart,
+          readEnd,
+          ...(target ? [target.value] : []),
+        ],
       ),
       boundCte(
         readEvents,
-        eventSource(input.siteIds, input.compatibilityEventSource).replace(
+        eventSource(
+          input.siteIds,
+          input.compatibilityEventSource,
+          target,
+        ).replace(
           "scope_raw_events AS MATERIALIZED",
           `${readEvents} AS MATERIALIZED`,
         ),
-        [...input.siteIds, readStart, readEnd],
+        [
+          ...input.siteIds,
+          readStart,
+          readEnd,
+          ...(target ? [target.value] : []),
+        ],
       ),
     );
   }
@@ -1014,6 +1370,47 @@ function buildFilterSqlDomains(
       ),
     );
   }
+  // Sessionless visits use visit_id as their timeline key. Preserve only
+  // the possible collision and its events in R, not in F or U or Q.
+  const collisionTimeline =
+    target?.type === "session" && preserveSessionTimeline;
+  const timelineVisits = collisionTimeline
+    ? "scope_filter_timeline_visits"
+    : readVisits;
+  const timelineEvents = collisionTimeline
+    ? "scope_filter_timeline_events"
+    : readEvents;
+  if (collisionTimeline) {
+    definitions.push(
+      boundCte(
+        timelineVisits,
+        `${timelineVisits} AS (
+          SELECT site_pk, session_id, visitor_id, visit_id, started_at FROM ${readVisits}
+          UNION ALL
+          SELECT site_pk, session_id, visitor_id, visit_id, started_at FROM visits
+          WHERE site_pk IN ${siteIdsSql(input.siteIds)} AND visit_id = ?
+            AND (session_id IS NULL OR session_id = '')
+            AND started_at >= ? AND started_at < ?
+        )`,
+        [...input.siteIds, target.value, readStart, readEnd],
+      ),
+      boundCte(
+        timelineEvents,
+        `${timelineEvents} AS (
+          SELECT site_pk, session_id, visitor_id, visit_id, event_pk, event_id, occurred_at FROM ${readEvents}
+          UNION ALL
+          SELECT ce.site_pk, v.session_id, v.visitor_id, ce.visit_id, ce.event_pk, ce.event_id, ce.occurred_at
+          FROM visits v
+          INNER JOIN custom_events ce ON ce.site_pk = v.site_pk AND ce.visit_id = v.visit_id
+          INNER JOIN custom_event_names cen ON cen.id = ce.event_name_id
+          WHERE v.site_pk IN ${siteIdsSql(input.siteIds)} AND v.visit_id = ?
+            AND (v.session_id IS NULL OR v.session_id = '')
+            AND ce.occurred_at >= ? AND ce.occurred_at < ?
+        )`,
+        [...input.siteIds, target.value, readStart, readEnd],
+      ),
+    );
+  }
   const hasExplicitQualificationRange = Boolean(
     requestedFilter || time.filterRangeEmpty,
   );
@@ -1032,6 +1429,13 @@ function buildFilterSqlDomains(
       filterEvents,
       readVisits,
       readEvents,
+      ...(collisionTimeline ? { timelineVisits, timelineEvents } : {}),
+      uniqueLocalOccurrences:
+        target !== undefined && !input.compatibilityEventSource,
+      uniqueGlobalOccurrences:
+        target === undefined && !input.compatibilityEventSource,
+      indexedGlobalTimelineVisits:
+        target === undefined && !input.compatibilityEventSource,
     },
     clock,
   };
@@ -1073,6 +1477,13 @@ export function compileSqlQualification(
       ctes: membership.ctes,
     };
   }
+  return compileObservationQualification(filters);
+}
+
+function compileObservationQualification(
+  filters: FilterDocument,
+  fullRows = false,
+): FilterQualificationSql {
   const observationPlan = planObservationFilter(filters.root);
   return {
     kind: "observation",
@@ -1085,6 +1496,7 @@ export function compileSqlQualification(
         "v",
         observationPlan.visit,
         "visit",
+        fullRows,
       ),
       compileObservationRelation(
         "scope_matching_events",
@@ -1092,11 +1504,313 @@ export function compileSqlQualification(
         "e",
         observationPlan.event,
         "event",
+        fullRows,
       ),
     ],
   };
 }
 
+// These strategies use only columns copied unchanged from the linked Visit
+// into the Event source. Keep this allowlist explicit: a new registered
+// strategy may use event-specific or entity-wide evidence.
+const VISIT_CONTEXT_STRATEGIES = new Set([
+  "column.pathname",
+  "column.title",
+  "column.hostname",
+  "column.query_string",
+  "column.hash_fragment",
+  "column.referrer_host",
+  "column.referrer_url",
+  "column.utm_source",
+  "column.utm_medium",
+  "column.utm_campaign",
+  "column.utm_term",
+  "column.utm_content",
+  "column.browser",
+  "column.browser_version",
+  "column.os",
+  "column.device_type",
+  "column.language",
+  "column.country",
+  "column.region",
+  "column.city",
+  "column.continent",
+  "column.timezone",
+  "column.as_organization",
+  "column.duration_ms",
+  "column.perf_ttfb_ms",
+  "column.perf_fcp_ms",
+  "column.perf_lcp_ms",
+  "column.perf_cls",
+  "column.perf_inp_ms",
+  "column.user_id",
+  "column.user_name",
+  "column.screen_width",
+  "column.screen_height",
+  "column.is_eu",
+  "derived.trafficChannel",
+  "derived.browserEngine",
+  "derived.osVersion",
+  "derived.screenSize",
+]);
+
+function isVisitContextPredicate(expression: FilterExpression): boolean {
+  if (expression.kind === "not")
+    return isVisitContextPredicate(expression.child);
+  if (expression.kind !== "condition") {
+    return expression.children.every(isVisitContextPredicate);
+  }
+  if (expression.target.kind !== "field") return false;
+  const definition = analyticsFilterDefinition(expression.target.field);
+  return Boolean(
+    definition &&
+    definition.source === "visit" &&
+    definition.evaluation === "observation" &&
+    definition.observationKinds.has("visit") &&
+    definition.observationKinds.has("event") &&
+    VISIT_CONTEXT_STRATEGIES.has(definition.compilerStrategy),
+  );
+}
+
+/**
+ * Membership commutes with restriction to one identity only when every
+ * predicate reads evidence local to that identity. Keep explicit strategies
+ * for observations and facts; do not infer locality from a field prefix.
+ * Pure positive Event predicates can already be cheaper on sparse sites.
+ */
+function targetMembershipEvidence(
+  expression: FilterExpression,
+  kind: ScopedFactKind,
+): { local: boolean; broad: boolean } {
+  if (isVisitContextPredicate(expression)) return { local: true, broad: true };
+  if (expression.kind === "not") {
+    const child = targetMembershipEvidence(expression.child, kind);
+    return { local: child.local, broad: true };
+  }
+  if (expression.kind !== "condition") {
+    const children = expression.children.map((child) =>
+      targetMembershipEvidence(child, kind),
+    );
+    return {
+      local: children.every((child) => child.local),
+      broad: children.some((child) => child.broad),
+    };
+  }
+  const target = expression.target;
+  if (
+    target.kind === "event-payload" ||
+    (target.kind === "field" && target.field === "event.name")
+  )
+    return { local: true, broad: false };
+  const fields =
+    kind === "session"
+      ? [
+          "session.views",
+          "session.durationMs",
+          "session.events",
+          "session.bounce",
+        ]
+      : ["visitor.views", "visitor.sessions", "visitor.events"];
+  const sameGrain =
+    target.kind === "field" &&
+    fields.includes(target.field) &&
+    factKindForCondition(expression) === kind;
+  return { local: sameGrain, broad: sameGrain };
+}
+/**
+ * A deliberately small proof of locality for advanced collection predicates.
+ * Page/Event roots stay correlated to the original entity anchor; selectors
+ * over Session/Visitor could change that anchor and must not be narrowed.
+ * Preserve the full authorized time domains even when narrowing identity.
+ */
+type LocalOccurrenceKind = "page" | "event";
+interface LocalRelationProof {
+  needsAdjacency: boolean;
+}
+function localOccurrenceCollection(
+  target: FilterTargetExpression,
+  proof: LocalRelationProof,
+): LocalOccurrenceKind | null {
+  if (target.kind === "entity-root")
+    return target.entity === "page" || target.entity === "event"
+      ? target.entity
+      : null;
+  if (target.kind === "selector") {
+    const kind = localOccurrenceCollection(target.collection, proof);
+    return kind && localRelationExpression(target.predicate, proof, kind)
+      ? kind
+      : null;
+  }
+  if (target.kind === "window") {
+    const kind = localOccurrenceCollection(target.collection, proof);
+    const anchor = target.anchor;
+    const localAnchor =
+      anchor.kind === "time-anchor" ||
+      (anchor.kind === "reducer" &&
+        ["first", "last", "nth"].includes(anchor.reducer) &&
+        localOccurrenceCollection(anchor.input, proof) !== null) ||
+      (anchor.kind === "occurrence-time" &&
+        localRelationTarget(anchor, null, proof));
+    return kind && localAnchor ? kind : null;
+  }
+  return null;
+}
+/** Derived selectors cannot change the anchor, but may introduce new evidence.
+ * Admit only intrinsics whose SQL reads the already selected occurrences. */
+function localDerivedPredicate(
+  expression: FilterExpression,
+  kind: "sequence" | "period",
+): boolean {
+  if (expression.kind === "not")
+    return localDerivedPredicate(expression.child, kind);
+  if (expression.kind !== "condition")
+    return expression.children.every((child) =>
+      localDerivedPredicate(child, kind),
+    );
+  const target = expression.target;
+  if (kind === "period")
+    return (
+      target.kind === "reducer" &&
+      target.reducer === "count" &&
+      target.input.kind === "context-intrinsic" &&
+      target.input.intrinsic === "items"
+    );
+  if (target.kind !== "context-intrinsic" || target.context !== "sequence")
+    return false;
+  if (target.intrinsic === "span" || target.intrinsic === "gap") return true;
+  const input = target.input;
+  return (
+    input.kind === "current-payload" ||
+    (input.kind === "member" &&
+      input.object.kind === "context-root" &&
+      input.object.context === "current" &&
+      (input.member === "name" || input.member === "path"))
+  );
+}
+function localPeriodCollection(
+  target: FilterTargetExpression,
+  proof: LocalRelationProof,
+): boolean {
+  if (target.kind === "periods")
+    return localOccurrenceCollection(target.collection, proof) !== null;
+  return (
+    target.kind === "selector" &&
+    localPeriodCollection(target.collection, proof) &&
+    localDerivedPredicate(target.predicate, "period")
+  );
+}
+function localSequenceCollection(
+  target: FilterTargetExpression,
+  proof: LocalRelationProof,
+): boolean {
+  if (target.kind === "selector")
+    return (
+      localSequenceCollection(target.collection, proof) &&
+      localDerivedPredicate(target.predicate, "sequence")
+    );
+  if (target.kind === "sequence")
+    return target.steps.every(
+      (step) => localOccurrenceCollection(step, proof) !== null,
+    );
+  if (target.kind === "without")
+    return (
+      localSequenceCollection(target.sequence, proof) &&
+      localOccurrenceCollection(target.excluded, proof) !== null
+    );
+  if (target.kind === "adjacent") {
+    proof.needsAdjacency = true;
+    return localSequenceCollection(target.sequence, proof);
+  }
+  return false;
+}
+function localRelationTarget(
+  target: FilterTargetExpression,
+  current: LocalOccurrenceKind | null,
+  proof: LocalRelationProof,
+): boolean {
+  switch (target.kind) {
+    case "entity-root":
+    case "window":
+      return localOccurrenceCollection(target, proof) !== null;
+    case "selector":
+      return (
+        localOccurrenceCollection(target, proof) !== null ||
+        localSequenceCollection(target, proof) ||
+        localPeriodCollection(target, proof)
+      );
+    case "sequence":
+    case "without":
+    case "adjacent":
+      return localSequenceCollection(target, proof);
+    case "periods":
+      return localPeriodCollection(target, proof);
+    case "event-payload":
+    case "current-payload":
+      return current === "event";
+    case "field":
+      return (
+        current !== null &&
+        (target.field === "event.name" ||
+          isVisitContextPredicate({
+            kind: "condition",
+            target,
+            operator: "exists",
+          }))
+      );
+    case "reducer":
+      return (
+        target.reducer === "count" &&
+        (localOccurrenceCollection(target.input, proof) !== null ||
+          localSequenceCollection(target.input, proof) ||
+          localPeriodCollection(target.input, proof))
+      );
+    case "member": {
+      const root = target.object;
+      const kind =
+        root.kind === "context-root" && root.context === "current"
+          ? current
+          : root.kind === "reducer" &&
+              ["first", "last", "nth"].includes(root.reducer)
+            ? localOccurrenceCollection(root.input, proof)
+            : null;
+      return (
+        kind !== null &&
+        ((target.member === "time" && root.kind === "context-root") ||
+          (kind === "event" && target.member === "name") ||
+          (kind === "page" && target.member === "path"))
+      );
+    }
+    case "occurrence-time":
+      return (
+        target.input.kind === "reducer" &&
+        ["first", "last", "nth"].includes(target.input.reducer) &&
+        localOccurrenceCollection(target.input.input, proof) !== null
+      );
+    case "arithmetic":
+      return (
+        localRelationTarget(target.left, current, proof) &&
+        localRelationTarget(target.right, current, proof)
+      );
+    case "time-anchor":
+    case "duration":
+      return true;
+    default:
+      return false;
+  }
+}
+function localRelationExpression(
+  expression: FilterExpression,
+  proof: LocalRelationProof,
+  current: LocalOccurrenceKind | null = null,
+): boolean {
+  if (expression.kind === "not")
+    return localRelationExpression(expression.child, proof, current);
+  if (expression.kind !== "condition")
+    return expression.children.every((child) =>
+      localRelationExpression(child, proof, current),
+    );
+  return localRelationTarget(expression.target, current, proof);
+}
 /**
  * Compile the one relation bundle consumed by historical D1 providers.
  * Raw sources, entity universes, and membership sets stay inside this
@@ -1118,22 +1832,86 @@ export function compileScopedDatasetSql(
     throw new Error("scoped_dataset_metadata_required");
   }
 
-  const domains =
-    input.filters.root && filterDocumentUsesAdvancedExpressions(input.filters)
-      ? buildFilterSqlDomains(input, metadata!.time)
+  const advanced =
+    input.filters.root !== null &&
+    filterDocumentUsesAdvancedExpressions(input.filters);
+  const targetEvidence =
+    input.target && input.filters.root && !advanced
+      ? targetMembershipEvidence(input.filters.root, input.target.type)
+      : null;
+  const relationProof: LocalRelationProof = { needsAdjacency: false };
+  const target =
+    input.target &&
+    input.siteIds.length === 1 &&
+    input.plan.scope === input.target.type &&
+    input.plan.mode === "entity" &&
+    input.plan.membership.kind === "entity" &&
+    input.plan.membership.entityKind === input.target.type &&
+    input.filters.root !== null &&
+    (advanced
+      ? !input.compatibilityEventSource &&
+        localRelationExpression(input.filters.root, relationProof)
+      : targetEvidence?.local &&
+        targetEvidence.broad &&
+        !compilePositiveEventCountMembership(
+          input.plan.membership.expression,
+          input.target.type,
+        ))
+      ? input.target
       : undefined;
-  const qualification = compileSqlQualification(
-    input.filters,
-    input.plan,
-    domains,
-  );
+  const domains = advanced
+    ? buildFilterSqlDomains(
+        input,
+        metadata!.time,
+        target,
+        relationProof.needsAdjacency,
+      )
+    : undefined;
+  // Both observation predicates read the same linked Visit columns. An
+  // Event matching such a predicate cannot qualify a nonmatching in-window
+  // Visit. Events outside the Visit window still remain independently
+  // eligible by occurred_at. Do not apply this rule to explicit entity
+  // scopes, Event payloads, boundary facts or advanced expressions.
+  const directVisitContext =
+    input.plan.scope === "event" &&
+    input.plan.mode === "observation" &&
+    input.filters.root !== null &&
+    !domains &&
+    isVisitContextPredicate(input.filters.root);
+  const qualification = directVisitContext
+    ? compileObservationQualification(input.filters, true)
+    : compileSqlQualification(input.filters, input.plan, domains);
   const entityColumnName =
     input.plan.mode === "entity" && input.plan.membership.kind === "entity"
       ? entityColumn(input.plan.membership.entityKind)
       : null;
-  const finalVisitRelation =
-    input.plan.mode === "entity"
-      ? `
+  // In an unfiltered observation scope every raw Visit and Event already
+  // qualifies. Rejoining identity sets cannot add rows to these time-bounded,
+  // authorized relations; it only forces scans of unrelated observations.
+  // Explicit entity scopes still apply their nonempty identity constraints.
+  const matchesAllObservations =
+    input.filters.root === null &&
+    input.plan.scope === "event" &&
+    input.plan.mode === "observation";
+  // Empty entity membership equals the universe of nonempty identities.
+  // Each raw row with a valid identity already contributes to that universe,
+  // so a join to it is redundant even for Event-only entities.
+  const matchesAllEntities =
+    input.filters.root === null &&
+    input.plan.mode === "entity" &&
+    input.plan.membership.kind === "entity" &&
+    input.plan.membership.expression === null &&
+    entityColumnName !== null;
+  const allowSourceInlining =
+    matchesAllObservations || matchesAllEntities || directVisitContext;
+  const finalVisitRelation = matchesAllObservations
+    ? "scope_final_visits AS (SELECT * FROM scope_raw_visits)"
+    : matchesAllEntities
+      ? `scope_final_visits AS (SELECT * FROM scope_raw_visits WHERE TRIM(COALESCE(${entityColumnName}, '')) != '')`
+      : directVisitContext
+        ? "scope_final_visits AS (SELECT * FROM scope_matching_visits)"
+        : input.plan.mode === "entity"
+          ? `
 scope_final_visits AS (
   SELECT rv.*
   FROM scope_raw_visits rv
@@ -1142,7 +1920,7 @@ scope_final_visits AS (
    AND matching_entities.entity_id = rv.${entityColumnName}
   WHERE TRIM(COALESCE(rv.${entityColumnName}, '')) != ''
 )`
-      : `
+          : `
 scope_final_visits AS (
   SELECT rv.*
   FROM scope_raw_visits rv
@@ -1150,9 +1928,14 @@ scope_final_visits AS (
     ON matching_visits.site_pk = rv.site_pk
    AND matching_visits.visit_id = rv.visit_id
 )`;
-  const finalEventRelation =
-    input.plan.mode === "entity"
-      ? `
+  const finalEventRelation = matchesAllObservations
+    ? "scope_final_events AS (SELECT * FROM scope_raw_events)"
+    : matchesAllEntities
+      ? `scope_final_events AS (SELECT * FROM scope_raw_events WHERE TRIM(COALESCE(${entityColumnName}, '')) != '')`
+      : directVisitContext
+        ? "scope_final_events AS (SELECT * FROM scope_matching_events)"
+        : input.plan.mode === "entity"
+          ? `
 scope_final_events AS (
   SELECT re.*
   FROM scope_raw_events re
@@ -1161,7 +1944,7 @@ scope_final_events AS (
    AND matching_entities.entity_id = re.${entityColumnName}
   WHERE TRIM(COALESCE(re.${entityColumnName}, '')) != ''
 )`
-      : `
+          : `
 scope_final_events AS (
   SELECT re.*
   FROM scope_raw_events re
@@ -1169,16 +1952,58 @@ scope_final_events AS (
     ON matching_events.site_pk = re.site_pk
    AND matching_events.event_id = re.event_id
 )`;
+  // Only a measured reader may request this plan. Shared negated
+  // Visit-context evidence reads Visit rows again for final reporting;
+  // let SQLite seek the qualified identity without materializing them.
+  // Keep Event materialization: rereading its linked Visit/name join
+  // regresses event-dense sites, and other readers have different scans.
+  const inlineVisitEvidence =
+    input.inlineVisitEvidence === true &&
+    !input.compatibilityEventSource &&
+    target === undefined &&
+    input.siteIds.length === 1 &&
+    !domains &&
+    qualification.kind === "entity" &&
+    qualification.ctes.some((cte) => cte.name === "scope_membership_evidence");
   const definitions: BoundCteDefinition[] = [
-    boundCte("scope_raw_visits", visitSource(input.siteIds), [
-      ...input.siteIds,
-      input.window.startMs,
-      input.window.endExclusiveMs,
-    ]),
+    boundCte(
+      "scope_raw_visits",
+      inlineVisitEvidence
+        ? visitSource(input.siteIds, target).replace(
+            "scope_raw_visits AS MATERIALIZED (",
+            "scope_raw_visits AS NOT MATERIALIZED (",
+          )
+        : allowSourceInlining
+          ? visitSource(input.siteIds, target).replace(
+              "scope_raw_visits AS MATERIALIZED (",
+              "scope_raw_visits AS (",
+            )
+          : visitSource(input.siteIds, target),
+      [
+        ...input.siteIds,
+        input.window.startMs,
+        input.window.endExclusiveMs,
+        ...(target ? [target.value] : []),
+      ],
+    ),
     boundCte(
       "scope_raw_events",
-      eventSource(input.siteIds, input.compatibilityEventSource),
-      [...input.siteIds, input.window.startMs, input.window.endExclusiveMs],
+      allowSourceInlining
+        ? eventSource(
+            input.siteIds,
+            input.compatibilityEventSource,
+            target,
+          ).replace(
+            "scope_raw_events AS MATERIALIZED (",
+            "scope_raw_events AS (",
+          )
+        : eventSource(input.siteIds, input.compatibilityEventSource, target),
+      [
+        ...input.siteIds,
+        input.window.startMs,
+        input.window.endExclusiveMs,
+        ...(target ? [target.value] : []),
+      ],
     ),
     boundCte(
       "visit_source",
@@ -1187,7 +2012,11 @@ scope_final_events AS (
     ...(domains?.definitions ?? []),
     ...(qualification?.ctes ?? []),
   ];
-  if (qualification?.kind === "observation") {
+  if (
+    qualification.kind === "observation" &&
+    !matchesAllObservations &&
+    !directVisitContext
+  ) {
     // An Event qualifies its associated Visit for report output; the Visit
     // does not thereby match the Event predicate itself.
     definitions.push(
@@ -1244,5 +2073,24 @@ scope_final_visitors AS (
     sessionRelation: "scope_final_sessions",
     visitorRelation: "scope_final_visitors",
     scope: input.plan.scope,
+    // Canonical raw Visits and Events have unique primary/source IDs.
+    // Observation qualification projects those IDs with WHERE predicates;
+    // matching Visit IDs use UNION. Entity membership leaves deduplicate
+    // their (site_pk, entity_id) keys, AND joins unique sets, OR uses UNION,
+    // and NOT filters a unique universe. Advanced membership likewise
+    // filters a grouped/unioned universe. None of these final joins can
+    // multiply a canonical observation. Stage filters only narrow rows.
+    // Basic entity facts can change the SQLite plan for empty matches.
+    // Keep their conservative path until that cost is independently proven.
+    // Compatibility and externally supplied datasets retain the old guard.
+    uniqueObservationIds:
+      !input.compatibilityEventSource &&
+      (allowSourceInlining ||
+        domains !== undefined ||
+        factEntityKindsForFilter(input.filters.root).size === 0),
+    materializedEventFacts:
+      input.plan.scope === "event" &&
+      !allowSourceInlining &&
+      filterDocumentHasSimpleEventFacts(input.filters),
   };
 }

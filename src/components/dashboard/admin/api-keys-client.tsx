@@ -22,14 +22,6 @@ import {
   CardTitle,
 } from "@insightflare/ui/card";
 import { Checkbox } from "@insightflare/ui/checkbox";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@insightflare/ui/dialog";
 import { Field, FieldDescription, FieldLabel } from "@insightflare/ui/field";
 import { Input } from "@insightflare/ui/input";
 import { PageHeading } from "@insightflare/ui/page-heading";
@@ -70,7 +62,15 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
-import type { ApiKeysInitialData } from "@/lib/dashboard/management-data";
+import {
+  ResourceEmptyPreview,
+  ResourceEmptyState,
+} from "@/components/dashboard/common/resource-empty-state";
+import {
+  type ApiKeysInitialData,
+  managementQueryOptions,
+} from "@/lib/dashboard/management-data";
+import { onboardingPreview } from "@/lib/dashboard/onboarding-preview";
 import { requestAdminService } from "@/lib/dashboard-api/client/admin-service";
 import type {
   ApiKeyData,
@@ -81,9 +81,11 @@ import type { AppMessages } from "@/lib/i18n/messages";
 interface ApiKeysClientProps {
   locale: Locale;
   messages: AppMessages;
+  userId: string;
   teamId: string;
   sites: Array<{ id: string; name: string; domain: string }>;
   initialData?: ApiKeysInitialData | null;
+  deferredData?: Promise<ApiKeysInitialData | null> | null;
 }
 interface ApiKeyCreateResponse {
   key: ApiKeyData;
@@ -153,24 +155,55 @@ function dateTime(locale: Locale, value: number | null): string {
     timeStyle: "short",
   }).format(new Date(value * 1000));
 }
-export function ApiKeysClient({
-  locale,
-  messages,
-  teamId,
-  sites,
-  initialData = null,
-}: ApiKeysClientProps) {
-  const copy = messages.teamManagement.apiKeys;
-  const cancelLabel = messages.teamSelect.cancel;
-  const queryClient = useQueryClient();
-  const keysQueryKey = ["dashboard", "api-keys", teamId] as const;
-  const keysQuery = useQuery({
-    queryKey: keysQueryKey,
-    queryFn: ({ signal }) =>
+export function apiKeysQueryOptions(
+  userId: string,
+  teamId: string,
+  deferred?: Promise<ApiKeysInitialData | null> | null,
+  retainInFlight = false,
+) {
+  return managementQueryOptions(
+    ["dashboard", "api-keys", teamId, userId],
+    (signal) =>
       requestAdminService<ApiKeyData[]>("api-keys", {
         params: { teamId },
         signal,
       }),
+    (snapshot: ApiKeysInitialData) => snapshot.keys,
+    deferred,
+    retainInFlight,
+  );
+}
+export function ApiKeysClient(props: ApiKeysClientProps) {
+  const copy = props.messages.teamManagement.apiKeys;
+  if (onboardingPreview("resources"))
+    return (
+      <ResourceEmptyPreview
+        pageTitle={copy.title}
+        pageDescription={copy.subtitle}
+        title={copy.empty}
+        description={copy.subtitle}
+        icon={<RiKey2Line className="size-6" />}
+        actionLabel={copy.create}
+        previewLabel={props.messages.onboarding.preview}
+      />
+    );
+  return <ApiKeysClientContent {...props} />;
+}
+function ApiKeysClientContent({
+  locale,
+  messages,
+  userId,
+  teamId,
+  sites,
+  initialData = null,
+  deferredData,
+}: ApiKeysClientProps) {
+  const copy = messages.teamManagement.apiKeys;
+  const cancelLabel = messages.teamSelect.cancel;
+  const queryClient = useQueryClient();
+  const keysQueryKey = ["dashboard", "api-keys", teamId, userId] as const;
+  const keysQuery = useQuery({
+    ...apiKeysQueryOptions(userId, teamId, deferredData),
     initialData: initialData?.keys,
     initialDataUpdatedAt: initialData?.fetchedAt,
     enabled: typeof window !== "undefined",
@@ -213,6 +246,7 @@ export function ApiKeysClient({
   }
 
   async function createKey() {
+    if (loading || keysQuery.isError) return;
     if (name.trim().length < 2 || scopes.length === 0) {
       toast.error(copy.invalidInput);
       return;
@@ -316,7 +350,11 @@ export function ApiKeysClient({
         title={copy.title}
         subtitle={copy.subtitle}
         actions={
-          <Button type="button" onClick={() => setCreateOpen(true)}>
+          <Button
+            type="button"
+            onClick={() => setCreateOpen(true)}
+            disabled={loading || keysQuery.isError}
+          >
             <RiAddLine data-icon="inline-start" />
             <span>{copy.create}</span>
           </Button>
@@ -330,10 +368,16 @@ export function ApiKeysClient({
           </CardTitle>
         </CardHeader>
         <CardContent>
-          <AutoResizer initial>
+          <AutoResizer initial={false}>
             <AutoTransition
               transitionKey={
-                loading ? "loading" : keys.length === 0 ? "empty" : "data"
+                loading
+                  ? "loading"
+                  : keysQuery.isError && !keys.length
+                    ? "error"
+                    : keys.length === 0
+                      ? "empty"
+                      : "data"
               }
               initial={false}
               duration={0.15}
@@ -350,14 +394,28 @@ export function ApiKeysClient({
                     {copy.loading}
                   </span>
                 </div>
-              ) : keys.length === 0 ? (
-                <div
-                  key="empty"
-                  className="flex flex-col items-center gap-3 py-10 text-center text-sm text-muted-foreground"
-                >
-                  <RiKey2Line className="size-8 text-muted-foreground/70" />
-                  <p>{copy.empty}</p>
+              ) : keysQuery.isError && !keys.length ? (
+                <div className="flex h-32 items-center justify-center gap-2 text-sm text-muted-foreground">
+                  <span>{copy.loadFailed}</span>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    aria-label={copy.loadFailed}
+                    onClick={() => void keysQuery.refetch()}
+                  >
+                    <RiRefreshLine className="size-4" />
+                  </Button>
                 </div>
+              ) : keys.length === 0 ? (
+                <ResourceEmptyState
+                  key="empty"
+                  embedded
+                  title={copy.empty}
+                  description={copy.subtitle}
+                  icon={<RiKey2Line className="size-6" />}
+                  actionLabel={copy.create}
+                  onCreate={() => setCreateOpen(true)}
+                />
               ) : (
                 <Table key="data">
                   <TableHeader>
@@ -632,27 +690,29 @@ export function ApiKeysClient({
         </ResponsiveDialogContent>
       </ResponsiveDialog>
 
-      <Dialog open={secretOpen} onOpenChange={setSecretOpen}>
-        <DialogContent className="max-w-xl">
-          <DialogHeader>
-            <DialogTitle icon={RiKey2Line}>
+      <ResponsiveDialog open={secretOpen} onOpenChange={setSecretOpen}>
+        <ResponsiveDialogContent desktopClassName="max-w-xl">
+          <ResponsiveDialogHeader>
+            <ResponsiveDialogTitle icon={RiKey2Line}>
               {copy.oneTimeSecretTitle}
-            </DialogTitle>
-            <DialogDescription>
+            </ResponsiveDialogTitle>
+            <ResponsiveDialogDescription>
               {copy.oneTimeSecretDescription}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="break-all border bg-muted/40 p-3 font-mono text-xs">
-            {revealedSecret}
-          </div>
-          <DialogFooter>
+            </ResponsiveDialogDescription>
+          </ResponsiveDialogHeader>
+          <ResponsiveDialogBody>
+            <div className="break-all border bg-muted/40 p-3 font-mono text-xs">
+              {revealedSecret}
+            </div>
+          </ResponsiveDialogBody>
+          <ResponsiveDialogFooter>
             <Button onClick={copySecret}>
               <RiFileCopyLine data-icon="inline-start" />
               {copy.copySecret}
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </ResponsiveDialogFooter>
+        </ResponsiveDialogContent>
+      </ResponsiveDialog>
     </div>
   );
 }
