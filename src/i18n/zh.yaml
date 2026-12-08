@@ -2980,6 +2980,8 @@ managementPages:
     enabled: 状态
     enabledYes: 已启用
     enabledNo: 未启用
+    dailyExecutionTime: 每日执行时间
+    defaultExecutionTime: 默认
     taskStateSaved: 任务状态已更新。
     taskStateSaveFailed: 更新任务状态失败。
     lastStatus: 最近状态
@@ -3027,6 +3029,10 @@ managementPages:
         name: 通知分发
         description: 检查通知规则并分发消息。
         schedule: 每 30 分钟
+      automatic_issue_feedback:
+        name: "自动问题反馈"
+        description: "自动反馈匿名化的实例性能与错误诊断信息。"
+        schedule: "每天"
       database_maintenance:
         name: 数据库优化
         description: 分批清理过期运行数据和通知，并优化 D1 查询统计信息。
@@ -3259,6 +3265,19 @@ requestObservation:
     receivedAt: 接收时间
     continent: 大洲
 systemSettings:
+  automaticIssueFeedback:
+    title: "自动问题反馈"
+    description: "自动反馈匿名化的实例性能与错误诊断信息，帮助我们改进 InsightFlare"
+    enabled: "启用自动问题反馈"
+    frequency: "启用后，我们会定期收集并反馈当前实例的性能与错误信息，您可以随时关闭"
+    inactive: "当前部署未允许自动问题反馈或反馈不可用。"
+    privacy: "反馈内容与隐私"
+    included: "反馈的内容仅包含实例 UUID、软件版本及端点性能信息、脱敏的错误记录、DO 诊断信息。不会包含任何业务数据。"
+    audit: "我们始终重视您的隐私，实际请求正文将会记录在计划任务日志中，保持公开透明"
+    viewTasks: "查看计划任务"
+    saved: "设置已保存"
+    saveFailed: "保存设置失败"
+    loadFailed: "读取设置失败"
   title: 系统设置
   subtitle: 管理当前 InsightFlare 实例的全站配置。
   guide: 教程

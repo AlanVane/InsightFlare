@@ -2991,6 +2991,8 @@ managementPages:
     enabled: 状態
     enabledYes: 有効
     enabledNo: 無効
+    dailyExecutionTime: 毎日の実行時刻
+    defaultExecutionTime: 既定
     taskStateSaved: タスク状態を更新しました。
     taskStateSaveFailed: タスク状態を更新できません。
     lastStatus: 最終ステータス
@@ -3038,6 +3040,10 @@ managementPages:
         name: 通知配信
         description: 通知ルールを評価し、メッセージを配信します。
         schedule: 30分ごと
+      automatic_issue_feedback:
+        name: "問題の自動フィードバック"
+        description: "匿名化されたインスタンスの性能・エラー診断情報を自動送信します。"
+        schedule: "毎日"
       database_maintenance:
         name: データベースメンテナンス
         description: 期限切れの実行データと通知を削除し、D1 の統計情報を最適化します。
@@ -3272,6 +3278,19 @@ requestObservation:
     receivedAt: 受信時刻
     continent: 大陸
 systemSettings:
+  automaticIssueFeedback:
+    title: "問題の自動フィードバック"
+    description: "匿名化されたインスタンスの性能・エラー診断情報を自動送信し、InsightFlare の改善に役立てます"
+    enabled: "問題の自動フィードバックを有効にする"
+    frequency: "有効にすると、このインスタンスの性能とエラー情報を定期的に収集して送信します。いつでも無効にできます。"
+    inactive: "現在のデプロイでは問題の自動フィードバックが無効、または利用できません。"
+    privacy: "フィードバック内容とプライバシー"
+    included: "フィードバックには、インスタンス UUID、ソフトウェアバージョンとエンドポイントの性能情報、匿名化されたエラー記録、DO の診断情報のみが含まれます。業務データは一切含まれません。"
+    audit: "私たちは常にお客様のプライバシーを尊重します。透明性を確保するため、実際のリクエスト本文はスケジュールタスクのログに記録されます。"
+    viewTasks: "スケジュールタスクを見る"
+    saved: "設定を保存しました"
+    saveFailed: "設定の保存に失敗しました"
+    loadFailed: "設定の取得に失敗しました"
   title: システム設定
   subtitle: この InsightFlare デプロイ全体の設定を管理します。
   guide: ガイド

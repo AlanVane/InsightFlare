@@ -2983,6 +2983,8 @@ managementPages:
     enabled: 狀態
     enabledYes: 已啟用
     enabledNo: 未啟用
+    dailyExecutionTime: 每日執行時間
+    defaultExecutionTime: 預設
     taskStateSaved: 任務狀態已更新。
     taskStateSaveFailed: 更新任務狀態失敗。
     lastStatus: 最近狀態
@@ -3030,6 +3032,10 @@ managementPages:
         name: 通知分發
         description: 檢查通知規則並分發訊息。
         schedule: 每 30 分鐘
+      automatic_issue_feedback:
+        name: "自動問題回饋"
+        description: "自動回饋匿名化的實例效能與錯誤診斷資訊。"
+        schedule: "每天"
       database_maintenance:
         name: 資料庫最佳化
         description: 分批清理過期執行資料和通知，並最佳化 D1 查詢統計資訊。
@@ -3262,6 +3268,19 @@ requestObservation:
     receivedAt: 接收時間
     continent: 大洲
 systemSettings:
+  automaticIssueFeedback:
+    title: "自動問題回饋"
+    description: "自動回饋匿名化的實例效能與錯誤診斷資訊，協助我們改進 InsightFlare"
+    enabled: "啟用自動問題回饋"
+    frequency: "啟用後，我們會定期收集並回饋目前實例的效能與錯誤資訊，您可以隨時關閉"
+    inactive: "目前部署未允許自動問題回饋或回饋無法使用。"
+    privacy: "回饋內容與隱私"
+    included: "回饋的內容僅包含實例 UUID、軟體版本及端點效能資訊、去識別化的錯誤記錄、DO 診斷資訊。不會包含任何業務資料。"
+    audit: "我們始終重視您的隱私，實際請求內容將會記錄在排程任務日誌中，保持公開透明"
+    viewTasks: "查看排程任務"
+    saved: "設定已儲存"
+    saveFailed: "儲存設定失敗"
+    loadFailed: "讀取設定失敗"
   title: 系統設定
   subtitle: 管理目前 InsightFlare 例項的全站設定。
   guide: 教程

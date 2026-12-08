@@ -3076,6 +3076,8 @@ managementPages:
     enabled: State
     enabledYes: Enabled
     enabledNo: Disabled
+    dailyExecutionTime: Daily execution time
+    defaultExecutionTime: Default
     taskStateSaved: Task state updated.
     taskStateSaveFailed: Failed to update task state.
     lastStatus: Last status
@@ -3125,6 +3127,10 @@ managementPages:
         name: Notification dispatch
         description: Evaluates notification rules and dispatches messages.
         schedule: Every 30 minutes
+      automatic_issue_feedback:
+        name: "Automatic issue feedback"
+        description: "Automatically shares anonymized instance performance and error diagnostics."
+        schedule: "Every day"
       database_maintenance:
         name: Database maintenance
         description:
@@ -3368,6 +3374,19 @@ requestObservation:
     receivedAt: Received at
     continent: Continent
 systemSettings:
+  automaticIssueFeedback:
+    title: "Automatic issue feedback"
+    description: "Automatically share anonymized instance performance and error diagnostics to help us improve InsightFlare"
+    enabled: "Enable automatic issue feedback"
+    frequency: "When enabled, we periodically collect and share performance and error information about this instance. You can turn it off at any time."
+    inactive: "Automatic issue feedback is unavailable or disabled by this deployment."
+    privacy: "Feedback data and privacy"
+    included: "Feedback contains only the instance UUID, software version and endpoint performance information, sanitized error records, and DO diagnostics. It does not contain any business data."
+    audit: "We always respect your privacy. To ensure transparency, the exact request body is recorded in scheduled task logs."
+    viewTasks: "View scheduled tasks"
+    saved: "Setting saved"
+    saveFailed: "Could not save setting"
+    loadFailed: "Could not read setting"
   title: System Settings
   subtitle: Manage instance-wide configuration for this InsightFlare deployment.
   guide: Guide
