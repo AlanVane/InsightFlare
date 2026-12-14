@@ -466,11 +466,17 @@ function commonQueryMatches(): SqlMatch[] {
       ],
     ),
     allMatch(
-      ["COALESCE(referrer_host, '') AS referrer"],
+      [
+        "SELECT referrer_host FROM visits attribution_entry",
+        "entry_label AS referrer",
+      ],
       [{ referrer: "news.example", views: 6, sessions: 4, visitors: 3 }],
     ),
     allMatch(
-      ["COALESCE(referrer_url, '') AS referrer"],
+      [
+        "SELECT referrer_url FROM visits attribution_entry",
+        "entry_label AS referrer",
+      ],
       [
         {
           referrer: "https://news.example/post",
@@ -930,6 +936,7 @@ function commonQueryMatches(): SqlMatch[] {
           views: 12,
           sessions: 8,
           visitors: 6,
+          entrances: 8,
           bounces: 2,
           totalDuration: 16_000,
           durationViews: 0,
@@ -939,6 +946,7 @@ function commonQueryMatches(): SqlMatch[] {
           views: 4,
           sessions: 3,
           visitors: 2,
+          entrances: 3,
           bounces: 1,
           totalDuration: 3_000,
           durationViews: 0,
@@ -948,6 +956,7 @@ function commonQueryMatches(): SqlMatch[] {
           views: 2,
           sessions: 2,
           visitors: 2,
+          entrances: 2,
           bounces: 2,
           totalDuration: 1_000,
           durationViews: 0,
@@ -1281,7 +1290,7 @@ describe("edge query handlers", () => {
     expect(aggregateStatement?.sql).toContain("scope_matching_visits AS");
     expect(aggregateStatement?.sql).toContain("scope_matching_events AS");
     expect(aggregateStatement?.sql).toContain(
-      "LOWER(TRIM(COALESCE(v.referrer_host, ''))) = ''",
+      "SELECT attribution_entry.referrer_host FROM visits attribution_entry",
     );
   });
 
@@ -1780,6 +1789,7 @@ describe("edge query handlers", () => {
               views: 12,
               visitors: 6,
               sessions: 8,
+              entrances: 8,
               bounceRate: 0.25,
               pagesPerSession: 1.5,
               avgDurationMs: 2000,

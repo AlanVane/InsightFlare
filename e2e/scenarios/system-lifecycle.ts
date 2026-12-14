@@ -14,6 +14,76 @@ export function registerSystemLifecycleScenarios(context: E2eContext) {
     readSiteOverview,
     seed,
   } = context;
+  test("24a. Automatic issue feedback settings preserve permission and simplify daily schedule controls", async ({
+    page,
+  }) => {
+    test.setTimeout(60_000);
+    await signIn(page, "admin", adminPassword);
+    await page.goto("/zh/app/manage/system-settings", {
+      waitUntil: "domcontentloaded",
+    });
+    const feedback = page.locator('[data-slot="card"]').filter({
+      has: page
+        .locator('[data-slot="card-title"]')
+        .getByText("自动问题反馈", { exact: true }),
+    });
+    await expect(feedback).toBeVisible();
+    await expect(page.locator('[data-slot="card"]').last()).toContainText(
+      "自动问题反馈",
+    );
+    const toggle = feedback.getByRole("switch", { name: "启用自动问题反馈" });
+    await expect(toggle).toBeEnabled();
+    await expect(toggle).toBeChecked();
+    const disclosure = feedback.getByRole("button", { name: "反馈内容与隐私" });
+    await expect(disclosure).toHaveCSS("cursor", "pointer");
+    await page.mouse.move(0, 0);
+    const { background, color } = await disclosure.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return { background: style.backgroundColor, color: style.color };
+    });
+    await disclosure.hover();
+    await expect(disclosure).not.toHaveCSS("color", color);
+    await expect(disclosure).toHaveCSS("background-color", background);
+    await expect(disclosure).toHaveCSS("padding-left", "0px");
+    await expect(disclosure).toHaveCSS("padding-right", "0px");
+    const geometry = await disclosure.evaluate((element) => {
+      const row = element.closest('[data-slot="disclosure"]')!;
+      const next = row.nextElementSibling!;
+      const button = element.getBoundingClientRect();
+      const section = row.getBoundingClientRect();
+      const divider = next.getBoundingClientRect();
+      return {
+        top: button.top - section.top,
+        bottom: divider.top - button.bottom,
+      };
+    });
+    expect(Math.abs(geometry.top - geometry.bottom)).toBeLessThanOrEqual(2);
+    await disclosure.click();
+    await expect(
+      feedback.getByText("系统计划任务的运行次数与耗时统计", { exact: false }),
+    ).toBeVisible();
+    await toggle.click();
+    await expect(toggle).not.toBeChecked();
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect(toggle).toBeEnabled();
+    await expect(toggle).not.toBeChecked();
+    await toggle.click();
+    await expect(toggle).toBeChecked();
+    await feedback.getByRole("link", { name: "查看计划任务" }).click();
+    await expect(page).toHaveURL(/\/manage\/scheduled-tasks\/?$/);
+    for (const name of ["数据库优化", "自动问题反馈"]) {
+      const row = page.getByRole("row").filter({ hasText: name }).first();
+      const select = page.getByRole("combobox", {
+        name: name + ": 每日执行时间",
+      });
+      const scheduleCell = row.getByRole("cell").filter({ has: select });
+      await expect(scheduleCell).toHaveCount(1);
+      await expect(scheduleCell).toBeVisible();
+      await expect(scheduleCell.getByRole("combobox")).toBeVisible();
+      await expect(scheduleCell).toContainText(/\d{2}:\d{2} UTC/);
+      await expect(scheduleCell).not.toContainText("每日");
+    }
+  });
   test("24. E2E clock is token-protected and can expire an existing session", async ({
     page,
   }) => {

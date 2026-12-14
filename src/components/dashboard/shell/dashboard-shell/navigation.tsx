@@ -60,7 +60,9 @@ export type AnalyticsNavKey =
   | "perf-hotspots"
   | "perf-errors"
   | "perf-samples"
-  | "perf-do";
+  | "perf-do"
+  | "integration-mcp"
+  | "integration-grants";
 export const VALID_ANALYTICS_SECTIONS = new Set([
   "realtime",
   "pages",
@@ -245,7 +247,10 @@ export function parseActiveTeamSlugFromPath(
   const segments = pathname.split("/").filter((segment) => segment.length > 0);
   const appIndex = segments.findIndex((segment) => segment === "app");
   const candidate = appIndex >= 0 ? segments[appIndex + 1] || "" : "";
-  if (!candidate || ["account", "inbox", "manage"].includes(candidate)) {
+  if (
+    !candidate ||
+    ["account", "inbox", "integrations", "manage"].includes(candidate)
+  ) {
     return "";
   }
   return teams.some((team) => team.slug === candidate) ? candidate : "";
@@ -283,6 +288,8 @@ export function parseSidebarRouteState(
     if (appLocalPath[0] === "dashboards") {
       return { mode: "root", activeDashboardId: appLocalPath[1] };
     }
+    if (appLocalPath[0] === "integrations")
+      return { mode: "root", activeRootSectionKey: "integrations" };
     if (appLocalPath[0] === "inbox") {
       return {
         mode: "root",

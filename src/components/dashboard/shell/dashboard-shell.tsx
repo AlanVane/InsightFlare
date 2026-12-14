@@ -39,6 +39,7 @@ import {
   RiFeedbackLine,
   RiGithubLine,
   RiNotification3Line,
+  RiPlugLine,
   RiSettings3Line,
 } from "@remixicon/react";
 
@@ -480,12 +481,42 @@ export function DashboardShell({
       tab("perf-do", "do", systemPerformanceTabs.durableObjects),
     ];
   }, [isSystemPerformanceRoute, systemPerformanceBase, systemPerformanceTabs]);
+  const integrationBase = `/${locale}/app/integrations`;
+  const integrationSections: Array<{
+    key: AnalyticsNavKey;
+    href: string;
+    label: string;
+    queryKey: string;
+    queryValue: string;
+    queryDefault?: boolean;
+  }> =
+    normalizeLocalePath(livePathname) === "/app/integrations"
+      ? [
+          {
+            key: "integration-mcp",
+            href: integrationBase,
+            label: "MCP",
+            queryKey: "tab",
+            queryValue: "mcp",
+            queryDefault: true,
+          },
+          {
+            key: "integration-grants",
+            href: integrationBase + "?tab=grants",
+            label: messages.integrations.grantsTab,
+            queryKey: "tab",
+            queryValue: "grants",
+          },
+        ]
+      : [];
   const topbarSections =
     analyticsSections.length > 0
       ? analyticsSections
       : requestObservationSections.length > 0
         ? requestObservationSections
-        : systemPerformanceSections;
+        : systemPerformanceSections.length > 0
+          ? systemPerformanceSections
+          : integrationSections;
   const isAdminObservabilityRoute =
     isRequestObservationRoute || isSystemPerformanceRoute;
   const isGeoRoute = Boolean(
@@ -979,6 +1010,21 @@ export function DashboardShell({
                               <SidebarMenuButton
                                 asChild
                                 isActive={
+                                  routeState.activeRootSectionKey ===
+                                  "integrations"
+                                }
+                                tooltip={messages.integrations.title}
+                              >
+                                <Link href={`/${locale}/app/integrations`}>
+                                  <RiPlugLine />
+                                  <span>{messages.integrations.title}</span>
+                                </Link>
+                              </SidebarMenuButton>
+                            </SidebarMenuItem>
+                            <SidebarMenuItem>
+                              <SidebarMenuButton
+                                asChild
+                                isActive={
                                   routeState.activeRootSectionKey === "account"
                                 }
                                 tooltip={messages.accountSettings.title}
@@ -1196,6 +1242,14 @@ export function DashboardShell({
                   </Breadcrumb>
                 </div>
                 <div className="ml-auto flex min-w-0 items-center gap-1">
+                  {isCustomDashboardRoute && !isNewDashboardRoute ? (
+                    <div
+                      id={
+                        "dashboard-auto-refresh-" + routeState.activeDashboardId
+                      }
+                      className="flex shrink-0 items-center"
+                    />
+                  ) : null}
                   <DashboardHeaderControls
                     locale={locale}
                     messages={messages}

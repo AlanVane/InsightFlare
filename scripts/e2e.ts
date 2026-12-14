@@ -136,7 +136,7 @@ function parseIngestEngine(argv: string[]): IngestEngine {
   if (explicitFlag && (!value || value.startsWith("--"))) {
     throw new Error("--ingest-engine requires v1 or v2.");
   }
-  const engine = value ?? "v1";
+  const engine = value ?? "v2";
   if (engine !== "v1" && engine !== "v2") {
     throw new Error("--ingest-engine must be v1 or v2.");
   }
@@ -198,7 +198,7 @@ binding = "ASSETS"
 DEMO_MODE = "0"
 DISABLE_CRON_TASKS = "1"
 INSIGHTFLARE_E2E = "1"
-INGEST_ENGINE = ${tomlString(input.ingestEngine)}
+${input.ingestEngine === "v1" ? 'INGEST_ENGINE = "v1"' : "# V2 is the application default."}
 INSIGHTFLARE_E2E_CONTROL_TOKEN = ${tomlString(input.controlToken)}
 INSIGHTFLARE_E2E_NOW = ${tomlString(String(input.nowMs))}
 INSIGHTFLARE_E2E_TEST_SITE_URL = ${tomlString(input.testSiteURL)}
@@ -1245,6 +1245,12 @@ async function main(): Promise<void> {
     rlog.file.info(`E2E state: ${activeEnvironment.persistencePath}`);
 
     const env = workerEnvironment(activeEnvironment);
+    // Vite derives import.meta.env.DEV/PROD from NODE_ENV, not only --mode.
+    // Do not inherit a developer's production setting in a dev-fixture run.
+    const viteEnv = {
+      ...env,
+      NODE_ENV: options.production ? "production" : "development",
+    };
     const updateMigrationProgress = createMigrationProgress(
       await migrationFileCount(),
     );
@@ -1303,7 +1309,7 @@ async function main(): Promise<void> {
             "--mode",
             "production",
           ],
-          env,
+          env: viteEnv,
           logPath: path.join(
             activeEnvironment.directory,
             "logs",
@@ -1329,7 +1335,7 @@ async function main(): Promise<void> {
               "--strictPort",
             ]
           : [localBin("vite", "bin/vite.js"), "dev", "--mode", "development"],
-        env,
+        env: viteEnv,
         logPath: path.join(activeEnvironment.directory, "logs", "worker.log"),
         name: "E2E worker",
       });

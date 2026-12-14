@@ -892,6 +892,72 @@ export function registerOverviewPreviewScenario(context: E2eContext) {
         console.log(
           "P4 native realtime: two same-site cards, one socket and snapshot per active generation, filter release/reacquire, no historical reads",
         );
+        // The visitor has its own tab. Exercise auto-refresh on the visible
+        // dashboard, just as a user would switch back to the dashboard.
+        await page.bringToFront();
+        await expect
+          .poll(() => page.evaluate(() => document.visibilityState), {
+            timeout: 10000,
+          })
+          .toBe("visible");
+        // The auto-refresh control must not poll history or replace a live socket.
+        const refreshControl = page.locator("[data-auto-refresh]");
+        // Radix retains the old menu during its exit animation. Wait for
+        // actual DOM removal, not just aria-expanded=false, before reopening.
+        const refreshMenu = page
+          .locator('[data-slot="dropdown-menu-content"]')
+          .filter({ hasText: "自动刷新" });
+        const openRefreshMenu = async () => {
+          await expect(refreshMenu).toHaveCount(0, { timeout: 10000 });
+          await refreshControl.click({ timeout: 10000 });
+          await expect(refreshControl).toHaveAttribute(
+            "aria-expanded",
+            "true",
+            { timeout: 10000 },
+          );
+          await expect(refreshMenu).toBeVisible({ timeout: 10000 });
+        };
+        await expect(refreshControl).toHaveAttribute(
+          "data-auto-refresh",
+          "off",
+        );
+        await openRefreshMenu();
+        await page
+          .getByRole("menuitemradio", { name: "30 秒", exact: true })
+          .click({ timeout: 10000 });
+        await expect(refreshControl).toHaveAttribute("data-auto-refresh", "on");
+        await expect(refreshControl.locator("svg").first()).toHaveClass(
+          /animate-spin/,
+        );
+        await expect(refreshControl).toHaveAttribute(
+          "aria-label",
+          /距离下次刷新 0:2[0-9]/,
+        );
+        await openRefreshMenu();
+        await page
+          .getByRole("menuitem", { name: "立即刷新", exact: true })
+          .click({ timeout: 10000 });
+        await expect(refreshControl).toHaveAttribute(
+          "aria-label",
+          /距离下次刷新 0:(30|29)/,
+        );
+        for (const value of values) await expect(value).toHaveText("1");
+        expect(reads).toHaveLength(0);
+        expect(sockets).toHaveLength(2);
+        expect(sockets[1]!.snapshots).toBe(1);
+        await openRefreshMenu();
+        await page
+          .getByRole("menuitemradio", { name: "关闭", exact: true })
+          .click({ timeout: 10000 });
+        await expect(refreshControl).toHaveAttribute(
+          "data-auto-refresh",
+          "off",
+        );
+        await expect(refreshMenu).toHaveCount(0, { timeout: 10000 });
+        console.log(
+          "P4 auto refresh: countdown, manual refresh, live socket preserved, no historical reads",
+        );
+
         // Navigate via rendered application links, preserving the document
         // and the already established channel. The team page is a transit
         // route, not an independent realtime consumer.
@@ -1064,6 +1130,9 @@ export function registerOverviewPreviewScenario(context: E2eContext) {
         await context.flushSite(page, id);
         const requests: string[] = [];
         let sockets = 0;
+        let socketCreatedAt = 0;
+        let baselineRequestedAt = 0;
+        let firstSnapshotReceivedAt = 0;
         let snapshotReceivedAt = 0,
           snapshotCount = 0,
           refreshMessages = 0;
@@ -1072,12 +1141,19 @@ export function registerOverviewPreviewScenario(context: E2eContext) {
           { visitorId: string; sessionId: string }
         >();
         page.on("request", (request) => {
-          if (/\/api\/private\/(?:overview|trend)\?/.test(request.url()))
+          if (/\/api\/private\/(?:overview|trend)\?/.test(request.url())) {
             requests.push(request.url());
+            if (
+              request.url().includes("includeViewsBaseline=1") &&
+              !baselineRequestedAt
+            )
+              baselineRequestedAt = Date.now();
+          }
         });
         page.on("websocket", (ws) => {
           if (ws.url().includes("/api/private/realtime/ws")) {
             sockets++;
+            if (!socketCreatedAt) socketCreatedAt = Date.now();
             ws.on("framesent", ({ payload }) => {
               if (payload === "refresh-snapshot-v1") refreshMessages++;
             });
@@ -1087,6 +1163,8 @@ export function registerOverviewPreviewScenario(context: E2eContext) {
                 const data = message.data;
                 if (message.type === "snapshot") {
                   snapshotReceivedAt = Date.now();
+                  if (!firstSnapshotReceivedAt)
+                    firstSnapshotReceivedAt = snapshotReceivedAt;
                   snapshotCount++;
                 }
                 if (message.type === "event" && data?.eventKind === "pageview")
@@ -1106,10 +1184,12 @@ export function registerOverviewPreviewScenario(context: E2eContext) {
         const capture = page.waitForResponse((r) =>
           r.url().includes("includeViewsBaseline=1"),
         );
+        const navigationAt = Date.now();
         await page.goto("/zh/app/" + team.slug + "/preview-example-test", {
           waitUntil: "domcontentloaded",
         });
         const response = await capture;
+        const baselineResponseAt = Date.now();
         expect(response.status()).toBe(200);
         expect(response.headers()["cache-control"]).toContain("no-store");
         const payload = await response.json();
@@ -1164,10 +1244,46 @@ export function registerOverviewPreviewScenario(context: E2eContext) {
         const countBaselines = () =>
           requests.filter((x) => x.includes("includeViewsBaseline=1")).length;
         await assertLive(1, 1, 1, 1);
+        const liveReadyAt = Date.now();
+        const navigationTiming = await page.evaluate(() => {
+          const navigation = performance.getEntriesByType("navigation")[0] as
+            PerformanceNavigationTiming | undefined;
+          if (!navigation) return null;
+          return {
+            responseStartMs: Math.round(navigation.responseStart),
+            responseEndMs: Math.round(navigation.responseEnd),
+            domInteractiveMs: Math.round(navigation.domInteractive),
+            domContentLoadedMs: Math.round(navigation.domContentLoadedEventEnd),
+          };
+        });
+        console.log(
+          "OVERVIEW_REALTIME_STARTUP",
+          JSON.stringify({
+            navigationTiming,
+            navigationToSocketMs: socketCreatedAt - navigationAt,
+            socketToSnapshotMs: firstSnapshotReceivedAt - socketCreatedAt,
+            snapshotToBaselineRequestMs:
+              baselineRequestedAt - firstSnapshotReceivedAt,
+            baselineResponseMs: baselineResponseAt - baselineRequestedAt,
+            navigationToLiveMs: liveReadyAt - navigationAt,
+            totalOverviewReads: requests.length,
+            baselineReads: countBaselines(),
+          }),
+        );
         expect(countBaselines()).toBe(1);
         expect(sockets).toBe(1);
         const before = requests.length;
-        await ctl("clock/set", { nowMs: Date.now() });
+        // Force the real clock beyond the initial SQL cut. A fast runner
+        // must exercise the same live-to-static boundary as a slow runner.
+        const originalCut = Number(
+          new URL(response.url()).searchParams.get("to"),
+        );
+        expect(Number.isSafeInteger(originalCut) && originalCut > 0).toBe(true);
+        await expect
+          .poll(() => Date.now(), { timeout: 70_000 })
+          .toBeGreaterThan(originalCut + 1000);
+        const secondAt = Date.now();
+        await ctl("clock/set", { nowMs: secondAt });
         const second = await collect("/preview-next");
         expect(second.visitorId).toBe(first.visitorId);
         await expect
@@ -1215,7 +1331,26 @@ export function registerOverviewPreviewScenario(context: E2eContext) {
             },
             { key, value },
           );
+        const filteredResponse = page.waitForResponse((r) => {
+          const url = new URL(r.url());
+          return (
+            url.pathname === "/api/private/overview" &&
+            url.searchParams.get("filter[page.path]") === "/preview-next" &&
+            Number(url.searchParams.get("to")) >= secondAt
+          );
+        });
         await changeSearch("filter[page.path]", "/preview-next");
+        const filtered = await filteredResponse;
+        expect(filtered.status()).toBe(200);
+        expect((await filtered.json()).data.views).toBe(1);
+        console.log(
+          "P2 live-to-static cut:",
+          JSON.stringify({
+            originalCut,
+            secondAt,
+            filteredTo: Number(new URL(filtered.url()).searchParams.get("to")),
+          }),
+        );
         await expect(metrics).toHaveAttribute("data-overview-live", "false");
         await expect(metrics).toHaveAttribute("data-overview-views", "1", {
           timeout: 15000,

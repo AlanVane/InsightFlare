@@ -1,3 +1,30 @@
+// Only a single Worker custom domain covers the entire origin. A route
+// pattern, workers.dev flag, or an ambiguous set of aliases is insufficient.
+export function deploymentOrigin(
+  value: unknown,
+  envName?: string,
+): string | undefined {
+  type Config = {
+    route?: unknown;
+    routes?: unknown;
+    env?: Record<string, Config>;
+  };
+  const root = value as Config | null;
+  const cfg = envName ? root?.env?.[envName] : root;
+  if (!cfg || (cfg.route != null && cfg.routes != null)) return;
+  const routes = cfg.routes ?? [cfg.route];
+  if (!Array.isArray(routes) || routes.length !== 1) return;
+  const route = routes[0];
+  if (
+    route?.custom_domain !== true ||
+    typeof route.pattern !== "string" ||
+    !/^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(
+      route.pattern,
+    )
+  )
+    return;
+  return "https://" + route.pattern;
+}
 type EnvMap = Record<string, string | undefined>;
 
 interface OverrideResult {
@@ -16,6 +43,8 @@ const KNOWN_VAR_KEYS = [
   "PARQUET_WASM_URL",
   "DEMO_MODE",
   "DISABLE_CRON_TASKS",
+  "INGEST_ENGINE",
+  "INGEST_ENGINE_V2_SITES",
 ] as const;
 
 function normalizeEnvName(value: string): string {
@@ -243,7 +272,12 @@ function collectVarOverrides(
 ): Map<string, string> {
   const overrides = new Map<string, string>();
   for (const key of KNOWN_VAR_KEYS) {
-    const value = envValue(env, candidateNames(wranglerEnv, [key]));
+    const names = candidateNames(wranglerEnv, [key]);
+    // An explicitly empty site allowlist disables V2 for every site.
+    const value =
+      key === "INGEST_ENGINE_V2_SITES"
+        ? names.map((name) => env[name]).find((value) => value !== undefined)
+        : envValue(env, names);
     if (value !== undefined) {
       overrides.set(key, value);
     }
@@ -254,11 +288,15 @@ function collectVarOverrides(
     : "";
   const genericPrefix = "INSIGHTFLARE_VAR_";
   for (const [key, value] of Object.entries(env)) {
-    if (value === undefined || value.length === 0) continue;
-    if (envSpecificPrefix && key.startsWith(envSpecificPrefix)) {
-      overrides.set(key.slice(envSpecificPrefix.length), value);
-    } else if (key.startsWith(genericPrefix)) {
-      overrides.set(key.slice(genericPrefix.length), value);
+    if (value === undefined) continue;
+    const varKey =
+      envSpecificPrefix && key.startsWith(envSpecificPrefix)
+        ? key.slice(envSpecificPrefix.length)
+        : key.startsWith(genericPrefix)
+          ? key.slice(genericPrefix.length)
+          : undefined;
+    if (varKey && (value.length > 0 || varKey === "INGEST_ENGINE_V2_SITES")) {
+      overrides.set(varKey, value);
     }
   }
 

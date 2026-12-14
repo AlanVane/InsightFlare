@@ -5,7 +5,10 @@ import {
   type TrafficChannelId,
 } from "@/lib/analytics/traffic-channel-rules";
 import type { OverviewTabRows } from "@/lib/dashboard/client/data/index";
-import { decodeUrlDisplayValue } from "@/lib/dashboard/url-display";
+import {
+  decodeUrlDisplayValue,
+  toAbsoluteHttpsUrl,
+} from "@/lib/dashboard/url-display";
 export type ReferrerTab = "domain" | "link" | "channel";
 export type ReferrerSortKey =
   "views" | "visitors" | "current" | "reference" | "change";
@@ -38,37 +41,22 @@ export const REFERRER_FILTER_CONTROL_BY_TAB: Record<
   link: "sourceLink",
   channel: "channel",
 };
-const ABSOLUTE_URL_PATTERN = /^[a-z][a-z\d+\-.]*:\/\//i;
 export function sanitizeHostname(value: string): string {
   return value
     .trim()
     .replace(/^[a-z][a-z\d+\-.]*:\/\//i, "")
     .replace(/\/+.*$/, "");
 }
-export function toAbsoluteHttpsUrl(value: string): string | null {
-  const raw = value.trim();
-  if (!raw) return null;
-
-  try {
-    if (ABSOLUTE_URL_PATTERN.test(raw)) {
-      return new URL(raw).toString();
-    }
-    if (raw.startsWith("//")) {
-      return new URL(`https:${raw}`).toString();
-    }
-    return new URL(`https://${raw}`).toString();
-  } catch {
-    return null;
-  }
-}
 export function LabelWithOptionalIcon({
   label,
   iconLabel,
+  iconPath,
   showIcon,
   unknownLabel,
 }: {
   label: string;
   iconLabel?: string;
+  iconPath?: string;
   showIcon: boolean;
   unknownLabel: string;
 }) {
@@ -81,6 +69,7 @@ export function LabelWithOptionalIcon({
       <span className="pointer-events-none absolute inset-y-0 left-0 inline-flex w-4 items-center">
         <DomainOrUrlIcon
           label={iconLabel ?? label}
+          iconPath={iconPath}
           fallbackLabel={label}
           unknownLabel={unknownLabel}
         />
