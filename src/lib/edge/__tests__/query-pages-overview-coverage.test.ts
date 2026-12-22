@@ -23,6 +23,7 @@ import {
   handlePagesDashboardContract as handlePagesDashboard,
   handleReferrersContract as handleReferrers,
 } from "@/lib/edge/analytics/interfaces/dashboard/protocol/pages";
+import { installLegacyEventWriteThrough } from "@/lib/edge/analytics/providers/d1/internal/__tests__/m3-event-fixture";
 import {
   buildTimeBuckets,
   mapDimensionRows,
@@ -136,6 +137,7 @@ function installDirectEventFilterTables(database: DatabaseSync): void {
       occurred_at INTEGER NOT NULL
     );
   `);
+  installLegacyEventWriteThrough(database);
 }
 function createScopedOverviewSqliteEnv(): {
   env: Env;
@@ -174,6 +176,7 @@ function createScopedOverviewSqliteEnv(): {
       WHERE event_pk = NEW.event_pk;
     END;
   `);
+  installLegacyEventWriteThrough(database);
   const env = {
     DB: {
       prepare: (sql: string) => ({
@@ -2863,6 +2866,7 @@ describe("edge overview D1 queries and handlers", () => {
       window.endExclusiveMs,
       "Chrome",
       "us",
+      ...visitBindings(), // unfiltered report window for bounce eligibility
     ]);
   });
 
@@ -3700,6 +3704,7 @@ describe("edge overview D1 queries and handlers", () => {
       window.endExclusiveMs,
       "mobile",
       "ref.example",
+      ...visitBindings(), // unfiltered report window for bounce eligibility
     ]);
   });
 
@@ -3922,11 +3927,12 @@ describe("edge overview D1 queries and handlers", () => {
       "unavailable",
     );
     expect(calls).toHaveLength(3);
-    expect(calls.map((call) => call.bindings.at(-1))).toEqual([
-      "/pricing",
-      "/pricing",
-      "/pricing",
-    ]);
+    // Overview and Trend append the unfiltered report window. The latest-activity query does not.
+    expect(
+      calls.map((call) =>
+        call.bindings.at(call.sql.includes("bounce_fact") ? -4 : -1),
+      ),
+    ).toEqual(["/pricing", "/pricing", "/pricing"]);
   });
 
   it("maps trend handler rows without optional overview change payload", async () => {
@@ -3972,7 +3978,8 @@ describe("edge overview D1 queries and handlers", () => {
         },
       ],
     });
-    expect(calls[0].bindings.at(-1)).toBe("ref.example");
+    expect(calls[0].bindings.at(-4)).toBe("ref.example");
+    expect(calls[0].bindings.slice(-3)).toEqual(visitBindings());
   });
 
   it("maps overview page, source, client, and geo tab handlers", async () => {

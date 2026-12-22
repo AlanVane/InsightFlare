@@ -1,6 +1,12 @@
+import { scanVisibleDashboardReferences } from "@/lib/custom-dashboards/server/references";
 import type { Env } from "@/lib/edge/types";
 import type { GrantAccessResolver } from "@/lib/oauth/grant-access";
 import type { UserOAuthIdentity } from "@/lib/oauth/user-store";
+import {
+  decodePageCursor,
+  encodePageCursor,
+  paginationBinding,
+} from "@/lib/pagination";
 
 import {
   describeMcpDiscovery,
@@ -13,7 +19,26 @@ import {
   toolsFor,
   visible,
 } from "./analytics";
-import { type Extra, extra, requiredScopes, runExtra } from "./operations";
+import {
+  type DashboardAccess,
+  runDashboardResource,
+} from "./dashboard-resource";
+import { validateDiscoveryContext } from "./discovery";
+import {
+  type Extra,
+  extra,
+  requiredScopes,
+  resourceOperationScope,
+  runExtra,
+} from "./operations";
+import {
+  createManagedSite,
+  readManagedSite,
+  readTrackingSettings,
+  readTrackingSetup,
+  updateManagedSite,
+  updateTrackingSettings,
+} from "./site-resource";
 
 const baseScope = "analytics:read";
 type Target = { type: "site" | "team"; id: string };
@@ -22,12 +47,14 @@ function requiredFor(name: Tool, args: unknown): string[] {
   const input = args as {
     type?: string;
     relatedTo?: unknown;
+    includeRelated?: boolean;
     filter?: { type?: string };
     other?: { type?: string };
   };
   const needed = [baseScope];
   if (name === "query") needed.push(...queryScopes(args));
-  if (Object.hasOwn(extra, name)) needed.push(extra[name as Extra].scope);
+  if (Object.hasOwn(extra, name))
+    needed.push(resourceOperationScope(name as Extra, args));
   if (
     (name === "process_filter" &&
       (input.filter?.type === "saved" || input.other?.type === "saved")) ||
@@ -36,7 +63,10 @@ function requiredFor(name: Tool, args: unknown): string[] {
     needed.push("analysis:read");
   if (
     (name === "search_records" || name === "get_record") &&
-    (input.type === "visitor" || input.type === "session" || input.relatedTo)
+    (input.type === "visitor" ||
+      input.type === "session" ||
+      input.relatedTo ||
+      input.includeRelated === true)
   )
     needed.push("journey:read");
   return [...new Set(needed.flatMap(requiredScopes))];
@@ -48,6 +78,7 @@ export function toolsForUser(
   identity: UserOAuthIdentity,
   resolver: GrantAccessResolver,
   signal: AbortSignal,
+  issuer = "",
 ) {
   const now = Date.now();
   const ceiling = { kind: "oauth" as const, scopes: identity.scopes };
@@ -77,8 +108,54 @@ export function toolsForUser(
       requiredFor(name, args).some((s) => !principal.scopes.includes(s))
     )
       throw Error("denied");
-    return toolsFor(env, principal, abort, now)(name, args);
+    const result = await toolsFor(env, principal, abort, now)(name, args);
+    if (name === "get_resource" || name === "delete_resource") {
+      const input = args as {
+        type: string;
+        id: string;
+        includeReferences?: boolean;
+        confirmId?: string;
+      };
+      if (
+        target.type === "site" &&
+        ((name === "get_resource" && input.includeReferences) ||
+          (name === "delete_resource" && !input.confirmId))
+      ) {
+        if (input.type === "goal" || input.type === "funnel") {
+          const references = await scanVisibleDashboardReferences(
+            env,
+            dashboardAccess,
+            principal.teamId,
+            { type: input.type, siteId: target.id, id: input.id },
+            abort,
+          );
+          return { ...(result as object), references };
+        }
+        if (input.type === "saved_filter")
+          return {
+            ...(result as object),
+            references: {
+              coverage: "no_persisted_dashboard_id_reference",
+              complete: false,
+              items: [],
+              warning:
+                "Dashboards store DSL, not saved filter IDs. External clients may still reference this ID. No global dependency check.",
+            },
+          };
+      }
+    }
+    return result;
   }
+  const dashboardAccess: DashboardAccess = {
+    userId: identity.userId,
+    grantId: identity.grantId,
+    scopes: identity.scopes,
+    allowWholeTeam: identity.accessMode !== "sites",
+    capturedAtMs: now,
+    executeQuery: (input) =>
+      executeTarget("query", input, input.subject, signal),
+    resolveTeam: (id) => resolver.resolveTeam(id, ["analysis:read"]),
+  };
   return async function execute(name: Tool, args: unknown) {
     if (!visible(name, ceiling)) throw Error("denied");
     if (name === "get_context") {
@@ -88,23 +165,77 @@ export function toolsForUser(
         accessMode: identity.accessMode,
         scopes: identity.scopes,
         scopeMeaning:
-          "Token ceiling; effective scopes depend on the target team's current permissions.",
+          "Current connection permissions; effective permissions depend on the target team and credential restrictions.",
         reauthorization: mcpAuthorizationHints(),
       };
     }
     if (name === "get_help") return describeMcpTool(ceiling, args);
     if (name === "discover") {
       const input = schemas.discover.parse(args);
+      validateDiscoveryContext(input.type, input);
+      if (input.teamId && input.type !== "site" && input.type !== "project")
+        throw Error("invalid_input");
+      if (input.type === "project") {
+        if (!input.teamId || input.subject || input.resourceType)
+          throw Error("invalid_input");
+        return executeTarget(
+          name,
+          input,
+          { type: "team", id: input.teamId },
+          signal,
+        );
+      }
+      if (
+        input.cursor &&
+        input.cursor.length > 120 &&
+        input.type !== "resource" &&
+        input.type !== "site"
+      )
+        throw Error("invalid_input");
+      if (input.type === "resource" && input.resourceType === "dashboard") {
+        if (!input.subject || input.subject.type === "site")
+          throw Error("unsupported_subject");
+        return runDashboardResource(env, dashboardAccess, "discover", {
+          ...input,
+          subject: input.subject,
+        });
+      }
+
       const paging = {
         after: input.cursor,
         limit: input.limit,
         search: input.search,
       };
       if (input.type === "site") {
-        const result = await resolver.listSites(paging);
+        const binding = await paginationBinding([
+          "mcp-discover-sites-v1",
+          identity.userId,
+          identity.grantId,
+          identity.version,
+          identity.grantRevision,
+          identity.accessMode,
+          [...identity.scopes].sort(),
+          input.teamId,
+          input.search,
+        ]);
+        const after = await decodePageCursor(
+          env,
+          binding,
+          input.cursor,
+          "sites",
+          (value) =>
+            typeof value === "string" && value.length > 0 ? value : null,
+        );
+        const result = await resolver.listSites({
+          ...paging,
+          after: after ?? undefined,
+          teamId: input.teamId,
+        });
         return {
           sites: result.items,
-          cursor: result.next,
+          cursor: result.next
+            ? await encodePageCursor(env, binding, result.next)
+            : null,
           hasMore: result.next !== null,
         };
       }
@@ -116,13 +247,16 @@ export function toolsForUser(
           hasMore: result.next !== null,
         };
       }
-      if (input.subject)
+      if (input.subject) {
+        if (input.subject.type === "personal")
+          throw Error("unsupported_subject");
         return executeTarget(name, input, input.subject, signal);
+      }
       if (input.type === "resource") throw Error("denied");
       return {
-        ...describeMcpDiscovery(input.type, ceiling),
+        ...describeMcpDiscovery(input.type, ceiling, input),
         scopeMeaning:
-          "Token ceiling; discover sites or teams for effective scopes.",
+          "Current connection permissions; discover sites or teams for effective permissions.",
       };
     }
     if (name === "query_batch") {
@@ -156,9 +290,145 @@ export function toolsForUser(
         identity.scopes,
       );
     }
+    if (name === "create_site") {
+      const input = extra.create_site.schema.parse(args);
+      const principal = await resolver.resolveWholeTeam(
+        input.teamId,
+        requiredFor(name, args),
+      );
+      if (!principal || signal.aborted) throw Error("denied");
+      return createManagedSite(env, principal, input, signal);
+    }
+    if (name === "update_site") {
+      const input = extra.update_site.schema.parse(args);
+      const principal = await resolver.resolveSite(
+        input.subject.id,
+        requiredFor(name, args),
+      );
+      if (!principal || signal.aborted) throw Error("denied");
+      return updateManagedSite(env, principal, input.subject.id, input, signal);
+    }
+    if (name === "update_site_settings") {
+      const input = extra.update_site_settings.schema.parse(args);
+      const principal = await resolver.resolveSite(
+        input.subject.id,
+        requiredFor(name, args),
+      );
+      if (!principal || signal.aborted) throw Error("denied");
+      return updateTrackingSettings(
+        env,
+        principal,
+        input.subject.id,
+        input,
+        signal,
+      );
+    }
+    if (name === "get_tracking_setup" || name === "verify_tracking") {
+      const { subject } = extra[name].schema.parse(args);
+      const principal = await resolver.resolveSite(
+        subject.id,
+        requiredFor(name, args),
+      );
+      if (!principal || signal.aborted) throw Error("denied");
+      if (name === "get_tracking_setup")
+        return readTrackingSetup(env, principal, subject.id, issuer, signal);
+      const settings = await readTrackingSettings(env, principal, subject.id);
+      let recentAnalytics: unknown = null;
+      let recentAnalyticsStatus:
+        "available" | "unavailable" | "not_authorized" = "not_authorized";
+      if (principal.scopes.includes("analysis:read")) {
+        try {
+          recentAnalytics = await executeTarget(
+            "query",
+            {
+              subject,
+              type: "overview",
+              timeRange: {
+                kind: "preset",
+                preset: "last_7_days",
+                timeZone: "UTC",
+              },
+            },
+            subject,
+            signal,
+          );
+          recentAnalyticsStatus = "available";
+        } catch (error) {
+          if (signal.aborted) throw error;
+          recentAnalyticsStatus = "unavailable";
+        }
+      }
+      return {
+        siteId: subject.id,
+        configuration: settings.data === null ? "missing" : "present",
+        recentAnalytics,
+        recentAnalyticsStatus,
+        analyticsEvidence: {
+          kind: "historical_aggregate",
+          requestedWindow: { preset: "last_7_days", timeZone: "UTC" },
+          provesCurrentInstallation: false,
+          lastReceivedAt: null,
+        },
+        clientInstallation: "unverified",
+        testTrafficSent: false,
+      };
+    }
+    if (
+      name === "get_resource" ||
+      name === "save_resource" ||
+      name === "delete_resource"
+    ) {
+      const input = extra[name].schema.parse(args);
+      if (name === "get_resource") {
+        const read = extra.get_resource.schema.parse(args);
+        if (
+          read.includeReferences &&
+          (read.subject.type !== "site" ||
+            !["goal", "funnel", "saved_filter"].includes(read.type) ||
+            read.view !== "definition" ||
+            read.includeConfig !== undefined ||
+            read.cardId !== undefined ||
+            read.timeRange !== undefined)
+        )
+          throw Error("invalid_input");
+        if (
+          read.type === "tracking_settings" ||
+          (read.type === "site" && read.includeConfig === true)
+        ) {
+          if (
+            read.subject.type !== "site" ||
+            read.id !== read.subject.id ||
+            read.view !== "definition" ||
+            read.timeRange !== undefined ||
+            read.cardId !== undefined ||
+            (read.type === "tracking_settings" &&
+              read.includeConfig !== undefined)
+          )
+            throw Error("invalid_input");
+          const principal = await resolver.resolveSite(
+            read.subject.id,
+            requiredFor(name, args),
+          );
+          if (!principal || signal.aborted) throw Error("denied");
+          return read.type === "site"
+            ? readManagedSite(env, principal, read.id, signal)
+            : readTrackingSettings(env, principal, read.id);
+        }
+      }
+      if (input.type === "dashboard") {
+        if (input.subject.type === "site") throw Error("unsupported_subject");
+        return runDashboardResource(env, dashboardAccess, name, {
+          ...input,
+          subject: input.subject,
+        });
+      }
+    }
     // Parse the tool's strict input schema before selecting an authoritative target.
-    const input = schemas[name].parse(args) as { subject?: Target };
-    if (!input.subject) throw Error("invalid_input");
+    const input = schemas[name].parse(args) as {
+      subject?: Target | { type: "personal" };
+    };
+    if (!input.subject || input.subject.type === "personal")
+      throw Error("invalid_input");
     return executeTarget(name, input, input.subject, signal);
   };
 }

@@ -1,4 +1,10 @@
 import { EMPTY_FILTER_DOCUMENT } from "@/lib/edge/analytics/contract";
+import {
+  type EventTargetInput,
+  eventTargetIsSystem,
+  eventTargetName,
+} from "@/lib/edge/analytics/contract/event-identity";
+import type { CanonicalEventRecordDetailResult } from "@/lib/edge/analytics/contract/operation-results";
 import { readCustomEventDetail } from "@/lib/edge/analytics/providers/d1/internal/custom-event-read";
 import { SITE_PK_FROM_SITE_ID_SQL } from "@/lib/edge/sites/identity-sql";
 import type { Env } from "@/lib/edge/types";
@@ -21,6 +27,13 @@ import {
   visitSourceBindings,
 } from "./core";
 import { mapVisitPerformanceMetrics } from "./core-performance";
+import {
+  EVENT_RELATION_SQL,
+  EVENT_SESSION_ID_SQL,
+  EVENT_USER_ID_SQL,
+  EVENT_VISITOR_ID_SQL,
+  eventValueCountSql,
+} from "./core-sources";
 import type { ScopedDatasetSql } from "./scoped-dataset";
 import { scopedDatasetFor } from "./scoped-dataset";
 // Event-record lists only need this projection for their output, filters, and
@@ -32,14 +45,15 @@ const EVENT_RECORD_BASE_SOURCE_COLUMNS = [
   "ce.site_pk",
   "ce.visit_id",
   "cen.name AS event_name",
+  "(ce.event_name_id < 0) AS event_system",
+  "ce.source AS event_source",
   "ce.occurred_at",
   "ce.received_at",
   "ce.sequence",
   "ce.node_count",
-  "ce.value_count",
-  "v.visitor_id",
-  "v.user_id",
-  "v.session_id",
+  `${EVENT_VISITOR_ID_SQL} AS visitor_id`,
+  `${EVENT_USER_ID_SQL} AS user_id`,
+  `${EVENT_SESSION_ID_SQL} AS session_id`,
   "v.pathname",
   "v.hostname",
   "v.title",
@@ -166,7 +180,8 @@ function eventRecordCursorFromRow(
         eventPk: row.eventPk,
       }
     : {
-        sortValue: sort.key === "eventName" ? row.eventName : row.pathname,
+        sortValue:
+          sort.key === "eventName" ? row.eventName : (row.pathname ?? ""),
         occurredAt: row.occurredAt,
         eventId: row.eventId,
         eventPk: row.eventPk,
@@ -199,7 +214,8 @@ function eventRecordCursorFilter(
     };
   }
 
-  const primaryColumn = sort.key === "eventName" ? "event_name" : "pathname";
+  const primaryColumn =
+    sort.key === "eventName" ? "event_name" : "COALESCE(pathname, '')";
   const primaryOperator = sort.direction === "asc" ? ">" : "<";
   return {
     clause: `
@@ -233,7 +249,7 @@ function eventRecordsSql(
   cursorClause: string,
   sort: ListSort<EventRecordSortKey>,
   sourceColumns: string,
-  eventName?: string,
+  eventName?: EventTargetInput,
   scopedDataset?: ScopedDatasetSql | null,
 ): string {
   return `
@@ -248,9 +264,14 @@ ${buildEventAnalyticsSourceCte({
 })}`
 }
 SELECT
+  page.*,
+  ${eventValueCountSql("(SELECT properties_json FROM events WHERE event_pk = page.eventPk)")} AS valueCount
+FROM (
+SELECT
   event_pk AS eventPk,
   event_id AS eventId,
   event_name AS eventName,
+  event_system AS system,
   occurred_at AS occurredAt,
   received_at AS receivedAt,
   sequence,
@@ -258,7 +279,7 @@ SELECT
   session_id AS sessionId,
   visitor_id AS visitorId,
   user_id AS userId,
-  pathname,
+  COALESCE(pathname, '') AS pathname,
   title,
   hostname,
   referrer_host AS referrerHost,
@@ -270,13 +291,14 @@ SELECT
   os,
   os_version AS osVersion,
   device_type AS deviceType,
-  node_count AS nodeCount,
-  value_count AS valueCount
+  node_count AS nodeCount
 FROM ${scopedDataset?.eventRelation ?? "event_source"} es
 ${filterClause || "WHERE 1 = 1"}
 ${cursorClause}
 ORDER BY ${eventRecordOrderBy(sort)}
 LIMIT ?
+) page
+ORDER BY ${eventRecordOrderBy(sort)}
 `;
 }
 function withoutEventPk(row: EventRecordCursorRow): EventRecordRow {
@@ -292,11 +314,14 @@ export async function queryEventRecordPageFromD1(
     limit: number;
     sort: ListSort<EventRecordSortKey>;
     search?: string;
-    eventName?: string;
+    eventName?: EventTargetInput;
     cursor?: EventRecordCursor | null;
   },
 ): Promise<EventRecordPage> {
-  const eventName = options.eventName?.trim() || undefined;
+  const eventName =
+    typeof options.eventName === "object"
+      ? options.eventName
+      : options.eventName?.trim() || undefined;
   const scopedDataset = scopedDatasetFor(siteId, window, filters);
   const filter = buildEventFilterSql(
     scopedDataset ? EMPTY_FILTER_DOCUMENT : filters,
@@ -307,7 +332,7 @@ export async function queryEventRecordPageFromD1(
   );
   const eventNameClause =
     scopedDataset && eventName
-      ? `${filter.clause ? " AND" : "WHERE"} TRIM(COALESCE(es.event_name, '')) = ?`
+      ? `${filter.clause ? " AND" : "WHERE"} es.event_system = ${eventTargetIsSystem(eventName) ? 1 : 0} AND TRIM(COALESCE(es.event_name, '')) = ?`
       : "";
   const cursor = options.cursor
     ? eventRecordCursorFilter(options.cursor, options.sort)
@@ -330,7 +355,7 @@ export async function queryEventRecordPageFromD1(
             ...eventSourceBindings(siteId, window, eventName),
           ]),
       ...filter.bindings,
-      ...(scopedDataset && eventName ? [eventName] : []),
+      ...(scopedDataset && eventName ? [eventTargetName(eventName)] : []),
       ...cursor.bindings,
       options.limit + 1,
     ],
@@ -351,25 +376,28 @@ export async function queryEventRecordDetailFromD1(
   siteId: string,
   eventId: string,
   window?: QueryWindow,
-) {
+): Promise<CanonicalEventRecordDetailResult> {
   const rows = await queryD1All<EventRecordDetailRow>(
     env,
     `
 WITH
     event_source AS (
   SELECT
+    ce.event_pk,
     ce.event_id,
-    ce.site_id,
+    ce_site.site_id,
     ce.visit_id,
     cen.name AS event_name,
+    (ce.event_name_id < 0) AS event_system,
+    ce.source AS event_source,
     ce.occurred_at,
     ce.received_at,
     ce.sequence,
     ce.node_count,
-    ce.value_count,
-    v.visitor_id,
-    v.session_id,
-    COALESCE(ce.user_id, v.user_id, '') AS user_id,
+    ${eventValueCountSql("ce.properties_json")} AS value_count,
+    ${EVENT_VISITOR_ID_SQL} AS visitor_id,
+    ${EVENT_SESSION_ID_SQL} AS session_id,
+    COALESCE(${EVENT_USER_ID_SQL}, '') AS user_id,
     COALESCE(v.user_name, '') AS user_name,
     v.status,
     v.started_at,
@@ -438,18 +466,15 @@ WITH
     v.perf_lcp_ms,
     v.perf_cls,
     v.perf_inp_ms
-  FROM custom_events ce
-  INNER JOIN custom_event_names cen
-    ON cen.id = ce.event_name_id
-  INNER JOIN visits v
-    ON v.site_pk = ce.site_pk
-   AND v.visit_id = ce.visit_id
+  FROM ${EVENT_RELATION_SQL}
   WHERE ce.site_pk = ${SITE_PK_FROM_SITE_ID_SQL} AND ce.event_id = ?
   ${window ? "AND ce.occurred_at >= ? AND ce.occurred_at < ?" : ""}
 )
 SELECT
+  event_pk AS eventPk,
   event_id AS eventId,
   event_name AS eventName,
+  event_system AS system,
   occurred_at AS occurredAt,
   received_at AS receivedAt,
   sequence,
@@ -518,57 +543,61 @@ LIMIT 1
   const record = rows[0];
   if (!record) return null;
   const detail = await readCustomEventDetail(env, siteId, eventId);
+  const event = mapEventRecord(record);
   return {
-    event: { ...mapEventRecord(record), eventKind: "custom_event" as const },
+    event: { ...event, eventKind: "custom_event" as const },
     context: {
-      visitId: record.visitId,
-      sessionId: record.sessionId,
-      visitorId: record.visitorId,
-      userId: record.userId,
-      userName: record.userName,
-      pathname: record.pathname,
-      queryString: record.queryString,
-      hash: record.hash,
-      title: record.title,
-      hostname: record.hostname,
-      referrerUrl: record.referrerUrl,
-      referrerHost: record.referrerHost,
-      utmSource: record.utmSource,
-      utmMedium: record.utmMedium,
-      utmCampaign: record.utmCampaign,
-      utmTerm: record.utmTerm,
-      utmContent: record.utmContent,
-      isEU: record.isEU === true || record.isEU === 1 || record.isEU === "1",
-      country: record.country,
-      region: record.region,
-      regionCode: record.regionCode,
-      city: record.city,
-      continent: record.continent,
+      visitId: event.visitId,
+      sessionId: event.sessionId,
+      visitorId: event.visitorId,
+      userId: record.userId ?? "",
+      userName: record.userName ?? "",
+      pathname: event.pathname,
+      queryString: record.queryString ?? "",
+      hash: record.hash ?? "",
+      title: event.title,
+      hostname: event.hostname,
+      referrerUrl: record.referrerUrl ?? "",
+      referrerHost: event.referrerHost,
+      utmSource: record.utmSource ?? "",
+      utmMedium: record.utmMedium ?? "",
+      utmCampaign: record.utmCampaign ?? "",
+      utmTerm: record.utmTerm ?? "",
+      utmContent: record.utmContent ?? "",
+      isEU:
+        record.isEU == null
+          ? undefined
+          : record.isEU === true || record.isEU === 1 || record.isEU === "1",
+      country: event.country,
+      region: event.region,
+      regionCode: record.regionCode ?? "",
+      city: event.city,
+      continent: record.continent ?? "",
       latitude: record.latitude,
       longitude: record.longitude,
-      postalCode: record.postalCode,
-      metroCode: record.metroCode,
-      timezone: record.timezone,
-      organization: record.organization,
-      browser: record.browser,
-      browserVersion: record.browserVersion,
-      os: record.os,
-      osVersion: record.osVersion,
-      deviceType: record.deviceType,
-      userAgent: record.userAgent,
-      language: record.language,
+      postalCode: record.postalCode ?? "",
+      metroCode: record.metroCode ?? "",
+      timezone: record.timezone ?? "",
+      organization: record.organization ?? "",
+      browser: event.browser,
+      browserVersion: event.browserVersion,
+      os: event.os,
+      osVersion: event.osVersion,
+      deviceType: event.deviceType,
+      userAgent: record.userAgent ?? "",
+      language: record.language ?? "",
       screenWidth: record.screenWidth,
       screenHeight: record.screenHeight,
-      status: record.status,
-      startedAt: record.startedAt,
-      previousVisitId: record.previousVisitId,
+      status: record.status ?? "",
+      startedAt: record.startedAt ?? undefined,
+      previousVisitId: record.previousVisitId ?? "",
       previousVisitStartedAt: record.previousVisitStartedAt,
-      lastActivityAt: record.lastActivityAt,
+      lastActivityAt: record.lastActivityAt ?? undefined,
       endedAt: record.endedAt,
       finalizedAt: record.finalizedAt,
       durationMs: record.durationMs,
-      durationSource: record.durationSource,
-      exitReason: record.exitReason,
+      durationSource: record.durationSource ?? "",
+      exitReason: record.exitReason ?? "",
       performance: mapVisitPerformanceMetrics({
         perfTtfbMs: record.perfTtfbMs,
         perfFcpMs: record.perfFcpMs,

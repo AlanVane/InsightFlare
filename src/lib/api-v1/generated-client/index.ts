@@ -1,11 +1,15 @@
 /* Generated from ApiV1RouteRegistry. Keep transport behavior stable. */
-import type { infer as ZodInfer, ZodType } from "zod";
+import type { infer as ZodInfer, input as ZodInput, ZodType } from "zod";
 
 import {
   type CapabilitiesData,
   CapabilitiesDataSchema,
+  DashboardGetQuerySchema,
+  DashboardListQuerySchema,
   type RootData,
   RootDataSchema,
+  TeamDashboardDetailSchema,
+  TeamDashboardPageSchema,
   type TeamData,
   TeamDataSchema,
   type TeamUsageData,
@@ -92,7 +96,7 @@ import {
   SiteVisitorSessionsQueryDtoSchema,
   type SiteVisitorsSearchQueryDtoInput,
   SiteVisitorsSearchQueryDtoSchema,
-  type TeamBreakdownQueryDto,
+  type TeamBreakdownQueryDtoInput,
   TeamBreakdownQueryDtoSchema,
   type TeamComparisonBreakdownV2QueryDtoInput,
   TeamComparisonBreakdownV2QueryDtoSchema,
@@ -109,12 +113,14 @@ import {
   type TypedBatchRequest,
   TypedBatchRequestSchema,
 } from "@/lib/api-v1/contract/dto/batch";
+import { SiteExploreQueryDtoSchema } from "@/lib/api-v1/contract/dto/explore";
 import {
   AnnotationResourcePageSchema,
   AnnotationResourceSchema,
   CreateAnnotationInputSchema,
   CreateFunnelBodySchema,
   CreateGoalBodySchema,
+  CreateProjectInputSchema,
   CreateSiteInputSchema,
   type FunnelResource,
   type FunnelResourcePage,
@@ -131,12 +137,18 @@ import {
   ListFunnelsInputSchema,
   type ListGoalsInput,
   ListGoalsInputSchema,
+  type ListProjectsInput,
+  ListProjectsInputSchema,
   type ListSitesInput,
   ListSitesInputSchema,
   type ListTeamVisibleSavedFiltersInput,
   ListTeamVisibleSavedFiltersInputSchema,
   type PrivacySettings,
   PrivacySettingsSchema,
+  type ProjectResource,
+  type ProjectResourcePage,
+  ProjectResourcePageSchema,
+  ProjectResourceSchema,
   type SavedFilterDefinition,
   type SavedFilterPage,
   type SharingSettings,
@@ -153,10 +165,12 @@ import {
   UpdateFunnelBodySchema,
   UpdateGoalBodySchema,
   UpdatePrivacySettingsBodySchema,
+  UpdateProjectBodySchema,
   UpdateSharingSettingsBodySchema,
   UpdateSiteBodySchema,
   UpdateTrackingSettingsBodySchema,
 } from "@/lib/api-v1/contract/resources";
+import { AnalyticsExploreResponseSchema } from "@/lib/api-v1/contract/wire";
 import {
   type AnalyticsBreakdownData,
   AnalyticsBreakdownResponseSchema,
@@ -257,6 +271,12 @@ export interface ApiV1GeneratedClientConfig {
 export interface ApiV1GeneratedRequestOptions {
   readonly signal?: AbortSignal;
 }
+export interface ApiV1CreateResourceOptions extends ApiV1GeneratedRequestOptions {
+  readonly idempotencyKey?: string;
+}
+export interface ApiV1ConditionalResourceOptions extends ApiV1GeneratedRequestOptions {
+  readonly ifMatch?: string;
+}
 export interface ApiV1GeneratedSuccess<T> {
   readonly ok: true;
   readonly status: number;
@@ -336,12 +356,17 @@ async function request<T>(
     readonly body?: unknown;
     readonly responseSchema: ZodType<{ data: T; meta: unknown }>;
     readonly signal?: AbortSignal;
+    readonly idempotencyKey?: string;
+    readonly ifMatch?: string;
   },
 ): Promise<ApiV1GeneratedResult<T>> {
   const bearer = config.bearer ? await config.bearer() : null;
   const headers = new Headers({ Accept: "application/json" });
   if (input.body !== undefined) headers.set("Content-Type", "application/json");
   if (bearer) headers.set("Authorization", `Bearer ${bearer}`);
+  if (input.idempotencyKey !== undefined)
+    headers.set("Idempotency-Key", input.idempotencyKey);
+  if (input.ifMatch !== undefined) headers.set("If-Match", input.ifMatch);
   let response: Response;
   try {
     response = await (config.fetch ?? fetch)(`${config.baseUrl}${input.path}`, {
@@ -396,11 +421,16 @@ async function requestNoContent(
     readonly path: string;
     readonly method: "GET" | "POST" | "PATCH" | "DELETE";
     readonly signal?: AbortSignal;
+    readonly idempotencyKey?: string;
+    readonly ifMatch?: string;
   },
 ): Promise<ApiV1GeneratedResult<undefined>> {
   const bearer = config.bearer ? await config.bearer() : null;
   const headers = new Headers({ Accept: "application/json" });
   if (bearer) headers.set("Authorization", `Bearer ${bearer}`);
+  if (input.idempotencyKey !== undefined)
+    headers.set("Idempotency-Key", input.idempotencyKey);
+  if (input.ifMatch !== undefined) headers.set("If-Match", input.ifMatch);
   let response: Response;
   try {
     response = await (config.fetch ?? fetch)(`${config.baseUrl}${input.path}`, {
@@ -461,6 +491,19 @@ export interface ApiV1GeneratedClient {
   getTeamUsage(
     options?: ApiV1GeneratedRequestOptions,
   ): Promise<ApiV1GeneratedResult<TeamUsageData>>;
+  listTeamDashboards(
+    input?: {
+      readonly limit?: number;
+      readonly cursor?: string;
+      readonly search?: string;
+    },
+    options?: ApiV1GeneratedRequestOptions,
+  ): Promise<ApiV1GeneratedResult<ZodInfer<typeof TeamDashboardPageSchema>>>;
+  getTeamDashboard(
+    dashboardId: string,
+    input?: { readonly includeConfig?: boolean; readonly cardId?: string },
+    options?: ApiV1GeneratedRequestOptions,
+  ): Promise<ApiV1GeneratedResult<ZodInfer<typeof TeamDashboardDetailSchema>>>;
   listSites(
     input?: ResourcePageInput,
     options?: ApiV1GeneratedRequestOptions,
@@ -480,6 +523,27 @@ export interface ApiV1GeneratedClient {
   ): Promise<ApiV1GeneratedResult<SiteResource>>;
   deleteSite(
     siteId: string,
+    options?: ApiV1GeneratedRequestOptions,
+  ): Promise<ApiV1GeneratedResult<undefined>>;
+  listProjects(
+    input?: { readonly page?: Partial<ListProjectsInput["page"]> },
+    options?: ApiV1GeneratedRequestOptions,
+  ): Promise<ApiV1GeneratedResult<ProjectResourcePage>>;
+  createProject(
+    input: Parameters<typeof CreateProjectInputSchema.parse>[0],
+    options?: ApiV1GeneratedRequestOptions,
+  ): Promise<ApiV1GeneratedResult<ProjectResource>>;
+  getProject(
+    projectId: string,
+    options?: ApiV1GeneratedRequestOptions,
+  ): Promise<ApiV1GeneratedResult<ProjectResource>>;
+  updateProject(
+    projectId: string,
+    input: Parameters<typeof UpdateProjectBodySchema.parse>[0],
+    options?: ApiV1ConditionalResourceOptions,
+  ): Promise<ApiV1GeneratedResult<ProjectResource>>;
+  deleteProject(
+    projectId: string,
     options?: ApiV1GeneratedRequestOptions,
   ): Promise<ApiV1GeneratedResult<undefined>>;
   getTrackingSettings(
@@ -521,7 +585,7 @@ export interface ApiV1GeneratedClient {
   createFunnel(
     siteId: string,
     input: Parameters<typeof CreateFunnelBodySchema.parse>[0],
-    options?: ApiV1GeneratedRequestOptions,
+    options?: ApiV1CreateResourceOptions,
   ): Promise<ApiV1GeneratedResult<FunnelResource>>;
   getFunnel(
     siteId: string,
@@ -532,12 +596,12 @@ export interface ApiV1GeneratedClient {
     siteId: string,
     funnelId: string,
     input: Parameters<typeof UpdateFunnelBodySchema.parse>[0],
-    options?: ApiV1GeneratedRequestOptions,
+    options?: ApiV1ConditionalResourceOptions,
   ): Promise<ApiV1GeneratedResult<FunnelResource>>;
   deleteFunnel(
     siteId: string,
     funnelId: string,
-    options?: ApiV1GeneratedRequestOptions,
+    options?: ApiV1ConditionalResourceOptions,
   ): Promise<ApiV1GeneratedResult<undefined>>;
   listAnnotations(
     siteId: string,
@@ -590,7 +654,7 @@ export interface ApiV1GeneratedClient {
   createGoal(
     siteId: string,
     input: Parameters<typeof CreateGoalBodySchema.parse>[0],
-    options?: ApiV1GeneratedRequestOptions,
+    options?: ApiV1CreateResourceOptions,
   ): Promise<ApiV1GeneratedResult<GoalResource>>;
   getGoal(
     siteId: string,
@@ -601,12 +665,12 @@ export interface ApiV1GeneratedClient {
     siteId: string,
     goalId: string,
     input: Parameters<typeof UpdateGoalBodySchema.parse>[0],
-    options?: ApiV1GeneratedRequestOptions,
+    options?: ApiV1ConditionalResourceOptions,
   ): Promise<ApiV1GeneratedResult<GoalResource>>;
   deleteGoal(
     siteId: string,
     goalId: string,
-    options?: ApiV1GeneratedRequestOptions,
+    options?: ApiV1ConditionalResourceOptions,
   ): Promise<ApiV1GeneratedResult<undefined>>;
   siteAnalyticsSchema(
     siteId: string,
@@ -722,6 +786,15 @@ export interface ApiV1GeneratedClient {
     input: SiteEventsTimeseriesQueryDtoInput,
     options?: ApiV1GeneratedRequestOptions,
   ): Promise<ApiV1GeneratedResult<AnalyticsEventsTimeseriesData>>;
+  siteAnalyticsExplore(
+    siteId: string,
+    input: ZodInput<typeof SiteExploreQueryDtoSchema>,
+    options?: ApiV1GeneratedRequestOptions,
+  ): Promise<
+    ApiV1GeneratedResult<
+      ZodInfer<typeof AnalyticsExploreResponseSchema>["data"]
+    >
+  >;
   siteAnalyticsEventsSearch(
     siteId: string,
     input: SiteEventsSearchQueryDtoInput,
@@ -826,7 +899,7 @@ export interface ApiV1GeneratedClient {
   ): Promise<ApiV1GeneratedResult<TeamAnalyticsSitesData>>;
   teamAnalyticsBreakdown(
     dimension: string,
-    input: TeamBreakdownQueryDto,
+    input: TeamBreakdownQueryDtoInput,
     options?: ApiV1GeneratedRequestOptions,
   ): Promise<ApiV1GeneratedResult<AnalyticsBreakdownData>>;
   listSavedFilters(
@@ -904,6 +977,36 @@ export function createApiV1GeneratedClient(
         signal: options?.signal,
       });
     },
+    listTeamDashboards(input, options) {
+      const parsed = DashboardListQuerySchema.parse(input ?? {});
+      const query = new URLSearchParams();
+      if (parsed.limit !== 20) query.set("limit", String(parsed.limit));
+      if (parsed.cursor) query.set("cursor", parsed.cursor);
+      if (parsed.search) query.set("search", parsed.search);
+      const suffix = query.toString() ? "?" + query.toString() : "";
+      return request(transport, {
+        path: apiV1GeneratedRoutePath("core.team.dashboards.list") + suffix,
+        method: apiV1GeneratedRouteMethod("core.team.dashboards.list"),
+        responseSchema: apiV1SuccessEnvelopeSchema(TeamDashboardPageSchema),
+        signal: options?.signal,
+      });
+    },
+    getTeamDashboard(dashboardId, input, options) {
+      const parsed = DashboardGetQuerySchema.parse({ ...input, dashboardId });
+      const query = new URLSearchParams();
+      if (parsed.includeConfig) query.set("includeConfig", "true");
+      if (parsed.cardId) query.set("cardId", parsed.cardId);
+      const suffix = query.toString() ? "?" + query.toString() : "";
+      return request(transport, {
+        path:
+          apiV1GeneratedRoutePath("core.team.dashboards.get", {
+            dashboardId: parsed.dashboardId,
+          }) + suffix,
+        method: apiV1GeneratedRouteMethod("core.team.dashboards.get"),
+        responseSchema: apiV1SuccessEnvelopeSchema(TeamDashboardDetailSchema),
+        signal: options?.signal,
+      });
+    },
     listSites(input, options) {
       const parsed = ListSitesInputSchema.parse(input ?? {});
       const query = new URLSearchParams();
@@ -950,6 +1053,57 @@ export function createApiV1GeneratedClient(
       return requestNoContent(transport, {
         path: apiV1GeneratedRoutePath("sites.delete", { siteId: siteId }),
         method: apiV1GeneratedRouteMethod("sites.delete"),
+        signal: options?.signal,
+      });
+    },
+    listProjects(input, options) {
+      const parsed = ListProjectsInputSchema.parse({ page: input?.page ?? {} });
+      const query = new URLSearchParams();
+      if (parsed.page.limit !== 100)
+        query.set("limit", String(parsed.page.limit));
+      if (parsed.page.cursor) query.set("cursor", parsed.page.cursor);
+      if (parsed.page.search) query.set("search", parsed.page.search);
+      const suffix = query.toString() ? "?" + query.toString() : "";
+      return request(transport, {
+        path: apiV1GeneratedRoutePath("projects.list") + suffix,
+        method: apiV1GeneratedRouteMethod("projects.list"),
+        responseSchema: apiV1SuccessEnvelopeSchema(ProjectResourcePageSchema),
+        signal: options?.signal,
+      });
+    },
+    createProject(input, options) {
+      const parsed = CreateProjectInputSchema.parse(input);
+      return request(transport, {
+        path: apiV1GeneratedRoutePath("projects.create"),
+        method: apiV1GeneratedRouteMethod("projects.create"),
+        body: parsed,
+        responseSchema: apiV1SuccessEnvelopeSchema(ProjectResourceSchema),
+        signal: options?.signal,
+      });
+    },
+    getProject(projectId, options) {
+      return request(transport, {
+        path: apiV1GeneratedRoutePath("projects.get", { projectId }),
+        method: apiV1GeneratedRouteMethod("projects.get"),
+        responseSchema: apiV1SuccessEnvelopeSchema(ProjectResourceSchema),
+        signal: options?.signal,
+      });
+    },
+    updateProject(projectId, input, options) {
+      const parsed = UpdateProjectBodySchema.parse(input);
+      return request(transport, {
+        path: apiV1GeneratedRoutePath("projects.update", { projectId }),
+        method: apiV1GeneratedRouteMethod("projects.update"),
+        body: parsed,
+        ifMatch: options?.ifMatch,
+        responseSchema: apiV1SuccessEnvelopeSchema(ProjectResourceSchema),
+        signal: options?.signal,
+      });
+    },
+    deleteProject(projectId, options) {
+      return requestNoContent(transport, {
+        path: apiV1GeneratedRoutePath("projects.delete", { projectId }),
+        method: apiV1GeneratedRouteMethod("projects.delete"),
         signal: options?.signal,
       });
     },
@@ -1055,6 +1209,7 @@ export function createApiV1GeneratedClient(
         body: parsed,
         responseSchema: apiV1SuccessEnvelopeSchema(FunnelResourceSchema),
         signal: options?.signal,
+        idempotencyKey: options?.idempotencyKey,
       });
     },
     getFunnel(siteId, funnelId, options) {
@@ -1079,6 +1234,7 @@ export function createApiV1GeneratedClient(
         body: parsed,
         responseSchema: apiV1SuccessEnvelopeSchema(FunnelResourceSchema),
         signal: options?.signal,
+        ifMatch: options?.ifMatch,
       });
     },
     deleteFunnel(siteId, funnelId, options) {
@@ -1089,6 +1245,7 @@ export function createApiV1GeneratedClient(
         }),
         method: apiV1GeneratedRouteMethod("funnels.delete"),
         signal: options?.signal,
+        ifMatch: options?.ifMatch,
       });
     },
     listAnnotations(siteId, input, options) {
@@ -1182,6 +1339,7 @@ export function createApiV1GeneratedClient(
         body: parsed,
         responseSchema: apiV1SuccessEnvelopeSchema(GoalResourceSchema),
         signal: options?.signal,
+        idempotencyKey: options?.idempotencyKey,
       });
     },
     getGoal(siteId, goalId, options) {
@@ -1206,6 +1364,7 @@ export function createApiV1GeneratedClient(
         body: parsed,
         responseSchema: apiV1SuccessEnvelopeSchema(GoalResourceSchema),
         signal: options?.signal,
+        ifMatch: options?.ifMatch,
       });
     },
     deleteGoal(siteId, goalId, options) {
@@ -1216,6 +1375,7 @@ export function createApiV1GeneratedClient(
         }),
         method: apiV1GeneratedRouteMethod("goals.delete"),
         signal: options?.signal,
+        ifMatch: options?.ifMatch,
       });
     },
     siteAnalyticsSchema(siteId, options) {
@@ -1490,6 +1650,15 @@ export function createApiV1GeneratedClient(
         method: apiV1GeneratedRouteMethod("site.analytics.eventsTimeseries"),
         body: parsed,
         responseSchema: AnalyticsEventsTimeseriesResponseSchema,
+        signal: options?.signal,
+      });
+    },
+    siteAnalyticsExplore(siteId, input, options) {
+      return request(transport, {
+        path: apiV1GeneratedRoutePath("site.analytics.explore", { siteId }),
+        method: apiV1GeneratedRouteMethod("site.analytics.explore"),
+        body: SiteExploreQueryDtoSchema.parse(input),
+        responseSchema: AnalyticsExploreResponseSchema,
         signal: options?.signal,
       });
     },

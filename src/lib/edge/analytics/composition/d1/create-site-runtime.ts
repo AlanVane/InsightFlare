@@ -5,10 +5,13 @@ import { d1FilterSqlHistoryMiddleware } from "@/lib/edge/analytics/providers/d1/
 import { createOverviewReader } from "@/lib/edge/analytics/providers/d1/operations/overview-reader";
 
 import { registerEventProviders } from "./events";
+import { registerExploreProviders } from "./explore";
 import { registerFunnelProvider } from "./funnels";
 import { registerGoalProviders } from "./goals";
 import { registerJourneyProviders } from "./journeys";
 import { overviewProvider, trendProvider } from "./overview";
+import { payloadObservationMiddleware } from "./payload-observation";
+import { registerRevenueProviders } from "./revenue";
 import type { D1SiteRuntimeBindings } from "./shared";
 import { registerSiteContractProviders } from "./site";
 import { registerTechnologyProviders } from "./technology";
@@ -28,12 +31,17 @@ export function createD1SiteProviderRegistry(options: D1SiteRuntimeBindings) {
     .register("trend", trendProvider(reader));
   registerSiteContractProviders(registry, options);
   registerEventProviders(registry, options);
+  registerExploreProviders(registry, options);
+  registerRevenueProviders(registry, options);
   registerJourneyProviders(registry, options);
   registerTechnologyProviders(registry, options);
   registerFunnelProvider(registry, options);
   registerGoalProviders(registry, options);
   registry.useMiddleware(
     d1FilterSqlHistoryMiddleware(options.env, diagnostics),
+  );
+  registry.useMiddleware(
+    payloadObservationMiddleware(options.env, options.siteId),
   );
 
   return registry;

@@ -5,6 +5,11 @@ import {
   planObservationFilter,
   scopedFilterMetadata,
 } from "@/lib/edge/analytics/contract";
+import {
+  type EventTargetInput,
+  eventTargetIsSystem,
+  eventTargetName,
+} from "@/lib/edge/analytics/contract/event-identity";
 
 import type { EventRecordSortKey, ListSort, QueryWindow } from "./core-types";
 import { compileFilterDocument } from "./filter-compiler";
@@ -97,10 +102,12 @@ function matchingEventExistsSql(
     SELECT
       ce.event_pk,
       cen.name AS event_name,
+      (ce.event_name_id < 0) AS event_system,
+      ce.source AS event_source,
       v.*
-    FROM custom_events ce
-    INNER JOIN custom_event_names cen
-      ON cen.id = ce.event_name_id
+    FROM events ce
+    INNER JOIN event_names cen
+      ON cen.id = ce.event_name_id AND cen.owner_scope = ce.name_owner_scope
     INNER JOIN visits v
       ON v.site_pk = ce.site_pk
      AND v.visit_id = ce.visit_id
@@ -154,7 +161,7 @@ export function buildEventFilterSql(
   filters: FilterDocument,
   alias = "es",
   options?: {
-    eventName?: string;
+    eventName?: EventTargetInput;
     search?: string;
     sessionSource?: string;
   },
@@ -170,8 +177,10 @@ export function buildEventFilterSql(
     : [];
   const bindings: Array<string | number> = [...compiled.bindings];
   if (options?.eventName) {
-    clauses.push(`TRIM(COALESCE(${alias}.event_name, '')) = ?`);
-    bindings.push(options.eventName);
+    clauses.push(
+      `${alias}.event_system = ${eventTargetIsSystem(options.eventName) ? 1 : 0} AND TRIM(COALESCE(${alias}.event_name, '')) = ?`,
+    );
+    bindings.push(eventTargetName(options.eventName));
   }
   if (options?.search) {
     const escaped = options.search

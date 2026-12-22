@@ -1,5 +1,6 @@
 import type { PageRequest, PaginationMeta } from "@/lib/pagination";
 
+import type { ExploreQuery, ExploreResult } from "./operations/explore";
 import type { JourneyAnalysisContext } from "./journey-analysis";
 import type {
   CanonicalEventContextResult,
@@ -17,6 +18,7 @@ import type {
   CanonicalJourneyEventPage,
   CanonicalJourneySessionPage,
   CanonicalJourneyVisitorPage,
+  CanonicalRevenueSummaryResult,
   CanonicalSessionDetailResult,
   CanonicalVisitorDetailResult,
 } from "./operation-results";
@@ -201,10 +203,20 @@ export interface RetentionQuery extends BaseQuery {
   readonly granularity?: Interval;
 }
 
+/** Revenue summary: a site time window and an optional ISO 4217 currency. */
+export interface RevenueSummaryQuery extends BaseQuery {
+  readonly currency?: string;
+}
+
 export type LegacyEventQuery = BaseQuery & {
   readonly page?: PageRequest;
   readonly eventId?: string;
   readonly eventName?: string;
+  /**
+   * Stable event identity (`custom:<name>` / `system:<name>`). Wins over
+   * `eventName`, which only ever addresses ordinary per-site names.
+   */
+  readonly eventKey?: string;
   readonly fieldPath?: string;
   readonly fieldValueType?: string;
   readonly eventKind?: "pageview" | "session_start" | "leave";
@@ -453,6 +465,10 @@ export interface CanonicalOperationMap {
     readonly query: LegacyEventQuery;
     readonly result: CanonicalEventSummaryResult;
   };
+  readonly "revenue-summary": {
+    readonly query: RevenueSummaryQuery;
+    readonly result: CanonicalRevenueSummaryResult;
+  };
   readonly "event-trend": {
     readonly query: LegacyEventQuery;
     readonly result: CanonicalEventTrendResult;
@@ -533,7 +549,10 @@ export interface CanonicalOperationMap {
     readonly query: LegacyTeamDashboardQuery;
     readonly result: TeamDashboardData;
   };
-  readonly explore: { readonly query: BaseQuery; readonly result: never };
+  readonly explore: {
+    readonly query: ExploreQuery;
+    readonly result: ExploreResult;
+  };
 }
 
 type MissingCanonicalOperations = Exclude<

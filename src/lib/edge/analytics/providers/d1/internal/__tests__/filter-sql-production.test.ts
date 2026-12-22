@@ -61,6 +61,7 @@ import {
   queryEventsTrendFromD1,
   queryEventTotalsTrendFromD1,
 } from "@/lib/edge/analytics/providers/d1/internal/events-trend";
+import { compileFilterDocument } from "@/lib/edge/analytics/providers/d1/internal/filter-compiler";
 import { queryFilterValuesPageFromD1 } from "@/lib/edge/analytics/providers/d1/internal/filter-values";
 import {
   buildFunnelMembershipSqlPlan,
@@ -85,6 +86,7 @@ import { queryReferrerSummaryFromD1 } from "@/lib/edge/analytics/providers/d1/in
 import {
   applyObservationFilterToScopedDataset,
   compileScopedDatasetSql,
+  compileSqlQualification,
   scopedDatasetForUnpreparedReader,
 } from "@/lib/edge/analytics/providers/d1/internal/scoped-dataset";
 import {
@@ -112,6 +114,12 @@ import { applyFiltersToUrl } from "@/lib/filter-contract/filter-codec";
 import { filterDocumentUsesAdvancedExpressions } from "@/lib/filter-contract/filter-types";
 import { widgetConfigSchema } from "@/lib/widgets/contract";
 
+import {
+  M3_EVENT_FIXTURE_DDL,
+  M3_FIXTURE_STAGING_DDL,
+  setFixtureEventProperties,
+} from "./m3-event-fixture";
+
 const SITES = ["site-a", "site-b"];
 const WINDOW = {
   startMs: 100,
@@ -133,21 +141,17 @@ function sqliteFixture(): DatabaseSync {
           `${column} ${["site_pk", "started_at", "duration_ms"].includes(column) ? "INTEGER" : "TEXT"}`,
       )
       .join(",")});
-    CREATE TABLE custom_event_names(id INTEGER PRIMARY KEY,site_pk INTEGER,name TEXT);
-    CREATE TABLE custom_events(
-      event_pk INTEGER PRIMARY KEY,site_id TEXT,site_pk INTEGER,event_id TEXT,
-      visit_id TEXT,event_name_id INTEGER,occurred_at INTEGER,received_at INTEGER,
-      sequence INTEGER,node_count INTEGER,value_count INTEGER
-    );
+    ${M3_EVENT_FIXTURE_DDL}
+    ${M3_FIXTURE_STAGING_DDL}
     INSERT INTO site_identities VALUES (1,'site-a'),(2,'site-b');
     INSERT INTO visits(site_pk,site_id,visit_id,session_id,visitor_id,pathname,started_at,duration_ms)
     VALUES(1,'site-a','v-old','s1','u1','/old',20,5),
           (1,'site-a','v-new','s1','u1','/home',120,20),
           (1,'site-a','v-docs','s2','u2','/docs',220,30),
           (2,'site-b','v-new','s1','u1','/home',120,40);
-    INSERT INTO custom_event_names VALUES
+    INSERT INTO event_names(id,site_pk,name) VALUES
       (1,1,'purchase'),(2,1,'signup'),(3,1,'view'),(4,2,'purchase');
-    INSERT INTO custom_events(event_pk,site_pk,site_id,event_id,visit_id,event_name_id,occurred_at)
+    INSERT INTO fixture_events(event_pk,site_pk,site_id,event_id,visit_id,event_name_id,occurred_at)
     VALUES(101,1,'site-a','e-old','v-old',1,30),
           (102,1,'site-a','e-signup','v-new',2,130),
           (103,1,'site-a','e-purchase','v-new',1,160),
@@ -157,37 +161,14 @@ function sqliteFixture(): DatabaseSync {
   return database;
 }
 
-/** Persist genuine ingest expansion as Node/Key/Path/Value rows. */
+/** Event payloads as M3 properties_json objects. */
 function sqlitePayloadFixture(): DatabaseSync {
   const db = sqliteFixture();
-  db.exec(
-    [
-      "CREATE TABLE custom_event_json_keys(id INTEGER PRIMARY KEY, site_pk INTEGER, key TEXT)",
-      "CREATE TABLE custom_event_json_paths(id INTEGER PRIMARY KEY, site_pk INTEGER, path TEXT)",
-      "CREATE TABLE custom_event_json_nodes(event_pk INTEGER, node_id INTEGER, parent_node_id INTEGER, key_id INTEGER, path_id INTEGER, value_type INTEGER, member_order INTEGER, array_index INTEGER, depth INTEGER, PRIMARY KEY(event_pk,node_id))",
-      "CREATE TABLE custom_event_json_values(event_pk INTEGER, node_id INTEGER, site_pk INTEGER, site_id TEXT, event_name_id INTEGER, path_id INTEGER, occurred_at INTEGER, scope_node_id INTEGER, value_type INTEGER, string_value TEXT, string_hash TEXT, number_value REAL, boolean_value INTEGER)",
-    ].join("; ") + ";",
-  );
-  const keys = new Map<string, number>();
-  const paths = new Map<string, number>();
-  const keyStmt = db.prepare(
-    "INSERT INTO custom_event_json_keys VALUES (?, ?, ?)",
-  );
-  const pathStmt = db.prepare(
-    "INSERT INTO custom_event_json_paths VALUES (?, ?, ?)",
-  );
-  const nodeStmt = db.prepare(
-    "INSERT INTO custom_event_json_nodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-  );
-  const valueStmt = db.prepare(
-    "INSERT INTO custom_event_json_values VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-  );
-  const payloads: ReadonlyArray<readonly [number, number, object]> = [
-    [101, 1, { items: [{ sku: "A" }] }], // historical Event outside Q
-    [102, 1, { items: [], hetero: null }],
+  const payloads: ReadonlyArray<readonly [number, object]> = [
+    [101, { items: [{ sku: "A" }] }], // historical Event outside Q
+    [102, { items: [], hetero: null }],
     [
       103,
-      1,
       {
         items: [{ sku: "A" }, { sku: "B" }],
         "0": "literal-zero",
@@ -199,10 +180,9 @@ function sqlitePayloadFixture(): DatabaseSync {
         search: "abc%_\\Suffix",
       },
     ],
-    [104, 1, { emptyObj: {}, misc: "other", hetero: false }],
+    [104, { emptyObj: {}, misc: "other", hetero: false }],
     [
       201,
-      2,
       {
         items: [{ sku: "X" }, { sku: "Y" }],
         nil: 2,
@@ -211,75 +191,9 @@ function sqlitePayloadFixture(): DatabaseSync {
       },
     ],
   ];
-  for (const [eventPk, sitePk, payload] of payloads) {
-    const expansion = expandCustomEventData(payload);
-    if (!expansion.ok) throw new Error(expansion.error);
-    for (const key of expansion.data.keys) {
-      const identity = sitePk + "/" + key;
-      if (!keys.has(identity)) {
-        const id = keys.size + 1;
-        keys.set(identity, id);
-        keyStmt.run(id, sitePk, key);
-      }
-    }
-    for (const path of expansion.data.paths) {
-      const identity = sitePk + "/" + path;
-      if (!paths.has(identity)) {
-        const id = paths.size + 1;
-        paths.set(identity, id);
-        pathStmt.run(id, sitePk, path);
-      }
-    }
-    for (const node of expansion.data.nodes)
-      nodeStmt.run(
-        eventPk,
-        node.nodeId,
-        node.parentNodeId,
-        node.key === null ? null : keys.get(sitePk + "/" + node.key)!,
-        paths.get(sitePk + "/" + node.path)!,
-        node.valueType,
-        node.memberOrder,
-        node.arrayIndex,
-        node.depth,
-      );
-    for (const value of expansion.data.values) {
-      const node = expansion.data.nodes.find(
-        (item) => item.nodeId === value.nodeId,
-      )!;
-      const eventNameId =
-        eventPk === 101 || eventPk === 103
-          ? 1
-          : eventPk === 102
-            ? 2
-            : eventPk === 104
-              ? 3
-              : 4;
-      const occurredAt =
-        eventPk === 101
-          ? 30
-          : eventPk === 102
-            ? 130
-            : eventPk === 103
-              ? 160
-              : eventPk === 104
-                ? 240
-                : 150;
-      valueStmt.run(
-        eventPk,
-        value.nodeId,
-        sitePk,
-        sitePk === 1 ? "site-a" : "site-b",
-        eventNameId,
-        paths.get(sitePk + "/" + node.path)!,
-        occurredAt,
-        null,
-        value.valueType,
-        value.stringValue,
-        null,
-        value.numberValue,
-        value.booleanValue,
-      );
-    }
+  for (const [eventPk, payload] of payloads) {
+    if (!expandCustomEventData(payload).ok) throw new Error("invalid payload");
+    setFixtureEventProperties(db, eventPk, payload);
   }
   return db;
 }
@@ -315,6 +229,161 @@ function select(
   return database.prepare(sql).all(...parameters);
 }
 
+describe("P2 SQL regressions", () => {
+  const parse = (source: string) =>
+    parseFilterDsl(source, analyticsFilterRegistry);
+  const readEvents = (db: DatabaseSync, source: ReturnType<typeof dataset>) =>
+    select(
+      db,
+      `WITH ${source.ctes}
+       SELECT site_pk, event_id FROM ${source.eventRelation}
+       ORDER BY site_pk, event_id`,
+      source.bindings.map((binding) => binding.value),
+    );
+
+  it("keeps large Event key sets tagged when combined with source and linked Visit duration", () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      const sql = compileFilterDocument(
+        parse(
+          'event.key in ["custom:@purchase","custom:signup","custom:r1","custom:r2","custom:r3","custom:r4","custom:r5","custom:r6"] AND event.source eq "server" AND page.durationMs between [10, 20]',
+        ),
+        { alias: "e", eventAlias: "e" },
+      );
+      expect(sql.clause).toContain("json_each(?)");
+      expect(
+        select(
+          db,
+          `WITH event_candidates(id,event_name,event_system,event_source,duration_ms) AS (
+            VALUES ('custom-purchase','@purchase',0,'server',10),
+                   ('system-purchase','@purchase',1,'server',10),
+                   ('browser-signup','signup',0,'browser',20),
+                   ('slow-signup','signup',0,'server',21),
+                   ('valid-signup','signup',0,'server',20)
+          )
+          SELECT id FROM event_candidates e ${sql.clause} ORDER BY id`,
+          sql.bindings,
+        ),
+      ).toEqual([{ id: "custom-purchase" }, { id: "valid-signup" }]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("keeps large ordered Payload membership sets typed and tenant-local", () => {
+    const db = sqlitePayloadFixture();
+    try {
+      setFixtureEventProperties(db, 104, { hetero: "1" });
+      const membership = "[1,2,3,4,5,6,7,8]";
+      // In site-a/s1 the first known value is explicit null; in site-b/s1
+      // it is number 1, and site-a/s2's string "1" must not coerce to it.
+      const projected = 'first(EVENT -> payload("/hetero"))';
+      const allowed = dataset(
+        `${projected} isNull OR ${projected} in ${membership}`,
+      );
+      expect(allowed.ctes).toContain("SELECT value FROM json_each(?)");
+      expect(readEvents(db, allowed)).toEqual([
+        { site_pk: 1, event_id: "e-purchase" },
+        { site_pk: 1, event_id: "e-signup" },
+        { site_pk: 2, event_id: "e-purchase" },
+      ]);
+      expect(
+        readEvents(
+          db,
+          dataset(
+            `${projected} notNull AND ${projected} notIn ${membership} AND count(EVENT) in [1, 3] AND first(EVENT).source notEmpty`,
+          ),
+        ),
+      ).toEqual([{ site_pk: 1, event_id: "e-view" }]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("combines session fact presence, ranges and sets without leaking mixed scopes", () => {
+    const db = sqliteFixture();
+    try {
+      expect(
+        readEvents(
+          db,
+          dataset(
+            "session.views notNull AND session.views between [1, 1] AND session.events notIn [0, 2]",
+          ),
+        ),
+      ).toEqual([
+        { site_pk: 1, event_id: "e-view" },
+        { site_pk: 2, event_id: "e-purchase" },
+      ]);
+      expect(
+        readEvents(
+          db,
+          dataset("session.views isNull AND session.events gte 1"),
+        ),
+      ).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("preserves exact Page/Event tie order through the local sequence shortcut", () => {
+    const db = sqliteFixture();
+    try {
+      db.exec(
+        "UPDATE visits SET started_at=130 WHERE site_pk=1 AND visit_id='v-new'",
+      );
+      const siteIds = ["site-a"];
+      const time = createQueryTime(100, 300, "UTC", 400);
+      const prepare = (expression: string) => {
+        const filter = parse(expression);
+        const plan = createScopedFilterPlan(
+          "session-events",
+          filter,
+          "session",
+        )!;
+        const filters = attachScopedFilterMetadata(filter, {
+          requestedScope: "session",
+          resolvedScope: "session",
+          plan,
+          time,
+          siteIds,
+        });
+        return compileScopedDatasetSql({
+          filters,
+          plan,
+          siteIds,
+          window: WINDOW,
+          target: { type: "session", value: "s1" },
+        });
+      };
+      const page = 'PAGE { $.path eq "/home" }';
+      const event = 'EVENT { $.name eq "signup" }';
+      const forward = prepare(`sequence([${page}, ${event}]) exists`);
+      expect(forward.ctes).toContain("MIN(started_at)");
+      expect(forward.ctes).toContain("MAX(occurred_at)");
+      expect(readEvents(db, forward)).toEqual([
+        { site_pk: 1, event_id: "e-purchase" },
+        { site_pk: 1, event_id: "e-signup" },
+      ]);
+      expect(
+        readEvents(db, prepare(`sequence([${event}, ${page}]) exists`)),
+      ).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("rejects a collection query when a legacy caller omitted authorized time domains", () => {
+    const filters = parse('EVENT { $.key eq "custom:purchase" } exists');
+    const plan = createScopedFilterPlan("overview", filters, "event")!;
+    expect(() => compileSqlQualification(filters, plan)).toThrow(
+      "Advanced SQL requires authorized time domains",
+    );
+    expect(() => compileFilterDocument(filters)).toThrow(
+      "unsupported_filter_expression",
+    );
+  });
+});
+
 describe("FSQL-07 ordinary Event Payload through real ScopedDataset SQL", () => {
   const a = [{ site_pk: 1, event_id: "e-purchase" }];
   const b = [{ site_pk: 2, event_id: "e-purchase" }];
@@ -325,7 +394,7 @@ describe("FSQL-07 ordinary Event Payload through real ScopedDataset SQL", () => 
     expect(filterDocumentUsesAdvancedExpressions(document)).toBe(false);
     const sql = dataset(expression, "event");
     expect(sql.ctes).toContain("pointer_nodes");
-    expect(sql.ctes).not.toContain("custom_event_json_paths");
+    expect(sql.ctes).not.toContain("custom_event_json");
     return select(
       db,
       "WITH " +
@@ -337,12 +406,9 @@ describe("FSQL-07 ordinary Event Payload through real ScopedDataset SQL", () => 
     );
   }
 
-  it("constrains each exact JSON Pointer child lookup by both Event and parent node", () => {
+  it("resolves exact JSON Pointer steps by Event primary key and member scans", () => {
     const db = sqlitePayloadFixture();
     try {
-      db.exec(
-        "CREATE INDEX idx_custom_event_nodes_event_parent ON custom_event_json_nodes(event_pk, parent_node_id, member_order, array_index)",
-      );
       const statement = dataset(
         'event.payload("/items/1/sku") eq "B"',
         "event",
@@ -352,19 +418,20 @@ describe("FSQL-07 ordinary Event Payload through real ScopedDataset SQL", () => 
       const plan = db
         .prepare(query)
         .all(...statement.bindings.map((binding) => binding.value));
-      const childLookups = plan
-        .map((row) => String(row.detail))
-        .filter((detail) =>
-          detail.includes(
-            "SEARCH child USING INDEX idx_custom_event_nodes_event_parent",
-          ),
-        );
-      expect(childLookups.length).toBeGreaterThan(0);
+      const details = plan.map((row) => String(row.detail));
+      // The pointer root is a rowid lookup of the current Event; each step
+      // reads only that container's direct members via json_each.
       expect(
-        childLookups.every((detail) =>
-          detail.includes("(event_pk=? AND parent_node_id=?)"),
+        details.some((detail) =>
+          /SEARCH root USING INTEGER PRIMARY KEY \(rowid=\?\)/.test(detail),
         ),
       ).toBe(true);
+      expect(
+        details.some((detail) => detail.includes("VIRTUAL TABLE INDEX")),
+      ).toBe(true);
+      expect(details.some((detail) => /SCAN events\b/.test(detail))).toBe(
+        false,
+      );
     } finally {
       db.close();
     }
@@ -373,13 +440,6 @@ describe("FSQL-07 ordinary Event Payload through real ScopedDataset SQL", () => 
   it("uses exact array offsets, escaped keys and literal star, never dictionary wildcard", () => {
     const db = sqlitePayloadFixture();
     try {
-      expect(
-        db
-          .prepare(
-            "SELECT COUNT(*) AS n FROM custom_event_json_paths WHERE path = '/items/*/sku'",
-          )
-          .get(),
-      ).toEqual({ n: 2 });
       expect(matched(db, 'event.payload("/items/0/sku") eq "A"')).toEqual(a);
       expect(matched(db, 'event.payload("/items/1/sku") eq "B"')).toEqual(a);
       expect(matched(db, 'event.payload("/items/0/sku") eq "B"')).toEqual([]);
@@ -1246,7 +1306,7 @@ describe("P5 Scoped Dataset integration: SQL-only advanced qualification", () =>
   it("keeps Calendar Bucket and Periods on explicit F rather than truncating to Q", () => {
     const db = sqliteFixture();
     try {
-      db.exec(`INSERT INTO custom_events(
+      db.exec(`INSERT INTO fixture_events(
         event_pk, site_pk, site_id, event_id, visit_id, event_name_id, occurred_at
       ) VALUES(107, 1, 'site-a', 'e-prior-day', 'v-old', 1, -86399950)`);
       const time: QueryTime = {
@@ -2370,7 +2430,7 @@ describe("P5 final: visit-derived real production Readers over typed Event paylo
       db.exec(`
         UPDATE visits SET session_id='s-event-only', visitor_id='u-event-only'
           WHERE site_pk=1 AND visit_id='v-old';
-        UPDATE custom_events SET occurred_at=150 WHERE event_pk=101;
+        UPDATE events SET occurred_at=150 WHERE event_pk=101;
         UPDATE visits SET duration_ms=-1 WHERE site_pk=1 AND visit_id='v-new';
         UPDATE visits SET duration_ms=0 WHERE site_pk=1 AND visit_id='v-docs';
         INSERT INTO visits(site_pk,site_id,visit_id,session_id,visitor_id,pathname,started_at,duration_ms)
@@ -2449,7 +2509,7 @@ describe("P5 final: visit-derived real production Readers over typed Event paylo
           ["u-event-only", "u1", "u2"].map((visitor_id) => ({ visitor_id })),
         );
         // Preserve the original independent Visit and entity rollups as the
-        // differential oracle, including whitespace-only bounce identities,
+        // differential oracle, excluding blank session identities from bounces,
         // Event-only entities, duplicate Events, negative and zero durations.
         const expected = run(`
           SELECT count(*) AS views,
@@ -2457,7 +2517,7 @@ describe("P5 final: visit-derived real production Readers over typed Event paylo
             (SELECT count(*) FROM ${compiled.visitorRelation}) AS visitors,
             (SELECT count(*) FROM (
               SELECT session_id FROM ${compiled.visitRelation}
-              WHERE session_id != '' GROUP BY session_id HAVING count(*) = 1
+              WHERE trim(coalesce(session_id, '')) != '' GROUP BY session_id HAVING count(*) = 1
             )) AS bounces,
             COALESCE(sum(CASE WHEN duration_ms >= 0 THEN duration_ms ELSE 0 END),0) AS totalDuration,
             COALESCE(sum(CASE WHEN duration_ms >= 0 THEN 1 ELSE 0 END),0) AS durationViews
@@ -2500,13 +2560,13 @@ describe("P5 final: visit-derived real production Readers over typed Event paylo
           WHERE site_pk=1 AND visit_id='v-docs';
         UPDATE visits SET country='CA', browser='Chrome'
           WHERE site_pk=2;
-        UPDATE custom_events SET occurred_at=150 WHERE event_pk=101;
+        UPDATE events SET occurred_at=150 WHERE event_pk=101;
         INSERT INTO visits(site_pk,site_id,visit_id,session_id,visitor_id,pathname,started_at,duration_ms,country,browser)
           VALUES(1,'site-a','v-event-only','s-event','u-event','/historical',20,10,'GB',NULL),
                 (1,'site-a','v-empty','','','/anonymous',180,10,'US','Chrome'),
                 (1,'site-a','v-whitespace',' ',' ','/anonymous',185,10,'CA',NULL),
                 (1,'site-a','v-null',NULL,NULL,'/anonymous',190,10,'CA',NULL);
-        INSERT INTO custom_events(event_pk,site_pk,site_id,event_id,visit_id,event_name_id,occurred_at)
+        INSERT INTO fixture_events(event_pk,site_pk,site_id,event_id,visit_id,event_name_id,occurred_at)
           VALUES(105,1,'site-a','e-event-only','v-event-only',3,170);
       `);
       const cases = [
@@ -2797,7 +2857,7 @@ describe("P5 final: visit-derived real production Readers over typed Event paylo
         UPDATE visits SET country='US', browser='Chrome' WHERE site_pk=1 AND visit_id='v-new';
         UPDATE visits SET country='CA', browser=NULL WHERE site_pk=1 AND visit_id='v-docs';
         UPDATE visits SET country='US', browser='Chrome' WHERE site_pk=2;
-        UPDATE custom_events SET occurred_at=150 WHERE event_pk=101;
+        UPDATE events SET occurred_at=150 WHERE event_pk=101;
       `);
       const cases = [
         {
@@ -2987,10 +3047,10 @@ describe("P5 final: visit-derived real production Readers over typed Event paylo
     } as Parameters<typeof queryComparisonDimensionPageFromD1>[0];
     try {
       const insertName = db.prepare(
-        "INSERT INTO custom_event_names(id,site_pk,name) VALUES (?,1,?)",
+        "INSERT INTO event_names(id,site_pk,name) VALUES (?,1,?)",
       );
       const insertEvent = db.prepare(
-        "INSERT INTO custom_events(event_pk,site_pk,site_id,event_id,visit_id,event_name_id,occurred_at) VALUES (?,1,'site-a',?,?,?,?)",
+        "INSERT INTO fixture_events(event_pk,site_pk,site_id,event_id,visit_id,event_name_id,occurred_at) VALUES (?,1,'site-a',?,?,?,?)",
       );
       let id = 1000;
       // 105 higher-ranked reference-only names hide the shared event from
@@ -3030,7 +3090,7 @@ describe("P5 final: visit-derived real production Readers over typed Event paylo
         "private-dashboard",
       );
       expect(page.items[0]).toMatchObject({
-        key: "shared",
+        key: "custom:shared",
         views: 3,
         reference: { views: 1 },
         change: { views: { absolute: 2, relative: 2 } },
@@ -3178,12 +3238,16 @@ describe("P5 final: visit-derived real production Readers over typed Event paylo
         null,
         "private-dashboard",
       );
-      expect(scoped.items.find((row) => row.key === "shared")).toMatchObject({
+      expect(
+        scoped.items.find((row) => row.key === "custom:shared"),
+      ).toMatchObject({
         views: 3,
         reference: { views: 1 },
       });
       expect(
-        scoped.items.every((row) => row.key === "shared" || row.views === 0),
+        scoped.items.every(
+          (row) => row.key === "custom:shared" || row.views === 0,
+        ),
       ).toBe(true);
     } finally {
       db.close();
@@ -3259,16 +3323,16 @@ describe("P5 final: visit-derived real production Readers over typed Event paylo
     const db = sqlitePayloadFixture();
     try {
       db.exec(
-        "DELETE FROM custom_events; DELETE FROM custom_event_names; DELETE FROM visits",
+        "DELETE FROM events; DELETE FROM event_names WHERE id > 0; DELETE FROM visits",
       );
       const nameStmt = db.prepare(
-        "INSERT INTO custom_event_names(id,site_pk,name) VALUES(?,?,?)",
+        "INSERT INTO event_names(id,site_pk,name) VALUES(?,?,?)",
       );
       const visitStmt = db.prepare(
         "INSERT INTO visits(site_pk,site_id,visit_id,session_id,visitor_id,pathname,title,hostname,started_at,duration_ms) VALUES(?,?,?,?,?,?,?,?,?,?)",
       );
       const eventStmt = db.prepare(
-        "INSERT INTO custom_events(event_pk,site_pk,site_id,event_id,visit_id,event_name_id,occurred_at) VALUES(?,?,?,?,?,?,?)",
+        "INSERT INTO fixture_events(event_pk,site_pk,site_id,event_id,visit_id,event_name_id,occurred_at) VALUES(?,?,?,?,?,?,?)",
       );
       const records: {
         name: string | null;
@@ -3282,7 +3346,8 @@ describe("P5 final: visit-derived real production Readers over typed Event paylo
       for (let i = 0; i < 115; i++) {
         const key = String(i).padStart(3, "0");
         const name =
-          i === 0 ? "" : i === 1 ? null : i === 2 ? " " : "name-" + key;
+          // M3 names are NOT NULL; blank names still exercise the guards.
+          i === 0 ? "" : i === 1 ? "" : i === 2 ? " " : "name-" + key;
         const path =
           i === 0 ? null : i === 1 ? "" : i === 2 ? " " : "/path-" + key;
         const title = i === 0 ? "" : i === 1 ? null : "title-" + key;
@@ -3445,7 +3510,7 @@ describe("P5 final: visit-derived real production Readers over typed Event paylo
       const env = { DB: createSqliteD1Database(db, trace) } as never;
       // A third name shares the first session/visitor with signup and purchase.
       db.exec(
-        "INSERT INTO custom_events(event_pk,site_pk,site_id,event_id,visit_id,event_name_id,occurred_at) VALUES(105,1,'site-a','e-view-home','v-new',3,170)",
+        "INSERT INTO fixture_events(event_pk,site_pk,site_id,event_id,visit_id,event_name_id,occurred_at) VALUES(105,1,'site-a','e-view-home','v-new',3,170)",
       );
       for (const scope of ["session", "visitor"] as const) {
         for (const expression of [
@@ -3541,8 +3606,8 @@ describe("P5 final: visit-derived real production Readers over typed Event paylo
       const trace: SqliteD1Trace = { preparedSql: [], bindings: [] };
       const env = { DB: createSqliteD1Database(db, trace) } as never;
       db.exec(`
-        INSERT INTO custom_event_names VALUES(5,1,' purchase ');
-        INSERT INTO custom_events(event_pk,site_pk,site_id,event_id,visit_id,event_name_id,occurred_at)
+        INSERT INTO event_names(id,site_pk,name) VALUES(5,1,' purchase ');
+        INSERT INTO fixture_events(event_pk,site_pk,site_id,event_id,visit_id,event_name_id,occurred_at)
         VALUES(106,1,'site-a','e-named-old','v-old',5,180),
               (107,1,'site-a','e-named-new','v-new',5,190),
               (108,1,'site-a','e-named-right','v-new',5,300);
@@ -3725,7 +3790,7 @@ describe("P5 final: visit-derived real production Readers over typed Event paylo
     const { db } = runFixture();
     try {
       db.exec(
-        "UPDATE visits SET session_id='s-event-only', visitor_id='u-event-only' WHERE site_pk=1 AND visit_id='v-old'; UPDATE custom_events SET occurred_at=170 WHERE event_pk=101",
+        "UPDATE visits SET session_id='s-event-only', visitor_id='u-event-only' WHERE site_pk=1 AND visit_id='v-old'; UPDATE events SET occurred_at=170 WHERE event_pk=101",
       );
       const trace: SqliteD1Trace = { preparedSql: [], bindings: [] };
       const env = { DB: createSqliteD1Database(db, trace) } as never;
@@ -3769,7 +3834,13 @@ describe("P5 final: visit-derived real production Readers over typed Event paylo
           const restricted = compileScopedDatasetSql({ ...input, target });
           const column = kind + "_id";
           expect(restricted.ctes).toContain("AND " + column + " = ?");
-          expect(restricted.ctes).toContain("AND v." + column + " = ?");
+          expect(restricted.ctes).toContain(
+            "CASE WHEN ce.visit_id IS NULL THEN ce." +
+              column +
+              " ELSE v." +
+              column +
+              " END = ?",
+          );
           for (const relation of ["visitRelation", "eventRelation"] as const) {
             const query = (
               dataset: ReturnType<typeof compileScopedDatasetSql>,
@@ -3990,7 +4061,13 @@ describe("P5 final: visit-derived real production Readers over typed Event paylo
             const target = { type: kind, value };
             const restricted = compileScopedDatasetSql({ ...input, target });
             expect(restricted.ctes).toContain("AND " + column + " = ?");
-            expect(restricted.ctes).toContain("AND v." + column + " = ?");
+            expect(restricted.ctes).toContain(
+              "CASE WHEN ce.visit_id IS NULL THEN ce." +
+                column +
+                " ELSE v." +
+                column +
+                " END = ?",
+            );
             if ("fullHistory" in time || "readRange" in time) {
               expect(
                 restricted.ctes.match(
@@ -4090,14 +4167,14 @@ describe("P5 final: visit-derived real production Readers over typed Event paylo
         CREATE UNIQUE INDEX test_visit_key ON visits(site_pk,visit_id);
         CREATE INDEX test_visit_session ON visits(site_pk,session_id,started_at);
         CREATE INDEX test_visit_visitor ON visits(site_pk,visitor_id,started_at);
-        CREATE INDEX test_event_visit ON custom_events(site_pk,visit_id,occurred_at);
+        CREATE INDEX test_event_visit ON events(site_pk,visit_id,occurred_at);
         INSERT INTO visits(site_pk,site_id,visit_id,session_id,visitor_id,pathname,started_at,duration_ms)
         VALUES(1,'site-a','v-without-before','s-without','u-without','/old',-10001,1),
               (1,'site-a','v-without-now','s-without','u-without','/now',200,1),
               (1,'site-a','v-without-one','s-without-one','u-without-one','/now',200,1),
               (1,'site-a','v-without-only','s-without-only','u-without-only','/old',-10001,1),
               (2,'site-b','v-without-before','s-without','u-without','/old',-10001,1);
-        INSERT INTO custom_events(event_pk,site_pk,site_id,event_id,visit_id,event_name_id,occurred_at)
+        INSERT INTO fixture_events(event_pk,site_pk,site_id,event_id,visit_id,event_name_id,occurred_at)
         VALUES(11201,1,'site-a','without-a','v-without-before',2,-10000),
               (11202,1,'site-a','without-b','v-without-before',1,-10000),
               (11203,1,'site-a','without-c','v-without-before',2,-10000),
@@ -4219,13 +4296,13 @@ describe("P5 final: visit-derived real production Readers over typed Event paylo
         CREATE UNIQUE INDEX test_visit_key ON visits(site_pk,visit_id);
         CREATE INDEX test_visit_session ON visits(site_pk,session_id,started_at);
         CREATE INDEX test_visit_visitor ON visits(site_pk,visitor_id,started_at);
-        CREATE INDEX test_event_visit ON custom_events(site_pk,visit_id,occurred_at);
+        CREATE INDEX test_event_visit ON events(site_pk,visit_id,occurred_at);
         INSERT INTO visits(site_pk,site_id,visit_id,session_id,visitor_id,pathname,started_at,duration_ms)
         VALUES(1,'site-a','v-multi-before','s-multi','u-multi','/old',-10001,1),
               (1,'site-a','v-multi-now','s-multi','u-multi','/now',200,1),
               (1,'site-a','v-multi-one','s-one','u-one','/now',200,1),
               (2,'site-b','v-multi-before','s-multi','u-multi','/old',-10001,1);
-        INSERT INTO custom_events(event_pk,site_pk,site_id,event_id,visit_id,event_name_id,occurred_at)
+        INSERT INTO fixture_events(event_pk,site_pk,site_id,event_id,visit_id,event_name_id,occurred_at)
         VALUES(10201,1,'site-a','multi-a','v-multi-before',2,-10000),
               (10202,1,'site-a','multi-b','v-multi-before',1,-10000),
               (10203,1,'site-a','multi-c','v-multi-before',2,-10000),
@@ -4336,14 +4413,14 @@ describe("P5 final: visit-derived real production Readers over typed Event paylo
         CREATE UNIQUE INDEX test_visit_key ON visits(site_pk,visit_id);
         CREATE INDEX test_visit_session ON visits(site_pk,session_id,started_at);
         CREATE INDEX test_visit_visitor ON visits(site_pk,visitor_id,started_at);
-        CREATE INDEX test_event_visit ON custom_events(site_pk,visit_id,occurred_at);
+        CREATE INDEX test_event_visit ON events(site_pk,visit_id,occurred_at);
         INSERT INTO visits(site_pk,site_id,visit_id,session_id,visitor_id,pathname,started_at,duration_ms)
         VALUES(1,'site-a','v-before','s3','u3','/before',-10001,1),
               (1,'site-a','v-report','s3','u3','/report',200,1),
               (1,'site-a','v-only','s4','u4','/before',-10001,1),
               (1,'site-a','v-blank','','','/report',210,1),
               (2,'site-b','v-report','s3','u3','/report',200,1);
-        INSERT INTO custom_events(event_pk,site_pk,site_id,event_id,visit_id,event_name_id,occurred_at)
+        INSERT INTO fixture_events(event_pk,site_pk,site_id,event_id,visit_id,event_name_id,occurred_at)
         VALUES(105,1,'site-a','e-left','v-before',1,-10000),
               (106,1,'site-a','e-same-time','v-before',1,-10000),
               (107,1,'site-a','e-right','v-before',1,400),
@@ -4573,7 +4650,7 @@ describe("P5 final: visit-derived real production Readers over typed Event paylo
           ).sql,
         ).not.toContain("history_visit");
         // Both paths reuse the same normalized event.name comparison.
-        db.exec("UPDATE custom_event_names SET name=' purchase ' WHERE id=1");
+        db.exec("UPDATE event_names SET name=' purchase ' WHERE id=1");
         expect(read(scope, namedPair)).toEqual(
           read(scope, namedPair, history, true),
         );
@@ -4584,7 +4661,7 @@ describe("P5 final: visit-derived real production Readers over typed Event paylo
         // Equal timestamps are ordered by binary event ID, not by name or insertion order.
         // The right-boundary purchase does not qualify the reverse order.
         db.exec(
-          "INSERT INTO custom_events(event_pk,site_pk,site_id,event_id,visit_id,event_name_id,occurred_at) VALUES(113,1,'site-a','e-z','v-before',2,-10000)",
+          "INSERT INTO fixture_events(event_pk,site_pk,site_id,event_id,visit_id,event_name_id,occurred_at) VALUES(113,1,'site-a','e-z','v-before',2,-10000)",
         );
         expect(read(scope, forward).visits).toEqual([
           { site_pk: 1, visit_id: "v-new" },
@@ -4634,14 +4711,14 @@ describe("P5 final: visit-derived real production Readers over typed Event paylo
         CREATE UNIQUE INDEX test_visit_key ON visits(site_pk,visit_id);
         CREATE INDEX test_visit_session ON visits(site_pk,session_id,started_at);
         CREATE INDEX test_visit_visitor ON visits(site_pk,visitor_id,started_at);
-        CREATE INDEX test_event_visit ON custom_events(site_pk,visit_id,occurred_at);
+        CREATE INDEX test_event_visit ON events(site_pk,visit_id,occurred_at);
         INSERT INTO visits(site_pk,site_id,visit_id,session_id,visitor_id,pathname,started_at,duration_ms)
         VALUES(1,'site-a','v-adj-history','s-adj','u-adj','/old',-10001,1),
               (1,'site-a','v-adj-between','s-adj','u-adj','/between',90,1),
               (1,'site-a','v-adj-now','s-adj','u-adj','/now',200,1),
               (2,'site-b','v-adj-between','s-adj','u-adj','/other',90,1),
               (1,'site-a','v-adj-one','s-adj-one','u-adj-one','/now',200,1);
-        INSERT INTO custom_events(event_pk,site_pk,site_id,event_id,visit_id,event_name_id,occurred_at)
+        INSERT INTO fixture_events(event_pk,site_pk,site_id,event_id,visit_id,event_name_id,occurred_at)
         VALUES(12201,1,'site-a','adj-a','v-adj-history',2,70),
               (12202,1,'site-a','adj-b','v-adj-history',1,110),
               (12203,1,'site-a','adj-c','v-adj-history',2,110),
@@ -4733,7 +4810,7 @@ describe("P5 final: visit-derived real production Readers over typed Event paylo
         expect(hit(2)).toBe(scope === "visitor");
         // Move its Page outside R; the linked Event in R still blocks the Session.
         db.exec(
-          "UPDATE visits SET started_at=-10001,visitor_id='other' WHERE site_pk=1 AND visit_id='s-adj'; INSERT INTO custom_events(event_pk,site_pk,site_id,event_id,visit_id,event_name_id,occurred_at) VALUES(12208,1,'site-a','adj-bb','s-adj',1,110)",
+          "UPDATE visits SET started_at=-10001,visitor_id='other' WHERE site_pk=1 AND visit_id='s-adj'; INSERT INTO fixture_events(event_pk,site_pk,site_id,event_id,visit_id,event_name_id,occurred_at) VALUES(12208,1,'site-a','adj-bb','s-adj',1,110)",
         );
         compare();
         expect(hit(3)).toBe(scope === "visitor");
@@ -4774,7 +4851,7 @@ describe("P5 final: visit-derived real production Readers over typed Event paylo
                (1,'site-a','v-blocker','s3','u3','/between',90,1),
                (1,'site-a','v-report','s3','u3','/report',200,1),
                (2,'site-b','v-blocker','s3','u3','/other-site',90,1);
-        INSERT INTO custom_events(event_pk,site_pk,site_id,event_id,visit_id,event_name_id,occurred_at)
+        INSERT INTO fixture_events(event_pk,site_pk,site_id,event_id,visit_id,event_name_id,occurred_at)
         VALUES (105,1,'site-a','e-history-start','v-history',2,70),
                (106,1,'site-a','e-history-end','v-history',1,110);
       `);
@@ -4841,7 +4918,7 @@ describe("P5 final: visit-derived real production Readers over typed Event paylo
                (1,'site-a','v-between','s3','u3','/between',90,1),
                (1,'site-a','v-report','s3','u3','/report',200,1),
                (2,'site-b','v-between','s3','u3','/between',90,1);
-        INSERT INTO custom_events(event_pk,site_pk,site_id,event_id,visit_id,event_name_id,occurred_at)
+        INSERT INTO fixture_events(event_pk,site_pk,site_id,event_id,visit_id,event_name_id,occurred_at)
         VALUES (105,1,'site-a','e-history-start','v-history',2,70),
                (106,1,'site-a','e-history-end','v-history',1,110);
       `);
@@ -4965,7 +5042,7 @@ describe("P5 final: visit-derived real production Readers over typed Event paylo
     const { db, env } = runFixture();
     try {
       db.exec(
-        "INSERT INTO visits(site_pk,site_id,visit_id,session_id,visitor_id,pathname,started_at,duration_ms) VALUES(1,'site-a','s1',NULL,'other','/outside',20,1),(2,'site-b','s1','','other','/other-site',140,1); INSERT INTO custom_events(event_pk,site_pk,site_id,event_id,visit_id,event_name_id,occurred_at) VALUES(105,1,'site-a','collision-event','s1',3,145)",
+        "INSERT INTO visits(site_pk,site_id,visit_id,session_id,visitor_id,pathname,started_at,duration_ms) VALUES(1,'site-a','s1',NULL,'other','/outside',20,1),(2,'site-b','s1','','other','/other-site',140,1); INSERT INTO fixture_events(event_pk,site_pk,site_id,event_id,visit_id,event_name_id,occurred_at) VALUES(105,1,'site-a','collision-event','s1',3,145)",
       );
       const doc = parseFilterDsl(
         'adjacent(sequence([EVENT { $.name eq "signup" }, EVENT { $.name eq "purchase" }])) exists',
@@ -4992,9 +5069,9 @@ describe("P5 final: visit-derived real production Readers over typed Event paylo
         [160, false],
         [300, true],
       ] as const) {
-        db.prepare(
-          "UPDATE custom_events SET occurred_at=? WHERE event_pk=105",
-        ).run(eventTime);
+        db.prepare("UPDATE events SET occurred_at=? WHERE event_pk=105").run(
+          eventTime,
+        );
         const original = compileScopedDatasetSql(input);
         const restricted = compileScopedDatasetSql({ ...input, target });
         expect(read(restricted)).toEqual(read(original));
@@ -5278,7 +5355,7 @@ describe("P5 final: visit-derived real production Readers over typed Event paylo
         // A second qualifying Visit and Event share the same entity. Entity
         // membership and event-to-Visit qualification must not amplify either.
         db.exec(
-          "INSERT INTO visits(site_pk,site_id,visit_id,session_id,visitor_id,pathname,started_at,duration_ms) VALUES(1,'site-a','v-repeat','s1','u1','/home',180,15); INSERT INTO custom_events(event_pk,site_pk,site_id,event_id,visit_id,event_name_id,occurred_at,sequence) VALUES(105,1,'site-a','e-repeat','v-repeat',1,190,0); UPDATE custom_events SET sequence=0 WHERE sequence IS NULL",
+          "INSERT INTO visits(site_pk,site_id,visit_id,session_id,visitor_id,pathname,started_at,duration_ms) VALUES(1,'site-a','v-repeat','s1','u1','/home',180,15); INSERT INTO fixture_events(event_pk,site_pk,site_id,event_id,visit_id,event_name_id,occurred_at,sequence) VALUES(105,1,'site-a','e-repeat','v-repeat',1,190,0); UPDATE events SET sequence=0 WHERE sequence IS NULL",
         );
         const doc = expression
           ? parseFilterDsl(expression, analyticsFilterRegistry)

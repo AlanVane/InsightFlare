@@ -35,6 +35,7 @@ import type {
   SiteRealtimeSnapshotQueryDtoSchema,
   SiteReferrersQueryDtoSchema,
   SiteRetentionCohortsQueryDtoSchema,
+  SiteRevenueSummaryQueryDtoSchema,
   SiteSessionDetailQueryDtoSchema,
   SiteSessionEventsQueryDtoSchema,
   SiteSessionsSearchQueryDtoSchema,
@@ -66,6 +67,7 @@ import type {
   AnalyticsEventsTimeseriesResponseSchema,
   AnalyticsEventTypeDetailResponseSchema,
   AnalyticsEventTypesResponseSchema,
+  AnalyticsExploreResponseSchema,
   AnalyticsFilterValuesResponseSchema,
   AnalyticsFunnelAnalysisResponseSchema,
   AnalyticsGoalSummaryResponseSchema,
@@ -84,6 +86,7 @@ import type {
   AnalyticsRealtimeSnapshotResponseSchema,
   AnalyticsReferrersResponseSchema,
   AnalyticsRetentionCohortsResponseSchema,
+  AnalyticsRevenueSummaryResponseSchema,
   AnalyticsSchemaResponseSchema,
   AnalyticsSessionDetailResponseSchema,
   AnalyticsSessionsSearchResponseSchema,
@@ -316,21 +319,29 @@ export interface ApiV1AnalyticsPerformanceRouteDescriptor<Id extends string> {
     | typeof AnalyticsPerformanceBreakdownResponseSchema;
   readonly declaredErrors: readonly string[];
 }
+import type { SiteExploreQueryDtoSchema } from "@/lib/api-v1/contract/dto/explore";
 export interface ApiV1AnalyticsEventsRouteDescriptor<Id extends string> {
   readonly id: Id;
   readonly lifecycle: ApiV1RouteLifecycle;
   readonly method: "POST";
   readonly path: string;
   readonly operationId:
-    "site.analytics.eventsSummary" | "site.analytics.eventsTimeseries";
+    | "site.analytics.explore"
+    | "site.analytics.eventsSummary"
+    | "site.analytics.eventsTimeseries"
+    | "site.analytics.revenueSummary";
   readonly scopes: readonly string[];
   readonly conditionalScopes?: ApiV1AnalyticsRouteDescriptor<string>["conditionalScopes"];
   readonly requestSchema:
+    | typeof SiteExploreQueryDtoSchema
     | typeof SiteEventsSummaryQueryDtoSchema
-    | typeof SiteEventsTimeseriesQueryDtoSchema;
+    | typeof SiteEventsTimeseriesQueryDtoSchema
+    | typeof SiteRevenueSummaryQueryDtoSchema;
   readonly responseSchema:
+    | typeof AnalyticsExploreResponseSchema
     | typeof AnalyticsEventsSummaryResponseSchema
-    | typeof AnalyticsEventsTimeseriesResponseSchema;
+    | typeof AnalyticsEventsTimeseriesResponseSchema
+    | typeof AnalyticsRevenueSummaryResponseSchema;
   readonly declaredErrors: readonly string[];
 }
 export interface ApiV1AnalyticsEventRecordsRouteDescriptor<Id extends string> {

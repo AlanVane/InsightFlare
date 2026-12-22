@@ -231,6 +231,66 @@ export const apiV1OperationDocs: Record<string, ApiV1OperationDoc> = {
     summary: "Get current team",
     description: "Returns the team that owns the API key.",
   },
+  "core.team.dashboards.list": {
+    summary: "List shared team dashboards",
+    description:
+      "Lists team-visible dashboards whose data sources are covered by the API key. Personal and private dashboards are excluded.",
+  },
+  "core.team.dashboards.get": {
+    summary: "Get shared team dashboard",
+    description:
+      "Returns a shared dashboard and card summaries, or explicitly selected configuration or card. Does not execute dashboard analytics.",
+    responseExample: {
+      data: {
+        id: "dashboard_123",
+        teamId: "team_123",
+        visibility: "team",
+        name: "Traffic overview",
+        description: "Weekly website traffic",
+        icon: "dashboard",
+        isOwner: false,
+        canEdit: false,
+        canDelete: false,
+        revision: 3,
+        createdAt: 1797250000,
+        updatedAt: 1797250300,
+        configVersion: 1,
+        cardCount: 1,
+        config: {
+          defaults: {},
+          cards: [
+            {
+              id: "views",
+              title: "Views",
+              visualization: { type: "metric", options: {} },
+              slots: {
+                value: {
+                  type: {
+                    definitionId: "traffic.views",
+                    shape: "scalar",
+                    semanticParams: {},
+                  },
+                  bindings: [
+                    {
+                      id: "views-binding",
+                      source: { type: "site", siteId: "site_123" },
+                      context: { filterMode: "inherit" },
+                    },
+                  ],
+                },
+              },
+            },
+          ],
+          layout: {
+            baseColumns: 6,
+            items: [{ cardId: "views", size: "cube" }],
+            overrides: {},
+          },
+        },
+      },
+      meta: { requestId: "req_dashboard_123" },
+    },
+  },
   "core.team.usage": {
     summary: "Get team usage",
     description: "Returns the team's usage, such as the number of sites.",
@@ -245,7 +305,7 @@ export const apiV1OperationDocs: Record<string, ApiV1OperationDoc> = {
   "sites.create": {
     summary: "Create site",
     description:
-      "Creates a site in the team and returns it. Install the tracking script from Get tracking script to start collecting data.",
+      "Creates a Web project in the team with a required domain. Omit type or specify web. Install the tracking script from Get tracking script to start collecting data.",
     fields: {
       name: "Display name of the site.",
       domain: "Domain of the website, without protocol, e.g. `example.com`.",
@@ -273,6 +333,39 @@ export const apiV1OperationDocs: Record<string, ApiV1OperationDoc> = {
     summary: "Delete site",
     description:
       "Deletes the site and all of its analytics data. This cannot be undone.",
+  },
+
+  /* Projects */
+  "projects.list": {
+    summary: "List projects",
+    description:
+      "Lists all accessible projects within the API key's team, including their type and stable private slug. Supports cursor pagination and name, domain or private slug search.",
+  },
+  "projects.create": {
+    summary: "Create project",
+    description:
+      "Creates a Web project with a required domain. Omit type or specify web. App and Server cannot be created. The returned ID is the existing site identity.",
+    requestExample: {
+      name: "Documentation",
+      type: "web",
+      domain: "docs.example.com",
+    },
+  },
+  "projects.get": {
+    summary: "Get project",
+    description:
+      "Returns an accessible project by its existing site ID. A null domain indicates a historical record that needs repair.",
+  },
+  "projects.update": {
+    summary: "Update project",
+    description:
+      "Updates a project. Supply the latest ETag in If-Match to protect against concurrent edits. The private slug is stable unless explicitly changed. Type is read-only. Omit domain to preserve it; an explicit domain must be valid and nonempty.",
+    requestExample: { name: "Documentation", slug: "docs" },
+  },
+  "projects.delete": {
+    summary: "Delete project",
+    description:
+      "Deletes the project and its analytics data. This cannot be undone.",
   },
 
   /* Settings */
@@ -352,8 +445,11 @@ export const apiV1OperationDocs: Record<string, ApiV1OperationDoc> = {
     summary: "Get site analytics breakdown",
     description:
       "Groups traffic by one dimension (the path parameter), such as pages, countries, or browsers, and returns the top rows with their metrics.",
-    fields: { limit: "Maximum number of rows, 1–200." },
-    requestExample: { timeRange: last7Days, limit: 10 },
+    fields: {
+      limit: "Legacy maximum rows, 1–200. Use page for pagination.",
+      page: "Page limit (1–200) and opaque continuation cursor.",
+    },
+    requestExample: { timeRange: last7Days, page: { limit: 10 } },
   },
   "site.analytics.crossBreakdown": {
     summary: "Get site analytics cross breakdown",
@@ -450,7 +546,8 @@ export const apiV1OperationDocs: Record<string, ApiV1OperationDoc> = {
     description:
       "Compares two datasets row by row for one dimension (the path parameter), e.g. which pages gained or lost the most visitors.",
     fields: {
-      limit: "Maximum number of rows, 1–200.",
+      limit: "Legacy maximum rows, 1–200.",
+      page: "Page limit (1–200) and opaque continuation cursor. Both dataset time windows are frozen across pages.",
       sort: "Sort by a current, reference, or change metric, or by `key`.",
     },
     requestExample: {
@@ -458,7 +555,7 @@ export const apiV1OperationDocs: Record<string, ApiV1OperationDoc> = {
       timeZone: "UTC",
       current: { timeRange: { kind: "preset", preset: "this_month" } },
       reference: { timeRange: { kind: "preset", preset: "last_month" } },
-      limit: 10,
+      page: { limit: 10 },
       sort: { by: "change.visitors.absolute", direction: "desc" },
     },
   },
@@ -495,8 +592,12 @@ export const apiV1OperationDocs: Record<string, ApiV1OperationDoc> = {
   "team.analytics.breakdown": {
     summary: "Get team analytics breakdown",
     description:
-      "Groups traffic across all accessible sites by one dimension (the path parameter).",
-    requestExample: { timeRange: last7Days, limit: 10 },
+      "Groups traffic across all accessible sites by one dimension (the path parameter). Results are aggregated across authorized sites before pagination.",
+    fields: {
+      limit: "Legacy maximum rows, 1–200. Use page for pagination.",
+      page: "Page limit (1–200) and opaque continuation cursor.",
+    },
+    requestExample: { timeRange: last7Days, page: { limit: 10 } },
   },
   "team.analytics.comparison": {
     summary: "Compare team datasets",
@@ -514,22 +615,44 @@ export const apiV1OperationDocs: Record<string, ApiV1OperationDoc> = {
     summary: "Compare team datasets by dimension",
     description:
       "Compares two team-wide datasets row by row for one dimension (the path parameter).",
+    fields: {
+      limit: "Legacy maximum rows, 1–200.",
+      page: "Page limit (1–200) and opaque continuation cursor. Both datasets are aggregated before pagination.",
+    },
     requestExample: {
       version: 2,
       timeZone: "UTC",
       current: { timeRange: { kind: "preset", preset: "this_week" } },
       reference: { timeRange: { kind: "preset", preset: "last_week" } },
-      limit: 10,
+      page: { limit: 10 },
       sort: { by: "change.views.relative", direction: "desc" },
     },
   },
 
   /* Events */
+  "site.analytics.explore": {
+    summary: "Explore visits or events",
+    description:
+      "Runs bounded, site-scoped aggregates on either the complete visit population or selected events. Event visit grain only includes visits linked to selected events. Grain and filter scope are independent. Visits without events are included by source=visit; standalone events never create visits. Send the original request and the returned nextCursor for subsequent pages (the clock is frozen, not the database). Payload filters and projections need both analytics_detail:read and event_schema:read for OAuth; saved filters require analysis:read. Monetary values are integer minor-unit strings where available; different currencies are never combined.",
+    requestExample: {
+      timeRange: last7Days,
+      source: "visit",
+      measures: [{ id: "views", operation: "metric", metric: "views" }],
+      dimensions: [{ id: "page", field: { kind: "visit", field: "pathname" } }],
+    },
+  },
   "site.analytics.eventsSummary": {
     summary: "Get events summary",
     description:
       "Returns totals for custom events in the range (events, event types, sessions, visitors, and events per session) and the top event and page.",
     requestExample: { timeRange: last7Days },
+  },
+  "site.analytics.revenueSummary": {
+    summary: "Get revenue summary",
+    description:
+      "Returns revenue from trusted server-side @purchase and @refund system events, grouped by currency (currencies are never mixed or converted). Amounts are exact decimal strings in integer minor units of each currency; `exponent` gives the currency's minor-unit digits. grossMinor and refundsMinor are the confirmed purchase and refund amounts whose occurredAt falls in the range; netMinor is their difference (analytic net, not accounting revenue). averageOrderValueMinor is rounded half up to a minor unit. refundRateSameWindow divides same-range refunds by same-range purchases and can exceed 1. Ordinary events named like system events are never counted. Filters are not supported.",
+    fields: { currency: "Only this ISO 4217 currency code." },
+    requestExample: { timeRange: last7Days, currency: "USD" },
   },
   "site.analytics.eventsTimeseries": {
     summary: "Get events time series",
@@ -838,15 +961,21 @@ export const apiV1OperationDocs: Record<string, ApiV1OperationDoc> = {
     description:
       "Breaks down Core Web Vitals by page.path or geo.country. Other dimensions are not supported and return validation_failed.",
     fields: {
-      metric: "Metric used to rank rows. Defaults to `lcp`.",
-      limit: "Maximum number of rows, 1–200.",
+      metric:
+        "Performance metric to calculate; rows are ordered by views. Defaults to `lcp`.",
+      limit: "Legacy maximum rows, 1–200.",
+      page: "Page limit (1–200) and opaque continuation cursor.",
     },
     pathParameters: {
       dimension: {
         description: "Dimension to group by: `page.path` or `geo.country`.",
       },
     },
-    requestExample: { timeRange: last7Days, metric: "lcp", limit: 20 },
+    requestExample: {
+      timeRange: last7Days,
+      metric: "lcp",
+      page: { limit: 20 },
+    },
   },
 
   /* Realtime */

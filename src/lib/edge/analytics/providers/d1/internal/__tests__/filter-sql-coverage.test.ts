@@ -5,6 +5,7 @@ import { registerComparisonQueryProviders } from "@/lib/edge/analytics/compositi
 import { createComparisonRuntime } from "@/lib/edge/analytics/composition/comparison-runtime";
 import { createD1SiteProviderRegistry } from "@/lib/edge/analytics/composition/d1/create-site-runtime";
 import { createD1TeamProviderRegistry } from "@/lib/edge/analytics/composition/d1/create-team-runtime";
+import { registerExploreProviders } from "@/lib/edge/analytics/composition/d1/explore";
 import {
   attachScopedFilterMetadata,
   createQueryTime,
@@ -96,9 +97,13 @@ describe("P5 35 scoped QueryOperation SQL integration contract", () => {
     ([, value]) => value.kind === "none",
   );
 
-  it("enumerates exactly 35 scoped and five intentionally unsupported operations", () => {
+  it("enumerates exactly 35 scoped and six intentionally unsupported operations", () => {
     expect(scopedOperations).toHaveLength(35);
-    expect(unscopedOperations).toHaveLength(5);
+    // revenue-summary reads trusted system facts and rejects filters.
+    expect(unscopedOperations).toHaveLength(6);
+    expect(unscopedOperations.map(([operation]) => operation)).toContain(
+      "revenue-summary",
+    );
     const advanced = parseFilterDsl(
       'count(EVENT { $.name eq "purchase" }) gte 1',
       analyticsFilterRegistry,
@@ -184,22 +189,23 @@ describe("P3–P5 full legal advanced AST SQL compile coverage", () => {
 });
 
 describe("P5 actual production provider wiring for every declared scoped operation", () => {
-  it("registers every implemented scoped consumer and explicitly excludes missing Explore", () => {
+  it("registers every implemented scoped consumer, including only site-level Explore", () => {
     const env = { DB: {} } as never;
     const site = createD1SiteProviderRegistry({ env, siteId: "site-a" });
     registerComparisonQueryProviders(
       site,
       createComparisonRuntime({ env, siteId: "site-a" }),
     );
+    registerExploreProviders(site, { env, siteId: "site-a" });
     const team = createD1TeamProviderRegistry({ env });
     const scoped = Object.entries(FILTER_SCOPE_CAPABILITIES)
       .filter(([, capability]) => capability.kind === "scoped")
       .map(([operation]) => operation);
     expect(scoped).toHaveLength(35);
-    expect(site.resolve("explore")).toBeUndefined();
+    expect(site.resolve("explore")).toBeDefined();
     expect(team.resolve("explore")).toBeUndefined();
     for (const operation of scoped.filter(
-      (name) => !["explore", "team-dashboard"].includes(name),
+      (name) => name !== "team-dashboard",
     )) {
       expect(
         site.resolve(operation as never) ?? team.resolve(operation as never),

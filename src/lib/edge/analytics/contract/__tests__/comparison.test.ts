@@ -7,7 +7,10 @@ import {
   createQueryTime,
   siteQueryContext,
 } from "@/lib/edge/analytics/contract";
-import { executeComparisonBreakdown } from "@/lib/edge/analytics/contract/comparison";
+import {
+  comparisonBreakdownSortKey,
+  executeComparisonBreakdown,
+} from "@/lib/edge/analytics/contract/comparison";
 import {
   comparisonMetricDelta,
   projectComparisonMetrics,
@@ -50,6 +53,31 @@ describe("typed comparison contract", () => {
       viewsPerSession: 2.5,
       events: 20,
     });
+  });
+
+  it("rounds duration per session and rejects non-finite ratio results", () => {
+    const measures = [
+      "avgDurationMs",
+      "bounceRate",
+      "viewsPerSession",
+    ] as const;
+    expect(
+      projectComparisonMetrics(
+        { ...raw(5, 2), totalDurationMs: 5, durationViews: 1, bounces: 1 },
+        measures,
+      ),
+    ).toEqual({ avgDurationMs: 3, bounceRate: 0.5, viewsPerSession: 2.5 });
+
+    expect(
+      projectComparisonMetrics(
+        {
+          ...raw(1e308, 0.25),
+          totalDurationMs: 1e308,
+          bounces: 1e308,
+        },
+        measures,
+      ),
+    ).toEqual({ avgDurationMs: null, bounceRate: null, viewsPerSession: null });
   });
 
   it("uses null for undefined ratios and zero for 0/0 relative change", () => {
@@ -103,6 +131,37 @@ describe("typed comparison contract", () => {
     };
     const result = await executeComparisonBreakdown(query, provider);
     expect(result.value.items.map((item) => item.key)).toEqual(["/a", "/b"]);
+    const next = await executeComparisonBreakdown(
+      query,
+      provider,
+      undefined,
+      comparisonBreakdownSortKey(result.value.items[1]!, query),
+    );
+    expect(next.value.items.map((item) => item.key)).toEqual(["/c"]);
+    for (const direction of ["asc", "desc"] as const) {
+      const relative = {
+        ...query,
+        limit: 1,
+        sort: { by: "change.views.relative", direction },
+      } satisfies ComparisonBreakdownQuery;
+      const keys: string[] = [];
+      let after;
+      for (let i = 0; i < 4; i++) {
+        const result = await executeComparisonBreakdown(
+          relative,
+          provider,
+          undefined,
+          after,
+        );
+        const row = result.value.items[0];
+        if (!row) break;
+        keys.push(row.key);
+        after = comparisonBreakdownSortKey(row, relative);
+      }
+      expect(keys).toEqual(
+        direction === "desc" ? ["/a", "/c", "/b"] : ["/c", "/a", "/b"],
+      );
+    }
   });
 
   it("canonicalizes cache identity independently of JSON key order", async () => {

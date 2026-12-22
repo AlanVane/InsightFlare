@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { isRevenueCurrency } from "@/lib/events/currencies";
 import { FILTER_DSL_MAX_LENGTH } from "@/lib/filter-contract";
 import { analyticsFilterDefinition } from "@/lib/filter-contract/filter-registry";
 import type {
@@ -454,6 +455,13 @@ const comparisonSortV2 = z
   .default({ by: "current.views", direction: "desc" });
 const comparisonBreakdownV2 = z.object({
   limit: z.number().int().min(1).max(200).default(20),
+  page: z
+    .object({
+      limit: z.number().int().min(1).max(200).default(20),
+      cursor: z.string().min(1).max(12_288).nullable().optional(),
+    })
+    .strict()
+    .optional(),
   sort: comparisonSortV2,
 });
 export const SiteComparisonBreakdownV2QueryDtoSchema = comparisonRequestV2(
@@ -516,6 +524,13 @@ export const TeamTimeseriesQueryDtoSchema =
 export const TeamBreakdownQueryDtoSchema =
   TeamAnalyticsQueryBaseDtoSchema.extend({
     limit: z.number().int().min(1).max(200).default(20),
+    page: z
+      .object({
+        limit: z.number().int().min(1).max(200).default(20),
+        cursor: z.string().min(1).max(12_288).nullable().optional(),
+      })
+      .strict()
+      .optional(),
   }).strict();
 
 /** A team-site composite is deliberately distinct from a generic breakdown. */
@@ -533,6 +548,13 @@ export const TeamSitesQueryDtoSchema = TeamAnalyticsQueryBaseDtoSchema.extend({
 export const SiteBreakdownQueryDtoSchema =
   SiteAnalyticsQueryBaseDtoSchema.extend({
     limit: z.number().int().min(1).max(200).default(20),
+    page: z
+      .object({
+        limit: z.number().int().min(1).max(200).default(20),
+        cursor: z.string().min(1).max(12_288).nullable().optional(),
+      })
+      .strict()
+      .optional(),
   }).strict();
 
 export const SiteCrossBreakdownQueryDtoSchema =
@@ -632,9 +654,26 @@ export const SitePerformanceBreakdownQueryDtoSchema =
   SiteAnalyticsQueryBaseDtoSchema.extend({
     metric: z.enum(["ttfb", "fcp", "lcp", "cls", "inp"]).default("lcp"),
     limit: z.number().int().min(1).max(200).default(100),
+    page: z
+      .object({
+        limit: z.number().int().min(1).max(200).default(20),
+        cursor: z.string().min(1).max(12_288).nullable().optional(),
+      })
+      .strict()
+      .optional(),
   }).strict();
 
 export const SiteEventsSummaryQueryDtoSchema = SiteAnalyticsQueryBaseDtoSchema;
+/** Revenue reads trusted system facts only; filters are not accepted. */
+export const SiteRevenueSummaryQueryDtoSchema = z
+  .object({
+    timeRange: AnalyticsTimeRangeInputDtoSchema,
+    currency: z
+      .string()
+      .refine(isRevenueCurrency, "Expected a supported ISO 4217 currency code")
+      .optional(),
+  })
+  .strict();
 export const SiteEventsTimeseriesQueryDtoSchema =
   SiteAnalyticsQueryBaseDtoSchema.extend({
     interval: z.enum(["minute", "hour", "day", "week", "month"]),
@@ -878,6 +917,9 @@ export type TeamTimeseriesQueryDto = z.infer<
   typeof TeamTimeseriesQueryDtoSchema
 >;
 export type TeamBreakdownQueryDto = z.infer<typeof TeamBreakdownQueryDtoSchema>;
+export type TeamBreakdownQueryDtoInput = z.input<
+  typeof TeamBreakdownQueryDtoSchema
+>;
 export type TeamSitesQueryDto = z.infer<typeof TeamSitesQueryDtoSchema>;
 export type TeamSitesQueryDtoInput = z.input<typeof TeamSitesQueryDtoSchema>;
 export type SiteBreakdownQueryDto = z.infer<typeof SiteBreakdownQueryDtoSchema>;
@@ -944,6 +986,9 @@ export type SitePerformanceBreakdownQueryDto = z.infer<
 >;
 export type SitePerformanceBreakdownQueryDtoInput = z.input<
   typeof SitePerformanceBreakdownQueryDtoSchema
+>;
+export type SiteRevenueSummaryQueryDto = z.infer<
+  typeof SiteRevenueSummaryQueryDtoSchema
 >;
 export type SiteEventsSummaryQueryDto = z.infer<
   typeof SiteEventsSummaryQueryDtoSchema

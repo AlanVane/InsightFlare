@@ -19,7 +19,7 @@ const bundle = await build({
 import {exchange} from "./src/lib/oauth/core";
 import {UserOAuthStore} from "./src/lib/oauth/user-store";
 import {UserGrantService} from "./src/lib/oauth/user-grants";
-import {publicMetadataEnabled} from "./src/lib/oauth/cimd";
+import {publicMetadataEnabled,verifiedClient} from "./src/lib/oauth/cimd";
 import {createDatabaseRuntime} from "./src/lib/db/d1-runtime";
 export default {async fetch(request,env){
 const db=createDatabaseRuntime(env.DB);
@@ -28,6 +28,21 @@ const input=await request.json();
 try {
 const service=new UserGrantService(db,"https://example.org","smoke");
 if(input.kind==="runtimeFlags")return Response.json({publicMetadata:publicMetadataEnabled()});
+if(input.kind==="cimdRedirectCompatibility"){
+ const original=globalThis.fetch;
+ const id="https://claude.ai/oauth/mcp-oauth-client-metadata";
+ let mode=null;
+ globalThis.fetch=async(url,init)=>{
+  // Exercise the actual workerd Request constructor with production compatibility flags.
+  const req=new Request(url,init);
+  mode=req.redirect;
+  if(input.redirect)return new Response(null,{status:302,headers:{Location:"https://example.org/"}});
+  return Response.json({client_id:id,redirect_uris:["https://claude.ai/api/mcp/auth_callback"],token_endpoint_auth_method:"none",grant_types:["authorization_code","refresh_token"],response_types:["code"]},{headers:{"cache-control":"no-store"}});
+ };
+ try{const client=await verifiedClient(id);return Response.json({mode,accepted:!!client});}
+ catch{return Response.json({mode,accepted:false});}
+ finally{globalThis.fetch=original;}
+}
 if(input.kind==="consent")return Response.json(await service.consent(input.user,input.session,input.handle,input.selection));
 if(input.kind==="edit")return Response.json(await service.edit(input.user,input.edit));
 if(input.kind==="measure"){
@@ -97,6 +112,7 @@ ${readFileSync("migrations/0054_oauth_login_requests.sql", "utf8")}
 ${readFileSync("migrations/0055_oauth_team_scope.sql", "utf8")}
 ${readFileSync("migrations/0056_oauth_client_bindings.sql", "utf8")}
 ${readFileSync("migrations/0057_oauth_user_grants.sql", "utf8")}
+${readFileSync("migrations/0061_oauth_dynamic_authorization.sql", "utf8")}
 INSERT INTO oauth_clients(id,name,redirects,registration,expires_at) VALUES('c','Client','[]','manual',unixepoch()+10000);`;
   await db.batch(
     sql
@@ -110,6 +126,14 @@ INSERT INTO oauth_clients(id,name,redirects,registration,expires_at) VALUES('c',
     resource,
   });
   assert.equal((await invoke({ kind: "runtimeFlags" })).publicMetadata, true);
+  assert.deepEqual(await invoke({ kind: "cimdRedirectCompatibility" }), {
+    mode: "manual",
+    accepted: true,
+  });
+  assert.deepEqual(
+    await invoke({ kind: "cimdRedirectCompatibility", redirect: true }),
+    { mode: "manual", accepted: false },
+  );
   await run(
     "UPDATE oauth_clients SET redirects=? WHERE id='c'",
     JSON.stringify(["https://client.org/"]),
@@ -174,12 +198,46 @@ INSERT INTO oauth_clients(id,name,redirects,registration,expires_at) VALUES('c',
     (await invoke(edit([], 2, false, "all"))).status,
     "confirmation_required",
   );
-  assert.equal((await invoke(edit([], 2, true, "all"))).reconnect, true);
-  assert.equal(await invoke(access(consentToken)), null);
+  const restored = await invoke(edit([], 2, true, "all"));
+  assert.equal(restored.reconnect, false);
+  assert.deepEqual((await invoke(access(consentToken))).siteIds.sort(), [
+    "s",
+    "s2",
+  ]);
+  const pending = await invoke({
+    ...edit([], 3, true, "all"),
+    edit: {
+      ...edit([], 3, true, "all").edit,
+      scope: "analytics:read analysis:read",
+    },
+  });
+  assert.equal(pending.status, "invalid");
+  await run(
+    "UPDATE oauth_clients SET allowed_scope='analytics:read analysis:read' WHERE id='c'",
+  );
+  const increased = edit([], 3, true, "all");
+  increased.edit.scope = "analytics:read analysis:read";
+  const saved = await invoke(increased);
+  assert.equal(saved.reconnect, false);
+  assert.deepEqual((await invoke(access(consentToken))).scopes, [
+    "analytics:read",
+    "analysis:read",
+  ]);
+  assert.equal(
+    (
+      await invoke({
+        kind: "refresh",
+        clientId: "c",
+        resource,
+        token: consentToken.refresh_token,
+      })
+    ).scope,
+    "insightflare:access",
+  );
   await run("DELETE FROM oauth_grants WHERE id=?", winning.grantId);
   await run("DELETE FROM sites WHERE id='s2'");
   console.log(
-    "Workers public metadata flag, concurrent consent, concurrent edit, scope expansion and token invalidation passed",
+    "Workers public metadata flag, concurrent consent, concurrent edit, dynamic restoration and manual scope ceiling passed",
   );
   async function issue() {
     const id = random(),

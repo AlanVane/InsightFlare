@@ -148,11 +148,13 @@
   "openapiGuidance": {
     "sourceOfTruth": "OpenAPI is the authoritative contract for every operation. Do not infer request fields, response fields, enum values, scopes, pagination, or errors from this manifest.",
     "readingRules": [
-      "Fetch OpenAPI before the first API call in a session and use its server URL.",
+      "Prefer the instance operation index and the selected operation document; use the full OpenAPI document as a compatible fallback. Obtain the server URL from the contract.",
       "Resolve only the operationIds relevant to the current task instead of reading the entire document for every request.",
       "Before each call, read the selected operation's security, parameters, request body, examples, success response, error responses, and extension fields.",
       "Use only fields and values permitted by the selected operation. Never invent undocumented parameters or response fields."
-    ]
+    ],
+    "operationIndex": "/.well-known/api-operations.json",
+    "operationSchema": "/.well-known/api-operations/{operationId}.json"
   },
   "discovery": {
     "sessionInitialization": [
@@ -229,7 +231,9 @@
         "core.team.get"
       ],
       "operations": [
-        "core.team.usage"
+        "core.team.usage",
+        "core.team.dashboards.list",
+        "core.team.dashboards.get"
       ],
       "decisionBranches": [
         "If the token lacks the required scope, explain the missing permission."
@@ -254,6 +258,31 @@
         "Use sites.list first when the user has not named an accessible site."
       ],
       "result": "Report the matching sites and the selected site context."
+    },
+    {
+      "id": "project_inventory_and_management",
+      "intent": "List, inspect, create, update or delete Web projects.",
+      "scope": "site",
+      "requiredContext": [
+        "project identifier for existing project mutations"
+      ],
+      "preparation": [
+        "core.token.get"
+      ],
+      "operations": [
+        "projects.list",
+        "projects.get",
+        "projects.create",
+        "projects.update",
+        "projects.delete"
+      ],
+      "decisionBranches": [
+        "Use projects.list for project type and private slug. A null domain means historical data needs repair. The ID is the existing site identity.",
+        "For mutations inspect current state when available and require explicit user confirmation. Use a whole-team API key with site:write to create projects; never expose or modify inaccessible projects.",
+        "Only Web can be created: supply a valid domain, omit type or use web. Type cannot be changed and domain cannot be cleared. The private slug is independent of the domain and public sharing slug."
+      ],
+      "result": "Report the project identity, type, domain, slug and actual outcome. A missing domain must be repaired before using browser scripts.",
+      "requiresConfirmation": true
     },
     {
       "id": "site_traffic_overview",
@@ -349,11 +378,13 @@
       ],
       "operations": [
         "site.analytics.breakdown",
-        "site.analytics.crossBreakdown"
+        "site.analytics.crossBreakdown",
+        "site.analytics.explore"
       ],
       "decisionBranches": [
         "Validate dimensions against the selected analytics schema.",
-        "Use cross-breakdown when the question requires two dimensions."
+        "Use cross-breakdown when the question requires two dimensions.",
+        "Use site.analytics.explore with source=visit for custom measures and dimensions; read its operation schema first and preserve per-group distinct counts and ratios."
       ],
       "result": "Report ranked segments, selected metrics, filters, and the portion of traffic represented."
     },
@@ -430,6 +461,7 @@
         "site.analytics.schema"
       ],
       "operations": [
+        "site.analytics.explore",
         "site.analytics.eventsSummary",
         "site.analytics.eventsTimeseries",
         "site.analytics.eventsSearch",
@@ -437,9 +469,30 @@
         "site.analytics.journeyEventDetail"
       ],
       "decisionBranches": [
-        "Use summary and timeseries for aggregate questions; use search and detail only when record-level investigation is requested."
+        "Use summary and timeseries for aggregate questions; use search and detail only when record-level investigation is requested.",
+        "Use Explore for identity-specific or custom aggregates. Preserve observed eventKey values; Explore normalizes tagged targets. Choose Event or linked Visit grain and do not merge ordinary and system identities sharing a label. Use the selected operation schema to validate field and payload access."
       ],
       "result": "Report event metrics, trend, selected event context, and any pagination limitation."
+    },
+    {
+      "id": "revenue_analysis",
+      "intent": "Report revenue, refunds, net revenue, orders, average order value, and refund rate from trusted purchase and refund events.",
+      "scope": "site",
+      "requiredContext": [
+        "site identifier",
+        "time range when not using the default",
+        "currency when the user asks about one currency"
+      ],
+      "preparation": [
+        "site.analytics.schema"
+      ],
+      "operations": [
+        "site.analytics.revenueSummary"
+      ],
+      "decisionBranches": [
+        "Report each currency separately and never add or convert amounts across currencies; mention non-zero diagnostics such as unmatched or over-refunded orders."
+      ],
+      "result": "Report per-currency amounts formatted with the currency exponent, the order count, and any data-quality diagnostics."
     },
     {
       "id": "event_schema_exploration",
@@ -728,5 +781,6 @@
     "rateLimit": "For rate limits, follow any documented retry guidance and use bounded retries.",
     "serviceFailure": "For retryable service failures, use bounded retries; otherwise report the service response and request identifier when available.",
     "unsupported": "If the capability, field, filter, or operation is absent from runtime discovery or OpenAPI, say it is unsupported rather than guessing a substitute."
-  }
+  },
+  "skillIndex": "/.well-known/skills/index.json"
 }

@@ -82,7 +82,6 @@ export const Route = createFileRoute("/$locale/app/integrations")({
 interface Grant {
   access: Selection["access"];
   revision: number;
-  needsReconnect?: boolean;
   site_count: number;
   team_count: number;
   site_name: string | null;
@@ -128,7 +127,7 @@ function demoSummary(access: Selection["access"]) {
 function examples() {
   const now = Math.floor(Date.now() / 1000);
   const samples = [
-    ["ChatGPT", "chatgpt.com", "analysis:read analysis:write analysis:delete"],
+    ["ChatGPT", "chatgpt.com", "analysis:read analysis:write"],
     ["Claude Code", "localhost", "analytics_detail:read journey:read"],
     ["Codex", "localhost", "analysis:read"],
     ["Claude", "claude.ai", ""],
@@ -145,6 +144,7 @@ function examples() {
         : i === 1
           ? { mode: "teams", ids: [demoTeams[0].id] }
           : { mode: "sites", ids: sites.map((s) => s.id) };
+    const scope = [baseScope, extra].filter(Boolean).join(" ");
     return {
       id: String(i),
       name,
@@ -168,8 +168,8 @@ function examples() {
       ...demoSummary(access),
       revision: 1,
       access,
-      resource: i === 4 ? "https://demo.insightflare.net/api/v1" : demoUrl,
-      scope: [baseScope, extra].filter(Boolean).join(" "),
+      resource: demoUrl,
+      scope,
       active: Number(i < 3 || i === 4),
       revoked: Number(i === 5),
       created_at: now - (i + 2) * 86400,
@@ -251,16 +251,19 @@ function Management({
     next.searchParams.delete("tab");
     pushUrlWithoutNavigation(next.href);
   };
-  const [detail, open] = useState("");
+  const [detail, setDetail] = useState<{
+    grant: Grant;
+    open: boolean;
+    session: number;
+  } | null>(null);
   const [search, setSearch] = useState("");
   const [filters, setFilters] = useState({
     q: "",
     team: "",
     status: "",
-    resourceType: "",
     offset: 0,
   });
-  const { q, team, status, offset, resourceType } = filters;
+  const { q, team, status, offset } = filters;
   useEffect(() => {
     const id = setTimeout(
       () =>
@@ -289,7 +292,6 @@ function Management({
         q,
         team,
         status,
-        resourceType,
       });
       const response = await fetch(endpoint + "?" + params, {
         signal,
@@ -320,10 +322,6 @@ function Management({
                           )),
                     )) &&
                   (!status || Boolean(g.active) === (status === "active")) &&
-                  (!resourceType ||
-                    g.resource.endsWith(
-                      resourceType === "api" ? "/api/v1" : "/mcp",
-                    )) &&
                   g.name.toLowerCase().includes(q.toLowerCase()),
               ),
         next: null,
@@ -337,7 +335,22 @@ function Management({
       : Boolean(
           currentUrl && new URL(data.url).origin !== new URL(currentUrl).origin,
         ));
-  const selected = data?.grants.find((g) => g.id === detail);
+  const selected = detail
+    ? (data?.grants.find((g) => g.id === detail.grant.id) ?? detail.grant)
+    : null;
+  function open(id: string) {
+    if (!id) {
+      setDetail((previous) => (previous ? { ...previous, open: false } : null));
+      return;
+    }
+    const grant = data?.grants.find((item) => item.id === id);
+    if (grant)
+      setDetail((previous) => ({
+        grant,
+        open: true,
+        session: (previous?.session ?? 0) + 1,
+      }));
+  }
   async function save(change: Change) {
     if (!selected) throw Error();
     if (demo) setRows(changeExample(rows, selected, change));
@@ -353,7 +366,7 @@ function Management({
     toast.success(t.revoked);
   }
   const options = demo ? demoTeams : root.teams;
-  const filtered = q || status || team || resourceType || offset;
+  const filtered = q || status || team || offset;
   const hint = failed
     ? t.unavailable
     : mismatch
@@ -363,7 +376,7 @@ function Management({
         : t.addressHint;
   const reset = () => {
     setSearch("");
-    setFilters({ team: "", status: "", resourceType: "", q: "", offset: 0 });
+    setFilters({ team: "", status: "", q: "", offset: 0 });
   };
   return (
     <div className="space-y-4">
@@ -433,22 +446,6 @@ function Management({
                         setFilters({
                           ...filters,
                           team: v === "*" ? "" : v,
-                          offset: 0,
-                        })
-                      }
-                    />
-                    <Picker
-                      label={t.allResources}
-                      value={resourceType || "*"}
-                      options={[
-                        { id: "*", name: t.allResources },
-                        { id: "mcp", name: "MCP" },
-                        { id: "api", name: "REST API" },
-                      ]}
-                      change={(v) =>
-                        setFilters({
-                          ...filters,
-                          resourceType: v === "*" ? "" : v,
                           offset: 0,
                         })
                       }
@@ -617,10 +614,7 @@ function Management({
                                   </div>
                                 </TableCell>
                                 <TableCell className="hidden md:table-cell">
-                                  {g.resource.endsWith("/mcp")
-                                    ? "MCP"
-                                    : "REST API"}{" "}
-                                  · {access}
+                                  MCP · {access}
                                 </TableCell>
                                 <TableCell className="hidden text-muted-foreground lg:table-cell">
                                   {g.last_used_at
@@ -695,9 +689,10 @@ function Management({
           )}
         </AutoTransition>
       </AutoResizer>
-      {selected ? (
+      {selected && detail ? (
         <UserGrantDialog
-          key={selected.id}
+          key={detail.session}
+          open={detail.open}
           id={selected.id}
           name={selected.name}
           clientType={selected.clientType}
@@ -724,14 +719,13 @@ function Management({
                   createdAt: selected.created_at,
                   lastUsedAt: selected.last_used_at,
                   expiresAt: selected.expires_at,
-                  allowedScopes: selected.resource.endsWith("/api/v1")
-                    ? ["analytics:read", "analysis:read"]
-                    : supported,
+                  allowedScopes: supported,
                   systemAdmin: true,
+                  authorizationModel: "dynamic",
                 }
               : undefined
           }
-          onDemoSave={(value, revision, expand) =>
+          onDemoSave={(value, revision) =>
             setRows((prev) =>
               prev.map((g) =>
                 g.id !== selected.id
@@ -741,8 +735,6 @@ function Management({
                       scope: value.scope,
                       access: value.access,
                       revision,
-                      needsReconnect: expand || g.needsReconnect,
-                      active: expand ? 0 : g.active,
                       ...demoSummary(value.access),
                     },
               ),

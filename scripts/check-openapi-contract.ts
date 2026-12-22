@@ -232,8 +232,34 @@ for (const [path, pathItem] of Object.entries(openapi.paths ?? {})) {
       if (parameter.name === "queryName") {
         issues.push(`${key} has forbidden queryName parameter`);
       }
-      if (parameter.name === "Idempotency-Key") {
-        issues.push(`${key} must not expose Idempotency-Key`);
+      const idempotentCreate =
+        method === "post" &&
+        /^\/api\/v1\/sites\/\{siteId\}\/(goals|funnels)$/.test(path);
+      const conditionalWrite =
+        (method === "patch" && path === "/api/v1/projects/{projectId}") ||
+        (["patch", "delete"].includes(method) &&
+          /^\/api\/v1\/sites\/\{siteId\}\/(goals\/\{goalId\}|funnels\/\{funnelId\})$/.test(
+            path,
+          ));
+      if (
+        parameter.name === "Idempotency-Key" &&
+        (!idempotentCreate ||
+          parameter.in !== "header" ||
+          parameter.required === true)
+      ) {
+        issues.push(
+          `${key} must not expose Idempotency-Key outside an optional Goal/Funnel create header`,
+        );
+      }
+      if (
+        parameter.name === "If-Match" &&
+        (!conditionalWrite ||
+          parameter.in !== "header" ||
+          parameter.required === true)
+      ) {
+        issues.push(
+          `${key} must not expose If-Match outside an optional Project/Goal/Funnel conditional write header`,
+        );
       }
     }
 

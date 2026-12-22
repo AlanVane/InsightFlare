@@ -215,6 +215,17 @@ function queryParameters(
                   },
                 ]
               : []),
+            ...(pageProperties.search
+              ? [
+                  {
+                    name: "search",
+                    in: "query",
+                    required: false,
+                    schema: clone(pageProperties.search),
+                    description: "Search project name, domain or private slug.",
+                  },
+                ]
+              : []),
           ];
         }
       }
@@ -264,7 +275,8 @@ function tagForOperation(operationId: string): string {
   if (operationId.startsWith("core.team")) return "Team";
   if (operationId.startsWith("core.")) return "Discovery";
   if (operationId === "batch") return "Batch";
-  if (operationId.startsWith("sites.")) return "Sites";
+  if (operationId.startsWith("sites.") || operationId.startsWith("projects."))
+    return "Sites";
   if (operationId.startsWith("settings.")) return "Settings";
   if (operationId.startsWith("funnels.")) return "Funnels";
   return "Sites";
@@ -282,6 +294,7 @@ function successStatus(method: string, operationId: string): string {
   if (method === "DELETE") return "204";
   if (
     operationId === "sites.create" ||
+    operationId === "projects.create" ||
     operationId === "funnels.create" ||
     operationId === "annotations.create"
   ) {
@@ -395,6 +408,33 @@ export function buildApiV1OpenApiPaths(): ApiV1OpenApiPaths {
             doc,
             aliases,
           );
+    const analysisResource =
+      /^(goals|funnels)\.(get|create|update|delete)$/.test(operationId);
+    const versionedResource =
+      analysisResource || /^projects\.(get|create|update)$/.test(operationId);
+    if (analysisResource && route.method === "POST") {
+      parameters.push({
+        name: "Idempotency-Key",
+        in: "header",
+        required: false,
+        description:
+          "Reuse an 8–128 character key to retry the same creation with the same API key and site. Reusing it for a different definition is rejected.",
+        schema: { type: "string", minLength: 8, maxLength: 128 },
+      });
+    }
+    if (
+      versionedResource &&
+      (route.method === "PATCH" || route.method === "DELETE")
+    ) {
+      parameters.push({
+        name: "If-Match",
+        in: "header",
+        required: false,
+        description:
+          "Pass the quoted ETag from the latest resource response. A stale version returns HTTP 412; omission retains unconditional writes.",
+        schema: { type: "string" },
+      });
+    }
     const bodySchema = requestSchema
       ? describeProperties(
           schemaWithoutPathParameters(route.path, requestSchema, aliases),
@@ -430,6 +470,15 @@ export function buildApiV1OpenApiPaths(): ApiV1OpenApiPaths {
             : {
                 description: "Successful response.",
                 headers: {
+                  ...(versionedResource
+                    ? {
+                        ETag: {
+                          description:
+                            "Quoted resource version for conditional writes.",
+                          schema: { type: "string" },
+                        },
+                      }
+                    : {}),
                   "X-Request-Id": {
                     required: true,
                     schema: { type: "string", minLength: 1 },

@@ -1,28 +1,82 @@
 import { z } from "zod";
 
 import { resolveApiV1TimeRange } from "@/lib/api-v1/analytics/time-range";
-import { AnalyticsTimeRangeInputDtoSchema } from "@/lib/api-v1/contract/dto/analytics";
 import {
+  AnalyticsTimeRangeInputDtoSchema,
+  SiteQueryFilterDtoSchema,
+} from "@/lib/api-v1/contract/dto/analytics";
+import {
+  CreateAnnotationBodySchema,
+  CreateFunnelBodySchema,
   CreateGoalBodySchema,
+  CreateSiteInputSchema,
+  UpdateAnnotationBodySchema,
+  UpdateFunnelBodySchema,
   UpdateGoalBodySchema,
+  UpdatePrivacySettingsBodySchema,
+  UpdateSiteBodySchema,
+  UpdateTrackingSettingsBodySchema,
 } from "@/lib/api-v1/contract/resources";
 import {
   createResourceApplicationService,
+  funnelVersion,
   goalVersion,
 } from "@/lib/api-v1/resources/application-service";
+import { BLOCKING_FIELD_IDS } from "@/lib/blocking";
 import { createDatabaseRuntime } from "@/lib/db";
+import {
+  analyticsPageSnapshot,
+  wrapAnalyticsPage,
+} from "@/lib/edge/analytics/application/page-snapshot";
 import { createEdgeSiteAnalyticsRuntime } from "@/lib/edge/analytics/composition";
+import { validateD1FunnelConfigForWrite } from "@/lib/edge/analytics/composition/d1";
 import {
   createQueryTime,
+  funnelSemanticFingerprint,
+  type JourneyAnalysisContext,
+  parseFunnelStepFilter,
   siteQueryContext,
   validateGoalConfigForWrite,
 } from "@/lib/edge/analytics/contract";
+import { eventTargetFromKey } from "@/lib/edge/analytics/contract/event-identity";
+import { assertAnalyticsFilterAccess } from "@/lib/edge/analytics/contract/filter-access";
+import { isReportingTimeZone } from "@/lib/edge/analytics/contract/helpers";
+import { reportWindow } from "@/lib/edge/performance-report/ae";
 import { collectScheduledTaskPerformance } from "@/lib/edge/performance-report/tasks";
+import { SCHEDULED_TASKS } from "@/lib/edge/scheduled-tasks/registry";
 import type { Env } from "@/lib/edge/types";
+import type { FilterDocument } from "@/lib/filter-contract/filters";
+import {
+  decodePageCursor,
+  encodePageCursor,
+  paginationBinding,
+} from "@/lib/pagination";
+import {
+  previewResourceCreate,
+  previewResourceUpdate,
+} from "@/lib/resources/mutation/preview";
+import { assertExpectedVersion } from "@/lib/resources/mutation/version";
+
+import { runAnnotation } from "./annotation-resource";
+import { throwMcpAnalyticsError } from "./errors";
+import {
+  createSavedFilterSchema,
+  runSavedFilter,
+  updateSavedFilterSchema,
+} from "./saved-filter-resource";
 
 const id = z.string().min(1).max(120);
 export const subject = z.strictObject({ type: z.literal("site"), id });
-const goal = { subject, type: z.literal("goal") };
+export const resourceSubject = z.discriminatedUnion("type", [
+  subject,
+  z.strictObject({ type: z.literal("team"), id }),
+  z.strictObject({ type: z.literal("personal") }),
+]);
+
+const writableResource = {
+  subject: resourceSubject,
+  type: z.enum(["goal", "funnel", "saved_filter", "annotation", "dashboard"]),
+};
 const event = {
   subject,
   type: z.enum(["event", "visitor", "session"]),
@@ -32,21 +86,33 @@ export const extra = {
   get_resource: {
     scope: "analysis:read",
     description:
-      "Read a definition, data or both. Use a site ID matching subject.id for site overview. Data returns goal summary, funnel analysis or overview with the shared filter applied.",
+      "Read a definition, data or both. Use a site ID matching subject.id for site overview or Project definition (type, stable slug and domain; null domain indicates legacy data needing repair). Use includeConfig=true for site management metadata, or tracking_settings for the current tracking configuration. Data returns goal summary, funnel analysis or overview with the shared filter applied.",
     schema: z.strictObject({
-      subject,
-      type: z.enum(["site", "goal", "funnel", "saved_filter"]),
+      subject: resourceSubject,
+      type: z.enum([
+        "site",
+        "project",
+        "tracking_settings",
+        "goal",
+        "funnel",
+        "saved_filter",
+        "annotation",
+        "dashboard",
+      ]),
       id,
       view: z.enum(["definition", "data", "both"]).default("definition"),
       timeRange: AnalyticsTimeRangeInputDtoSchema.optional(),
+      includeConfig: z.boolean().optional(),
+      includeReferences: z.boolean().optional(),
+      cardId: id.optional(),
     }),
   },
   save_resource: {
     scope: "analysis:write",
     description:
-      "Create or update a goal. Use dryRun to validate first. A create requires a unique idempotencyKey on execution. An update requires the current version.",
+      "Create or update a goal, funnel, saved filter, annotation or dashboard. Use dryRun to validate first. A create requires a unique idempotencyKey on execution. An update requires the current version.",
     schema: z.strictObject({
-      ...goal,
+      ...writableResource,
       action: z.enum(["create", "update"]),
       id: id.optional(),
       idempotencyKey: z.string().min(8).max(128).optional(),
@@ -56,15 +122,86 @@ export const extra = {
     }),
   },
   delete_resource: {
-    scope: "analysis:delete",
+    scope: "analysis:write",
     description:
-      "Preview archiving one goal. Repeat with confirmId matching the goal ID and expectedVersion to archive.",
+      "Preview deleting one goal, funnel, saved filter, annotation or dashboard. Repeat with confirmId matching the resource ID and expectedVersion to delete or archive.",
     schema: z.strictObject({
-      ...goal,
+      ...writableResource,
       id,
       confirmId: id.optional(),
       expectedVersion: id.optional(),
     }),
+  },
+  create_site: {
+    scope: "site:write",
+    description:
+      "Create a Web project with a required domain in a fully authorized team. Use dryRun first; execution requires a stable idempotencyKey.",
+    schema: z.strictObject({
+      teamId: id,
+      idempotencyKey: z.string().min(8).max(128).optional(),
+      dryRun: z.boolean().default(true),
+      data: CreateSiteInputSchema,
+    }),
+  },
+  update_site: {
+    scope: "site:write",
+    description:
+      "Update site metadata using the version returned by get_resource(type=site, includeConfig=true).",
+    schema: z.strictObject({
+      subject,
+      id,
+      expectedVersion: id,
+      dryRun: z.boolean().default(true),
+      data: UpdateSiteBodySchema,
+    }),
+  },
+  update_site_settings: {
+    scope: "tracking:write",
+    description:
+      "Update tracking, privacy or blocking rules with the current version returned by get_resource(type=tracking_settings). KV version checks are best-effort, not atomic CAS.",
+    schema: z.discriminatedUnion("type", [
+      z.strictObject({
+        subject,
+        id,
+        expectedVersion: id,
+        dryRun: z.boolean().default(true),
+        type: z.literal("tracking"),
+        data: UpdateTrackingSettingsBodySchema,
+      }),
+      z.strictObject({
+        subject,
+        id,
+        expectedVersion: id,
+        dryRun: z.boolean().default(true),
+        type: z.literal("privacy"),
+        data: UpdatePrivacySettingsBodySchema,
+      }),
+      z.strictObject({
+        subject,
+        id,
+        expectedVersion: id,
+        dryRun: z.boolean().default(true),
+        type: z.literal("blocking"),
+        data: z
+          .partialRecord(
+            z.enum(BLOCKING_FIELD_IDS),
+            z.array(z.string().max(1024)).max(200),
+          )
+          .refine((value) => Object.keys(value).length > 0),
+      }),
+    ]),
+  },
+  get_tracking_setup: {
+    scope: "tracking:read",
+    description:
+      "Get the supported tracking script and installation information for an authorized site.",
+    schema: z.strictObject({ subject }),
+  },
+  verify_tracking: {
+    scope: "tracking:read",
+    description:
+      "Read tracking configuration status and recent aggregate evidence. Does not send test traffic or verify client code.",
+    schema: z.strictObject({ subject }),
   },
   search_records: {
     scope: "analytics_detail:read",
@@ -72,6 +209,21 @@ export const extra = {
       "List events for up to seven days. With journey:read list visitors, sessions or related events using relatedTo.",
     schema: z.strictObject({
       ...event,
+      filter: SiteQueryFilterDtoSchema.optional(),
+      eventKey: z
+        .string()
+        .min(1)
+        .max(132)
+        .refine((key) => eventTargetFromKey(key) !== null)
+        .optional(),
+      includeRelated: z.boolean().optional(),
+      funnelStage: z
+        .strictObject({
+          funnelId: id,
+          stepId: z.string().min(1).max(128),
+          outcome: z.enum(["reached", "unconverted_in_range"]),
+        })
+        .optional(),
       relatedTo: z
         .strictObject({ type: z.enum(["visitor", "session"]), id })
         .optional(),
@@ -87,12 +239,28 @@ export const extra = {
     scope: "analytics_detail:read",
     description:
       "Read one event, or a visitor or session summary with journey:read. Excludes location, name, URLs and payload.",
-    schema: z.strictObject({ ...event, id }),
+    schema: z.strictObject({
+      ...event,
+      id,
+      includeRelated: z.boolean().optional(),
+    }),
   },
   query_system: {
     scope: "system:read",
-    description: "Summarize system task performance for the reporting window.",
-    schema: z.strictObject({ type: z.literal("tasks") }),
+    description:
+      "Summarize system task performance, or list recent system task runs to discover IDs for get_system_detail.",
+    schema: z.discriminatedUnion("type", [
+      z.strictObject({ type: z.literal("tasks") }),
+      z.strictObject({
+        type: z.literal("task_runs"),
+        taskKey: id.optional(),
+        status: z
+          .enum(["running", "success", "partial", "failed", "skipped"])
+          .optional(),
+        limit: z.number().int().min(1).max(100).default(20),
+        cursor: z.string().max(12288).optional(),
+      }),
+    ]),
   },
   get_system_detail: {
     scope: "system:read",
@@ -101,24 +269,64 @@ export const extra = {
     schema: z.strictObject({ type: z.literal("task_run"), id }),
   },
 };
+export function goalWriteSchemas() {
+  return {
+    create: z.toJSONSchema(CreateGoalBodySchema, { io: "input" }),
+    update: z.toJSONSchema(UpdateGoalBodySchema, { io: "input" }),
+    annotation: {
+      create: z.toJSONSchema(CreateAnnotationBodySchema, { io: "input" }),
+      update: z.toJSONSchema(UpdateAnnotationBodySchema, { io: "input" }),
+    },
+    saved_filter: {
+      create: z.toJSONSchema(createSavedFilterSchema, { io: "input" }),
+      update: z.toJSONSchema(updateSavedFilterSchema, { io: "input" }),
+    },
+    funnel: {
+      create: z.toJSONSchema(CreateFunnelBodySchema, { io: "input" }),
+      update: z.toJSONSchema(UpdateFunnelBodySchema, { io: "input" }),
+    },
+  };
+}
 export function requiredScopes(scope: string) {
   return [
-    "analytics:read",
-    ...(scope === "journey:read" ? ["analytics_detail:read"] : []),
-    ...(["analysis:write", "analysis:delete"].includes(scope)
-      ? ["analysis:read"]
-      : []),
-    scope,
+    ...new Set([
+      "analytics:read",
+      ...(scope === "journey:read" ? ["analytics_detail:read"] : []),
+      ...(scope === "analysis:write" ? ["analysis:read"] : []),
+      ...(scope === "site:write" ? ["site:read"] : []),
+      ...(scope === "tracking:write" ? ["tracking:read"] : []),
+      scope,
+    ]),
   ];
 }
 export type Extra = keyof typeof extra;
+export function resourceOperationScope(name: Extra, args: unknown): string {
+  const input = args as {
+    type?: unknown;
+    includeConfig?: unknown;
+    funnelStage?: unknown;
+  } | null;
+  if (name === "search_records" && input?.funnelStage !== undefined)
+    return "analysis:read";
+  if (name === "get_resource") {
+    if (input?.type === "tracking_settings") return "tracking:read";
+    if (input?.type === "site" && input.includeConfig === true)
+      return "site:read";
+  }
+  return extra[name].scope;
+}
+
 export function canUse(
   name: Extra,
   principal: { kind: string; scopes: readonly string[] },
 ) {
   return (
     (principal.kind === "oauth" || name === "get_resource") &&
-    principal.scopes.includes(extra[name].scope)
+    (principal.scopes.includes(extra[name].scope) ||
+      (principal.kind === "oauth" &&
+        name === "get_resource" &&
+        (principal.scopes.includes("site:read") ||
+          principal.scopes.includes("tracking:read"))))
   );
 }
 export async function runExtra(
@@ -131,36 +339,242 @@ export async function runExtra(
   now: number,
   grantId?: string,
   scopes: readonly string[] = [],
+  actorUserId?: string,
+  keyId?: string,
+  resolveRecordFilters?: (
+    siteId: string,
+    filter: z.infer<typeof SiteQueryFilterDtoSchema>,
+    signal: AbortSignal,
+  ) => Promise<FilterDocument>,
 ) {
   if (name === "query_system") {
-    extra.query_system.schema.parse(args);
+    const input = extra.query_system.schema.parse(args);
+    if (input.type === "task_runs") {
+      const binding = await paginationBinding([
+        "mcp-system-runs-v1",
+        grantId,
+        input.taskKey,
+        input.status,
+      ]);
+      const cursor = await decodePageCursor(
+        env,
+        binding,
+        input.cursor,
+        "task-runs",
+        (value) => {
+          if (!value || typeof value !== "object") return null;
+          const key = value as Record<string, unknown>;
+          return typeof key.id === "string" &&
+            typeof key.startedAt === "number" &&
+            Number.isSafeInteger(key.startedAt)
+            ? { id: key.id, startedAt: key.startedAt }
+            : null;
+        },
+      );
+      const { results } = await createDatabaseRuntime(env.DB).all<{
+        id: string;
+        started_at_ms: number;
+      }>({
+        sql: "SELECT id,task_key,status,started_at_ms,finished_at_ms,duration_ms FROM scheduled_task_runs WHERE scope_type='system' AND (? IS NULL OR task_key=?) AND (? IS NULL OR status=?) AND (? IS NULL OR started_at_ms<? OR (started_at_ms=? AND id>?)) ORDER BY started_at_ms DESC,id ASC LIMIT ?",
+        bindings: [
+          input.taskKey ?? null,
+          input.taskKey ?? null,
+          input.status ?? null,
+          input.status ?? null,
+          cursor?.startedAt ?? null,
+          cursor?.startedAt ?? null,
+          cursor?.startedAt ?? null,
+          cursor?.id ?? "",
+          input.limit + 1,
+        ],
+      });
+      const items = results.slice(0, input.limit);
+      const last = items.at(-1);
+      const hasMore = results.length > input.limit;
+      return {
+        data: items,
+        pagination: {
+          limit: input.limit,
+          returned: items.length,
+          hasMore,
+          nextCursor:
+            hasMore && last
+              ? await encodePageCursor(env, binding, {
+                  id: last.id,
+                  startedAt: last.started_at_ms,
+                })
+              : null,
+        },
+      };
+    }
     const data = await collectScheduledTaskPerformance(env, now);
     if (data.status === "failed") throw Error("unavailable");
-    return { data };
+    const { from, to } = reportWindow(now);
+    const { results } = await createDatabaseRuntime(env.DB).all<{
+      taskKey: string;
+      status: string;
+      runs: number;
+    }>({
+      sql: "SELECT task_key AS taskKey,status,COUNT(*) AS runs FROM scheduled_task_runs WHERE scope_type='system' AND started_at_ms >= ? AND started_at_ms < ? GROUP BY task_key,status",
+      bindings: [from, to],
+    });
+    return {
+      data: {
+        ...data,
+        window: { fromMs: from, toExclusiveMs: to, timeZone: "UTC" },
+        configuredTasks: SCHEDULED_TASKS.map((task) => {
+          const runs = results
+            .filter((row) => row.taskKey === task.key)
+            .map(({ status, runs }) => ({ status, runs }));
+          return {
+            taskKey: task.key,
+            schedule: task.schedule,
+            observations: runs.length ? "recorded" : "no_runs_in_window",
+            runs,
+          };
+        }),
+      },
+    };
   }
   if (name === "get_system_detail") {
     const { id } = extra.get_system_detail.schema.parse(args);
     const data = await createDatabaseRuntime(env.DB).first({
-      sql: "SELECT id,task_key,status,started_at_ms,finished_at_ms,duration_ms FROM scheduled_task_runs WHERE id=? AND scope_type='system'",
+      sql: `SELECT id,task_key,status,started_at_ms,finished_at_ms,duration_ms,
+        CASE WHEN status NOT IN ('failed','partial','skipped') THEN NULL
+          WHEN error_name = 'StaleRun' THEN 'stale_run'
+          WHEN error_name = 'TimeoutError' THEN 'timeout'
+          ELSE 'not_reported'
+        END AS reason_category
+        FROM scheduled_task_runs WHERE id=? AND scope_type='system'`,
       bindings: [id],
     });
     if (!data) throw Error("unavailable");
     return { data };
   }
+  // Management reads require the user-scoped dispatcher and a resolved site.
+  if (
+    name === "get_tracking_setup" ||
+    name === "verify_tracking" ||
+    name === "create_site" ||
+    name === "update_site" ||
+    name === "update_site_settings"
+  )
+    throw Error("denied");
   const parsed = extra[name].schema.parse(args);
+  if (
+    parsed.type === "tracking_settings" ||
+    (name === "get_resource" &&
+      parsed.type === "site" &&
+      "includeConfig" in parsed &&
+      parsed.includeConfig === true)
+  )
+    throw Error("denied");
+  if (parsed.subject.type !== "site") throw Error("unsupported_subject");
   const siteId = parsed.subject.id;
   await authorize(siteId);
   if ("timeRange" in parsed && !("view" in parsed)) {
-    const range = resolveApiV1TimeRange(parsed.timeRange, now);
+    const related = "relatedTo" in parsed ? parsed.relatedTo : undefined;
+    const filter = "filter" in parsed ? parsed.filter : undefined;
+    const eventKey = "eventKey" in parsed ? parsed.eventKey : undefined;
+    const includeRelated =
+      "includeRelated" in parsed && parsed.includeRelated === true;
+    if (includeRelated && !scopes.includes("journey:read"))
+      throw Error("denied");
+    if ((filter || eventKey) && (parsed.type !== "event" || related))
+      throw Error("invalid_input");
+    const recordFilter =
+      filter && resolveRecordFilters
+        ? await resolveRecordFilters(siteId, filter, signal)
+        : undefined;
+    if (filter && !recordFilter) throw Error("invalid_filter");
+    const funnelStage =
+      "funnelStage" in parsed ? parsed.funnelStage : undefined;
+    let analysisContext: JourneyAnalysisContext | undefined;
+    if (funnelStage) {
+      if (parsed.type === "event" || related || includeRelated)
+        throw Error("invalid_input");
+      if (
+        !["analysis:read", "journey:read", "analytics_detail:read"].every(
+          (scope) => scopes.includes(scope),
+        )
+      )
+        throw Error("denied");
+      const service = createResourceApplicationService(env, {
+        validateFunnelConfigForStorage: validateD1FunnelConfigForWrite,
+      });
+      const result = await service.execute(
+        { teamId, siteIds: [siteId] },
+        "funnels.get",
+        { siteId, funnelId: funnelStage.funnelId },
+        { signal },
+      );
+      if (!result.ok) throw Error("unavailable");
+      const funnel = result.value;
+      const index = funnel.steps.findIndex(
+        ({ id }) => id === funnelStage.stepId,
+      );
+      if (index < 0 || funnel.progressionScope !== parsed.type)
+        throw Error("invalid_input");
+      if (index === 0 && funnelStage.outcome === "unconverted_in_range")
+        throw Error("invalid_input");
+      try {
+        for (const step of funnel.steps) {
+          assertAnalyticsFilterAccess(parseFunnelStepFilter(step), {
+            kind: actorUserId ? "oauth" : "apiKey",
+            scopes,
+          });
+        }
+      } catch {
+        throw Error("denied");
+      }
+      analysisContext = {
+        type: "funnel",
+        funnelId: funnelStage.funnelId,
+        stepId: funnelStage.stepId,
+        outcome: funnelStage.outcome === "reached" ? "converted" : "dropoff",
+        expectedSemanticFingerprint: await funnelSemanticFingerprint(funnel),
+      };
+    }
+    const requestedPage = "page" in parsed ? parsed.page : undefined;
+    const snapshot = await analyticsPageSnapshot(
+      env,
+      parsed.timeRange,
+      now,
+      requestedPage?.cursor,
+      [
+        "records",
+        teamId,
+        siteId,
+        parsed.type,
+        related,
+        grantId ?? keyId ?? "apiKey",
+        [...scopes].sort(),
+        ...(analysisContext ? [analysisContext] : []),
+        ...(filter || eventKey || includeRelated
+          ? [filter, recordFilter, eventKey, includeRelated]
+          : []),
+      ],
+      "mcp-record-page-v2",
+      true,
+    );
+    if (!isReportingTimeZone(parsed.timeRange.timeZone ?? "UTC"))
+      throw Error("invalid_time_zone");
+    const range = resolveApiV1TimeRange(
+      parsed.timeRange,
+      snapshot.capturedAtMs,
+    );
     if (!range || Date.parse(range.to) - Date.parse(range.from) > 7 * 86400000)
       throw Error("invalid_range");
     const time = createQueryTime(
       Date.parse(range.from),
       Date.parse(range.to),
       range.timeZone,
-      now,
+      snapshot.capturedAtMs,
     );
-    const related = "relatedTo" in parsed ? parsed.relatedTo : undefined;
+    const pageRequest = {
+      limit: requestedPage?.limit ?? 20,
+      cursor: snapshot.cursor,
+    };
     const journey = parsed.type !== "event" || !!related;
     if (journey && !scopes.includes("journey:read")) throw Error("denied");
     const base = siteQueryContext(siteId, "api-v1");
@@ -205,6 +619,7 @@ export async function runExtra(
       }) => ({ visitorId, firstSeenAt, lastSeenAt, sessions, views });
       const session = ({
         sessionId,
+        visitorId,
         startedAt,
         endedAt,
         durationMs,
@@ -212,12 +627,21 @@ export async function runExtra(
         events,
       }: {
         sessionId: string;
+        visitorId: string;
         startedAt: number;
         endedAt: number;
         durationMs: number;
         views: number;
         events: number;
-      }) => ({ sessionId, startedAt, endedAt, durationMs, views, events });
+      }) => ({
+        sessionId,
+        startedAt,
+        endedAt,
+        durationMs,
+        views,
+        events,
+        ...(includeRelated ? { visitorId: visitorId || null } : {}),
+      });
       if ("id" in parsed) {
         if (parsed.type === "visitor") {
           const r = await runtime.execute(
@@ -225,7 +649,8 @@ export async function runExtra(
             { context, time, visitorId: parsed.id },
             execution,
           );
-          if (!r.ok || !r.data) throw Error("unavailable");
+          if (!r.ok) throwMcpAnalyticsError(r.error);
+          if (!r.data) throw Error("unavailable");
           return { data: visitor(r.data.visitor), range };
         }
         const r = await runtime.execute(
@@ -233,16 +658,22 @@ export async function runExtra(
           { context, time, sessionId: parsed.id },
           execution,
         );
-        if (!r.ok || !r.data) throw Error("unavailable");
+        if (!r.ok) throwMcpAnalyticsError(r.error);
+        if (!r.data) throw Error("unavailable");
         return { data: session(r.data.session), range };
       }
-      const query = { context, time, page: parsed.page ?? { limit: 20 } };
+      const query = {
+        context,
+        time,
+        page: pageRequest,
+        ...(analysisContext ? { analysisContext } : {}),
+      };
       if (parsed.type === "visitor" && !related) {
         const r = await runtime.execute("visitors", query, execution);
-        if (!r.ok) throw Error("unavailable");
+        if (!r.ok) throwMcpAnalyticsError(r.error);
         return {
           data: r.data.items.map(visitor),
-          pagination: r.data.pagination,
+          pagination: (await wrapAnalyticsPage(r.data, snapshot)).pagination,
           range,
         };
       }
@@ -254,10 +685,10 @@ export async function runExtra(
               execution,
             )
           : await runtime.execute("sessions", query, execution);
-        if (!r.ok) throw Error("unavailable");
+        if (!r.ok) throwMcpAnalyticsError(r.error);
         return {
           data: r.data.items.map(session),
-          pagination: r.data.pagination,
+          pagination: (await wrapAnalyticsPage(r.data, snapshot)).pagination,
           range,
         };
       }
@@ -274,14 +705,32 @@ export async function runExtra(
               { ...query, sessionId: related.id },
               execution,
             );
-      if (!r.ok) throw Error("unavailable");
+      if (!r.ok) throwMcpAnalyticsError(r.error);
       return {
-        data: r.data.items.map(({ id, kind, occurredAt }) => ({
-          id,
-          kind,
-          occurredAt,
-        })),
-        pagination: r.data.pagination,
+        data: r.data.items.map(
+          ({
+            id,
+            kind,
+            occurredAt,
+            eventType,
+            visitId,
+            sessionId,
+            visitorId,
+          }) => ({
+            id,
+            kind,
+            occurredAt,
+            ...(includeRelated
+              ? {
+                  eventName: eventType,
+                  visitId: visitId || null,
+                  sessionId: sessionId || null,
+                  visitorId: visitorId || null,
+                }
+              : {}),
+          }),
+        ),
+        pagination: (await wrapAnalyticsPage(r.data, snapshot)).pagination,
         range,
       };
     }
@@ -289,34 +738,63 @@ export async function runExtra(
       eventId,
       eventName,
       occurredAt,
+      eventKey: key,
+      sessionId,
+      visitorId,
+      visitId,
     }: {
       eventId: string;
       eventName: string;
       occurredAt: number;
-    }) => ({ eventId, eventName, occurredAt });
+      eventKey: string;
+      sessionId: string;
+      visitorId: string;
+      visitId: string | null;
+    }) => ({
+      eventId,
+      eventName,
+      occurredAt,
+      ...(includeRelated
+        ? {
+            eventKey: key,
+            sessionId: sessionId || null,
+            visitorId: visitorId || null,
+            visitId: visitId || null,
+          }
+        : {}),
+    });
     if ("id" in parsed) {
       const detail = await runtime.execute(
         "event-record-detail",
         { context, time, eventId: parsed.id },
         execution,
       );
-      if (!detail.ok || !detail.data) throw Error("unavailable");
+      if (!detail.ok) throwMcpAnalyticsError(detail.error);
+      if (!detail.data) throw Error("unavailable");
       return { data: redact(detail.data.event), range };
     }
     const page = await runtime.execute(
       "event-records",
-      { context, time, page: parsed.page ?? { limit: 20 } },
+      {
+        context,
+        time,
+        page: pageRequest,
+        ...(eventKey ? { eventKey } : {}),
+        ...(recordFilter ? { filters: recordFilter } : {}),
+      },
       execution,
     );
-    if (!page.ok) throw Error("unavailable");
+    if (!page.ok) throwMcpAnalyticsError(page.error);
     return {
       data: page.data.items.map(redact),
-      pagination: page.data.pagination,
+      pagination: (await wrapAnalyticsPage(page.data, snapshot)).pagination,
       range,
     };
   }
   const context = { teamId, siteIds: [siteId] };
-  const service = createResourceApplicationService(env);
+  const service = createResourceApplicationService(env, {
+    validateFunnelConfigForStorage: validateD1FunnelConfigForWrite,
+  });
   const execution = { signal };
   if (parsed.type === "site") {
     if (parsed.id !== siteId) throw Error("denied");
@@ -330,23 +808,138 @@ export async function runExtra(
     const { id, name, domain, createdAt, updatedAt } = site.value;
     return { data: { id, name, domain, createdAt, updatedAt } };
   }
-  if (parsed.type === "funnel") {
-    const value = await service.execute(
+  if (parsed.type === "project") {
+    if (parsed.id !== siteId) throw Error("denied");
+    const project = await service.execute(
       context,
-      "funnels.get",
-      { siteId, funnelId: parsed.id },
+      "projects.get",
+      { projectId: siteId },
       execution,
     );
-    if (!value.ok) throw Error("unavailable");
-    return { data: value.value };
+    if (!project.ok) throw Error("unavailable");
+    return { data: project.value };
+  }
+  if (parsed.type === "funnel") {
+    if ("action" in parsed && parsed.action === "create") {
+      if (parsed.id || parsed.expectedVersion) throw Error("invalid_input");
+      const data = CreateFunnelBodySchema.parse(parsed.data);
+      try {
+        validateD1FunnelConfigForWrite(data);
+      } catch {
+        throw Error("invalid_input");
+      }
+      if (parsed.dryRun) return previewResourceCreate("funnel", data);
+      if (!parsed.idempotencyKey || !grantId) throw Error("invalid_input");
+      const result = await service.execute(
+        {
+          ...context,
+          funnelCreateKey: JSON.stringify([grantId, parsed.idempotencyKey]),
+          creationPrincipal: { grantId },
+        },
+        "funnels.create",
+        { ...data, siteId },
+        execution,
+      );
+      if (!result.ok)
+        throw Error(
+          result.error.code === "invalid_input"
+            ? "invalid_input"
+            : "unavailable",
+        );
+      return { data: result.value, version: await funnelVersion(result.value) };
+    }
+    if (!parsed.id) throw Error("missing_id");
+    const key = { siteId, funnelId: parsed.id };
+    const current = await service.execute(
+      context,
+      "funnels.get",
+      key,
+      execution,
+    );
+    if (!current.ok) throw Error("unavailable");
+    const version = await funnelVersion(current.value);
+    if (name === "get_resource") return { data: current.value, version };
+    if (name === "delete_resource") {
+      const input = extra.delete_resource.schema.parse(args);
+      if (!input.confirmId)
+        return {
+          preview: true,
+          id: input.id,
+          name: current.value.name,
+          version,
+        };
+      if (input.confirmId !== input.id || input.expectedVersion !== version)
+        throw Error("conflict");
+      const result = await service.execute(
+        { ...context, expectedFunnelVersion: version },
+        "funnels.delete",
+        key,
+        execution,
+      );
+      if (!result.ok) throw Error("conflict");
+      return { archived: true, id: input.id };
+    }
+    const input = extra.save_resource.schema.parse(args);
+    assertExpectedVersion(input.expectedVersion, version);
+    const data = UpdateFunnelBodySchema.parse(input.data);
+    try {
+      validateD1FunnelConfigForWrite({
+        filterDslVersion:
+          data.filterDslVersion ?? current.value.filterDslVersion,
+        progressionScope:
+          data.progressionScope ?? current.value.progressionScope,
+        conversionWindowMs:
+          data.conversionWindowMs !== undefined
+            ? data.conversionWindowMs
+            : current.value.conversionWindowMs,
+        steps: data.steps ?? current.value.steps,
+      });
+    } catch {
+      throw Error("invalid_input");
+    }
+    if (input.dryRun)
+      return previewResourceUpdate("funnel", current.value, data, version);
+    const result = await service.execute(
+      { ...context, expectedFunnelVersion: version },
+      "funnels.update",
+      { ...key, ...data },
+      execution,
+    );
+    if (!result.ok)
+      throw Error(
+        result.error.code === "invalid_input" ? "invalid_input" : "conflict",
+      );
+    return { data: result.value, version: await funnelVersion(result.value) };
+  }
+  if (parsed.type === "annotation") {
+    if (
+      name !== "get_resource" &&
+      name !== "save_resource" &&
+      name !== "delete_resource"
+    )
+      throw Error("invalid_input");
+    return runAnnotation(env, name, parsed, {
+      siteId,
+      actorUserId,
+      grantId,
+      canManage: scopes.includes("analysis:write"),
+    });
   }
   if (parsed.type === "saved_filter") {
-    const data = await createDatabaseRuntime(env.DB).first({
-      sql: "SELECT f.id,f.name,f.filter_dsl,f.filter_dsl_version,f.scope_preference FROM saved_filters f JOIN sites s ON f.site_id=s.id WHERE f.site_id=? AND s.team_id=? AND f.id=? AND f.visibility='team'",
-      bindings: [siteId, teamId, parsed.id],
+    if (
+      name !== "get_resource" &&
+      name !== "save_resource" &&
+      name !== "delete_resource"
+    )
+      throw Error("invalid_input");
+    return runSavedFilter(env, name, parsed, {
+      siteId,
+      teamId,
+      actorUserId,
+      grantId,
+      canManage: scopes.includes("analysis:write"),
+      scopes,
     });
-    if (!data) throw Error("unavailable");
-    return { data };
   }
   if ("action" in parsed && parsed.action === "create") {
     if (parsed.id || parsed.expectedVersion) throw Error("invalid_input");
@@ -355,19 +948,21 @@ export async function runExtra(
       filterDslVersion: 1,
       filterDsl: data.filterDsl,
     });
-    if (parsed.dryRun) return { valid: true, executed: false };
+    if (parsed.dryRun)
+      return previewResourceCreate("goal", { ...data, name: data.name.trim() });
     if (!parsed.idempotencyKey || !grantId) throw Error("invalid_input");
     const result = await service.execute(
       {
         ...context,
         goalCreateKey: JSON.stringify([grantId, parsed.idempotencyKey]),
+        creationPrincipal: { grantId },
       },
       "goals.create",
       { ...data, siteId },
       execution,
     );
     if (!result.ok) throw Error("unavailable");
-    return { data: result.value };
+    return { data: result.value, version: await goalVersion(result.value) };
   }
   if (!parsed.id) throw Error("missing_id");
   const key = { siteId, goalId: parsed.id };
@@ -391,13 +986,24 @@ export async function runExtra(
     return { archived: true, id: input.id };
   }
   const input = extra.save_resource.schema.parse(args);
-  if (input.expectedVersion !== version) throw Error("conflict");
+  assertExpectedVersion(input.expectedVersion, version);
   const data = UpdateGoalBodySchema.parse(input.data);
   validateGoalConfigForWrite({
     filterDslVersion: 1,
     filterDsl: data.filterDsl ?? current.value.filterDsl,
   });
-  if (input.dryRun) return { valid: true, executed: false };
+  if (input.dryRun)
+    return previewResourceUpdate(
+      "goal",
+      current.value,
+      {
+        ...data,
+        ...(data.name !== undefined
+          ? { name: data.name.trim() || current.value.name }
+          : {}),
+      },
+      version,
+    );
   const result = await service.execute(
     { ...context, expectedGoalVersion: version },
     "goals.update",
@@ -405,5 +1011,5 @@ export async function runExtra(
     execution,
   );
   if (!result.ok) throw Error("conflict");
-  return { data: result.value };
+  return { data: result.value, version: await goalVersion(result.value) };
 }

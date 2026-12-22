@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { buildTrafficChannelSqlExpression } from "@/lib/analytics/traffic-channel-rules";
 import type { FilterDocument } from "@/lib/edge/analytics/contract";
 import { EMPTY_FILTER_DOCUMENT } from "@/lib/edge/analytics/contract";
+import { installLegacyEventWriteThrough } from "@/lib/edge/analytics/providers/d1/internal/__tests__/m3-event-fixture";
 import type { QueryWindow } from "@/lib/edge/analytics/providers/d1/internal/core";
 import {
   BROWSER_VERSION_UNKNOWN_TOKEN,
@@ -222,6 +223,7 @@ function createSqliteTrendEnv(): { env: Env; d1: SqliteD1Database } {
       ae_synced_at INTEGER
     );
   `);
+  installLegacyEventWriteThrough(d1.database);
   return {
     env: {
       DB: d1 as unknown as D1Database,
@@ -1228,13 +1230,62 @@ describe("edge query technology D1 mapping", () => {
         totalVisitors: 5,
       });
 
+      // One visitor/session appears in multiple cells and primary groups.
+      insert.run(
+        "chrome-shared-mobile",
+        "chrome-1",
+        "session-1",
+        at(39),
+        "Chrome",
+        "mobile",
+      );
+      insert.run(
+        "edge-shared-desktop",
+        "chrome-1",
+        "session-1",
+        at(40),
+        "Edge",
+        "desktop",
+      );
+      insert.run(
+        "safari-shared-mobile",
+        "chrome-1",
+        "session-1",
+        at(41),
+        "Safari",
+        "mobile",
+      );
+      const deduped = await queryCrossDimensionFromD1(
+        env,
+        "site-1",
+        window,
+        EMPTY_FILTER_DOCUMENT,
+        1,
+        1,
+        clientDimensionDefinition("browser"),
+        clientDimensionDefinition("deviceType"),
+      );
+      expect(deduped.totalVisitors).toBe(5);
+      expect(deduped.rows.find((row) => row.label === "Chrome")).toMatchObject({
+        views: 4,
+        visitors: 3,
+        sessions: 3,
+      });
+      expect(deduped.rows.find((row) => row.isOther)).toMatchObject({
+        views: 4,
+        visitors: 3,
+        sessions: 3,
+      });
+      expect(
+        deduped.columns.find((col) => col.label === "desktop"),
+      ).toMatchObject({ views: 4, visitors: 3, sessions: 3 });
       expect(d1.calls[0].sql).toContain(
         "WHERE (TRIM(COALESCE(browser, ''))) != ''",
       );
       expect(d1.calls[0].sql).not.toContain(
         "FROM filtered_visits\n  WHERE primaryValue != ''",
       );
-      expect(d1.calls).toHaveLength(1);
+      expect(d1.calls).toHaveLength(2);
       const plan = d1.database
         .prepare(`EXPLAIN QUERY PLAN ${d1.calls[0].sql}`)
         .all(...d1.calls[0].bindings) as Array<{ detail: string }>;

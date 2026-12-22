@@ -8,6 +8,7 @@ import {
   normalizeFilterDocument,
 } from "@/lib/edge/analytics/contract";
 import { analyzeFilterDocument } from "@/lib/filter-contract/filter-semantics";
+import type { ReceiptPrincipal } from "@/lib/resources/mutation/receipts";
 export type ApiV1ApplicationErrorCode =
   "not_found" | "internal_error" | "invalid_cursor";
 export interface ApiV1ApplicationSuccess<Result, Meta = undefined> {
@@ -15,7 +16,7 @@ export interface ApiV1ApplicationSuccess<Result, Meta = undefined> {
   readonly meta: Meta;
 }
 export type ApiV1ApplicationOutcome<Result, ErrorCode extends string> =
-  | { readonly ok: true; readonly value: Result }
+  | { readonly ok: true; readonly value: Result; readonly version?: string }
   | { readonly ok: false; readonly error: { readonly code: ErrorCode } };
 export interface ApiV1ApplicationOperationMap {
   "savedFilters.list": {
@@ -36,7 +37,7 @@ export interface ApiV1ApplicationOperationMap {
   "sites.create": {
     input: z.infer<typeof ResourceContract.CreateSiteInputSchema>;
     result: z.infer<typeof ResourceContract.SiteResourceSchema>;
-    error: "conflict" | "forbidden" | "internal_error";
+    error: "invalid_input" | "conflict" | "forbidden" | "internal_error";
   };
   "sites.get": {
     input: z.infer<typeof ResourceContract.GetSiteInputSchema>;
@@ -46,10 +47,40 @@ export interface ApiV1ApplicationOperationMap {
   "sites.update": {
     input: z.infer<typeof ResourceContract.UpdateSiteInputSchema>;
     result: z.infer<typeof ResourceContract.SiteResourceSchema>;
-    error: "not_found" | "conflict" | "internal_error";
+    error: "invalid_input" | "not_found" | "conflict" | "internal_error";
   };
   "sites.delete": {
     input: z.infer<typeof ResourceContract.DeleteSiteInputSchema>;
+    result: undefined;
+    error: "not_found" | "internal_error";
+  };
+  "projects.list": {
+    input: z.infer<typeof ResourceContract.ListProjectsInputSchema>;
+    result: z.infer<typeof ResourceContract.ProjectResourcePageSchema>;
+    error: "internal_error" | "invalid_cursor";
+  };
+  "projects.create": {
+    input: z.infer<typeof ResourceContract.CreateProjectInputSchema>;
+    result: z.infer<typeof ResourceContract.ProjectResourceSchema>;
+    error: "invalid_input" | "conflict" | "forbidden" | "internal_error";
+  };
+  "projects.get": {
+    input: z.infer<typeof ResourceContract.GetProjectInputSchema>;
+    result: z.infer<typeof ResourceContract.ProjectResourceSchema>;
+    error: "not_found" | "internal_error";
+  };
+  "projects.update": {
+    input: z.infer<typeof ResourceContract.UpdateProjectInputSchema>;
+    result: z.infer<typeof ResourceContract.ProjectResourceSchema>;
+    error:
+      | "precondition_failed"
+      | "not_found"
+      | "conflict"
+      | "invalid_input"
+      | "internal_error";
+  };
+  "projects.delete": {
+    input: z.infer<typeof ResourceContract.DeleteProjectInputSchema>;
     result: undefined;
     error: "not_found" | "internal_error";
   };
@@ -106,12 +137,12 @@ export interface ApiV1ApplicationOperationMap {
   "funnels.update": {
     input: z.infer<typeof ResourceContract.UpdateFunnelInputSchema>;
     result: z.infer<typeof ResourceContract.FunnelResourceSchema>;
-    error: "not_found" | "invalid_input" | "internal_error";
+    error: "conflict" | "not_found" | "invalid_input" | "internal_error";
   };
   "funnels.delete": {
     input: z.infer<typeof ResourceContract.GetFunnelInputSchema>;
     result: undefined;
-    error: "not_found" | "internal_error";
+    error: "conflict" | "not_found" | "internal_error";
   };
   "annotations.list": {
     input: z.infer<typeof ResourceContract.ListAnnotationsInputSchema>;
@@ -156,18 +187,22 @@ export interface ApiV1ApplicationOperationMap {
   "goals.update": {
     input: z.infer<typeof ResourceContract.UpdateGoalInputSchema>;
     result: z.infer<typeof ResourceContract.GoalResourceSchema>;
-    error: "not_found" | "invalid_input" | "internal_error";
+    error: "conflict" | "not_found" | "invalid_input" | "internal_error";
   };
   "goals.delete": {
     input: z.infer<typeof ResourceContract.GetGoalInputSchema>;
     result: undefined;
-    error: "not_found" | "internal_error";
+    error: "conflict" | "not_found" | "internal_error";
   };
 }
 export type ApiV1ApplicationOperationId = keyof ApiV1ApplicationOperationMap;
 export interface ApiV1ApplicationContext {
+  readonly creationPrincipal?: ReceiptPrincipal;
   readonly expectedGoalVersion?: string;
+  readonly expectedSiteVersion?: string;
   readonly goalCreateKey?: string;
+  readonly expectedFunnelVersion?: string;
+  readonly funnelCreateKey?: string;
   readonly actorId?: string;
   readonly teamId: string;
   readonly siteIds: readonly string[];

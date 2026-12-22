@@ -17,14 +17,15 @@ import {
   TypedBatchRequestSchema,
   TypedBatchValidationError,
 } from "@/lib/api-v1";
+import { handleServerEventIngest } from "@/lib/api-v1/events/ingest";
 import { runWithDimensionPageBatch } from "@/lib/edge/analytics/composition";
 import type { ApiKeyPrincipal } from "@/lib/edge/auth/api-key-auth";
-import { extractApiKeyToken } from "@/lib/edge/auth/api-key-auth";
 import { authenticateApiKeyMiddleware } from "@/lib/hono/middleware/api-key";
 import { registerV1CoreRoutes } from "@/lib/hono/routes/v1/core";
 import {
   principal,
   resourceNotFound,
+  withProjectId,
   withSiteId,
 } from "@/lib/hono/routes/v1/shared";
 import { registerV1SiteAnalyticsRoutes } from "@/lib/hono/routes/v1/site-analytics";
@@ -75,11 +76,6 @@ v1Routes.use("/*", async (c, next) => {
     await next();
     return;
   }
-  const bearer = extractApiKeyToken(c.req.raw);
-  if (/^[A-Za-z0-9_-]{43}$/.test(bearer)) {
-    const { oauthApi } = await import("./oauth");
-    return oauthApi(c.req.raw, c.env, bearer);
-  }
   return authenticateApiKeyMiddleware()(c, next);
 });
 registerV1CoreRoutes(v1Routes, principal);
@@ -87,6 +83,13 @@ registerV1TeamAnalyticsRoutes(v1Routes, {
   resolvePrincipal: principal,
   resourceNotFound,
 });
+v1Routes.post("/events", (c) =>
+  handleServerEventIngest({
+    request: c.req.raw,
+    env: c.env,
+    principal: principal(c),
+  }),
+);
 v1Routes.post("/batch", async (c) => {
   const denied = requireScope(principal(c).scopes, "analytics:read", c.req.raw);
   if (denied) return denied;
@@ -251,6 +254,32 @@ registerV1SiteAnalyticsRoutes(v1Routes, {
   resolvePrincipal: principal,
   resourceNotFound,
 });
+v1Routes.all("/projects", (c) =>
+  handlePlannedResourceRoute({
+    request: c.req.raw,
+    env: c.env,
+    principal: principal(c),
+    routeId: c.req.method === "POST" ? "projects.create" : "projects.list",
+    allow: "GET, POST",
+  }),
+);
+v1Routes.all("/projects/:projectId", (c) =>
+  withProjectId(c, (projectId) =>
+    handlePlannedResourceRoute({
+      request: c.req.raw,
+      env: c.env,
+      principal: principal(c),
+      projectId,
+      routeId:
+        c.req.method === "PATCH"
+          ? "projects.update"
+          : c.req.method === "DELETE"
+            ? "projects.delete"
+            : "projects.get",
+      allow: "GET, PATCH, DELETE",
+    }),
+  ),
+);
 v1Routes.all("/sites", (c) =>
   handlePlannedResourceRoute({
     request: c.req.raw,

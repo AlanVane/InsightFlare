@@ -7,6 +7,10 @@ import {
   SavedFilterPageSchema,
 } from "@/lib/api-v1/contract/resources";
 import {
+  ExploreColumnSchema,
+  ExploreRowSchema,
+} from "@/lib/edge/analytics/contract/operations/explore";
+import {
   ActiveVisitorsSchema,
   RealtimeEventSchema,
   RealtimeSnapshotDataSchema,
@@ -79,6 +83,29 @@ export const AnalyticsPaginationSchema = z
   })
   .strict();
 export type AnalyticsPagination = z.infer<typeof AnalyticsPaginationSchema>;
+const ExploreResultSchema = z.strictObject({
+  source: z.enum(["visit", "event"]),
+  columns: z.array(ExploreColumnSchema),
+  rows: z.array(ExploreRowSchema),
+  pagination: AnalyticsPaginationSchema,
+  comparison: z
+    .strictObject({
+      referenceTime: z.strictObject({
+        range: z.strictObject({
+          startMs: z.number().int(),
+          endExclusiveMs: z.number().int(),
+        }),
+        reportingTimeZone: z.string(),
+        capturedAtMs: z.number().int(),
+      }),
+      rows: z.array(ExploreRowSchema),
+    })
+    .optional(),
+});
+export const AnalyticsExploreResponseSchema = apiV1SuccessEnvelopeSchema(
+  ExploreResultSchema,
+  ApiV1AnalyticsResponseMetaSchema,
+);
 export const TypedBatchItemResponseSchema = z
   .object({
     id: z.string().min(1),
@@ -247,6 +274,7 @@ export const AnalyticsBreakdownDataSchema = z
   .object({
     dimension: z.string().min(1),
     items: z.array(AnalyticsBreakdownItemSchema),
+    pagination: AnalyticsPaginationSchema.optional(),
   })
   .strict();
 export type AnalyticsBreakdownData = z.infer<
@@ -388,6 +416,7 @@ export const AnalyticsComparisonBreakdownDataV2Schema = z
   .object({
     dimension: z.string().min(1),
     items: z.array(ComparisonBreakdownItemV2Schema),
+    pagination: AnalyticsPaginationSchema.optional(),
     coverage: z
       .object({
         complete: z.boolean(),
@@ -723,6 +752,7 @@ export const AnalyticsPerformanceBreakdownDataSchema = z
     dimension: z.string().min(1),
     metric: z.enum(["ttfb", "fcp", "lcp", "cls", "inp"]),
     items: z.array(AnalyticsPerformanceBreakdownItemSchema),
+    pagination: AnalyticsPaginationSchema.optional(),
   })
   .strict();
 export type AnalyticsPerformanceBreakdownData = z.infer<
@@ -733,14 +763,52 @@ export const AnalyticsPerformanceBreakdownResponseSchema =
     AnalyticsPerformanceBreakdownDataSchema,
     ApiV1AnalyticsResponseMetaSchema,
   );
+/** Event namespace: ordinary names, "#" observation or "@" business system events. */
+const AnalyticsEventKindSchema = z.enum(["custom", "observation", "business"]);
 const AnalyticsEventSummaryTabItemSchema = z
   .object({
     label: z.string(),
+    /** Present on event-name rows; a stable identity, see `eventKey`. */
+    kind: AnalyticsEventKindSchema.optional(),
+    /** `custom:<name>` or `system:<name>`; never merges same-named events. */
+    eventKey: z.string().optional(),
     views: z.number(),
     sessions: z.number(),
     visitors: z.number(),
   })
   .strict();
+/** Exact decimal string of an integer amount in minor currency units. */
+const MinorAmountStringSchema = z.string().regex(/^-?(?:0|[1-9][0-9]*)$/);
+export const AnalyticsRevenueSummaryDataSchema = z
+  .object({
+    currencies: z.array(
+      z
+        .object({
+          currency: z.string().length(3),
+          exponent: z.number().int().nonnegative().nullable(),
+          grossMinor: MinorAmountStringSchema,
+          refundsMinor: MinorAmountStringSchema,
+          netMinor: MinorAmountStringSchema,
+          orders: z.number().int().nonnegative(),
+          refunds: z.number().int().nonnegative(),
+          averageOrderValueMinor: MinorAmountStringSchema.nullable(),
+          refundRateSameWindow: z.number().nonnegative().nullable(),
+        })
+        .strict(),
+    ),
+    diagnostics: z
+      .object({
+        unmatchedRefunds: z.number().int().nonnegative(),
+        currencyMismatchedRefunds: z.number().int().nonnegative(),
+        overRefundedOrders: z.number().int().nonnegative(),
+      })
+      .strict(),
+  })
+  .strict();
+export const AnalyticsRevenueSummaryResponseSchema = apiV1SuccessEnvelopeSchema(
+  AnalyticsRevenueSummaryDataSchema,
+  ApiV1AnalyticsResponseMetaSchema,
+);
 export const AnalyticsEventsSummaryDataSchema = z
   .object({
     summary: z
@@ -779,6 +847,8 @@ const AnalyticsEventsTimeseriesSeriesSchema = z
   .object({
     key: z.string(),
     eventName: z.string(),
+    kind: AnalyticsEventKindSchema.optional(),
+    eventKey: z.string().optional(),
     label: z.string(),
     events: z.number(),
     sessions: z.number(),
@@ -816,10 +886,13 @@ const AnalyticsEventRecordSchema = z
     eventId: z.string(),
     eventName: z.string(),
     eventKind: z.literal("custom_event").optional(),
+    system: z.boolean().optional(),
+    kind: AnalyticsEventKindSchema.optional(),
+    eventKey: z.string().optional(),
     occurredAt: z.number(),
     receivedAt: z.number(),
-    sequence: z.number(),
-    visitId: z.string(),
+    sequence: z.number().nullable(),
+    visitId: z.string().nullable(),
     sessionId: z.string(),
     visitorId: z.string(),
     pathname: z.string(),
@@ -856,7 +929,7 @@ export const AnalyticsEventDetailDataSchema = z
     event: AnalyticsEventRecordSchema,
     context: z
       .object({
-        visitId: z.string(),
+        visitId: z.string().nullable(),
         sessionId: z.string(),
         visitorId: z.string(),
         userId: z.string().optional(),
@@ -930,6 +1003,8 @@ const AnalyticsEventTypeItemSchema = z
   .object({
     key: z.string(),
     label: z.string(),
+    kind: AnalyticsEventKindSchema.optional(),
+    eventKey: z.string().optional(),
     events: z.number(),
     sessions: z.number(),
     visitors: z.number(),

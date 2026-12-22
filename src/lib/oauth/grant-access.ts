@@ -10,7 +10,8 @@ export interface GrantAccessContext {
   userId: string;
   version: number;
   resource: string;
-  issuedScopes: readonly string[];
+  /** Credential-specific business limit; independent of the OAuth protocol scope. */
+  permissionCeiling: readonly string[];
 }
 
 export interface ResolvedGrantAccess {
@@ -44,15 +45,26 @@ AND (
  OR (g.access_mode='teams' AND EXISTS(SELECT 1 FROM oauth_grant_teams r WHERE r.grant_id=g.id AND r.team_id=m.team_id))
  OR (g.access_mode='sites' AND EXISTS(SELECT 1 FROM oauth_grant_sites r WHERE r.grant_id=g.id AND r.site_id=s.id AND r.team_id=m.team_id))
 )`;
-const live = `FROM oauth_grants g
+// Team grants survive an empty team, but explicit site grants never do.
+export const grantTeamAccess = `json_type(${membership})='array'
+AND (
+ ((g.access_mode='all' OR (g.access_mode='teams' AND EXISTS(SELECT 1 FROM oauth_grant_teams r WHERE r.grant_id=g.id AND r.team_id=m.team_id)))
+  AND json_array_length(${membership})=0)
+ OR EXISTS(SELECT 1 FROM sites s WHERE s.team_id=m.team_id AND ${grantSiteAccess})
+)`;
+const liveBase = `FROM oauth_grants g
 JOIN oauth_clients c ON c.id=g.client_id
 JOIN users u ON u.id=g.user_id
 JOIN team_members m ON m.user_id=u.id
-JOIN sites s ON s.team_id=m.team_id
 WHERE g.id=? AND g.user_id=? AND g.version=? AND g.resource=?
 AND g.revoked_at IS NULL AND g.expires_at>unixepoch()
-AND c.disabled=0 AND c.expires_at>unixepoch()
-AND ${grantSiteAccess}`;
+AND c.disabled=0 AND c.expires_at>unixepoch()`;
+const live =
+  liveBase.replace(
+    "WHERE g.id=?",
+    "JOIN sites s ON s.team_id=m.team_id WHERE g.id=?",
+  ) + ` AND ${grantSiteAccess}`;
+const liveTeams = liveBase + ` AND ${grantTeamAccess}`;
 
 function bindings(ctx: GrantAccessContext) {
   return [ctx.grantId, ctx.userId, ctx.version, ctx.resource];
@@ -126,6 +138,10 @@ export class GrantAccessResolver {
  SELECT DISTINCT s.id,e.team_id,e.role,e.system_role,e.scope,e.allowed_scope
  FROM dynamic e CROSS JOIN json_each(e.member_sites) j CROSS JOIN sites s ON s.id=j.value AND s.team_id=e.team_id
  WHERE json_array_length(e.member_sites)>0 AND j.type='text'
+ UNION ALL
+ SELECT '' AS id,e.team_id,e.role,e.system_role,e.scope,e.allowed_scope
+ FROM dynamic e
+ WHERE json_array_length(e.member_sites)=0 AND NOT EXISTS(SELECT 1 FROM sites s WHERE s.team_id=e.team_id)
  ORDER BY id`,
       bindings: [...bindings(this.ctx), target.id],
       tag: "oauth.v2.resolve",
@@ -136,7 +152,7 @@ export class GrantAccessResolver {
       (target.type === "site" && !results.some((r) => r.id === target.id))
     )
       return null;
-    const scopes = effectiveScopes(first, this.ctx.issuedScopes);
+    const scopes = effectiveScopes(first, this.ctx.permissionCeiling);
     if (!scopes.includes(scope) || required.some((s) => !scopes.includes(s)))
       return null;
     return {
@@ -144,7 +160,7 @@ export class GrantAccessResolver {
       grantId: this.ctx.grantId,
       userId: this.ctx.userId,
       teamId: first.team_id,
-      siteIds: results.map((r) => r.id),
+      siteIds: results.map((r) => r.id).filter(Boolean),
       scopes,
     };
   }
@@ -156,15 +172,52 @@ export class GrantAccessResolver {
     return this.resolve({ type: "team", id }, required);
   }
 
+  /**
+   * A site-restricted grant can resolve its containing team, but must never
+   * authorize creation of new sites or other team-wide mutations.
+   * Re-check the live grant, client ceiling, membership and current role.
+   */
+  async resolveWholeTeam(
+    id: string,
+    required: readonly string[] = [scope],
+  ): Promise<ResolvedGrantAccess | null> {
+    if (!id || id.length > 120) return null;
+    const row = await this.db.first<AccessRow>({
+      sql: `SELECT m.team_id AS id,m.team_id,m.role,u.system_role,g.scope,${clientScopeCeilingSql} AS allowed_scope
+        ${liveBase}
+        AND m.team_id=? AND m.role IN ('owner','admin')
+        AND json_type(${membership})='array' AND json_array_length(${membership})=0
+        AND (g.access_mode='all' OR (g.access_mode='teams' AND EXISTS(
+          SELECT 1 FROM oauth_grant_teams r WHERE r.grant_id=g.id AND r.team_id=m.team_id
+        ))) LIMIT 1`,
+      bindings: [...bindings(this.ctx), id],
+      tag: "oauth.v2.resolve_whole_team",
+    });
+    if (!row) return null;
+    const scopes = effectiveScopes(row, this.ctx.permissionCeiling);
+    if (!scopes.includes(scope) || required.some((s) => !scopes.includes(s)))
+      return null;
+    // Empty siteIds here is the explicit, checked whole-team sentinel used by
+    // the shared application service. Never derive it from resolveTeam().
+    return {
+      kind: "oauth",
+      grantId: this.ctx.grantId,
+      userId: this.ctx.userId,
+      teamId: id,
+      siteIds: [],
+      scopes,
+    };
+  }
+
   async canReadSystem() {
     const row = await this.db.first<AccessRow>({
-      sql: `SELECT ${fields} ${live} AND u.system_role='admin' LIMIT 1`,
+      sql: `SELECT m.team_id AS id,m.team_id,m.role,u.system_role,g.scope,${clientScopeCeilingSql} AS allowed_scope ${liveTeams} AND u.system_role='admin' LIMIT 1`,
       bindings: bindings(this.ctx),
       tag: "oauth.v2.system",
     });
     return (
       !!row &&
-      effectiveScopes(row, this.ctx.issuedScopes).includes("system:read")
+      effectiveScopes(row, this.ctx.permissionCeiling).includes("system:read")
     );
   }
 
@@ -195,13 +248,13 @@ export class GrantAccessResolver {
       tag: "oauth.v2.discover.sites",
     });
     // Invalid token/grant scope fails closed; no data from an invalid ceiling.
-    if (!validScopes(this.ctx.issuedScopes.join(" ")))
+    if (!validScopes(this.ctx.permissionCeiling.join(" ")))
       return { items: [], next: null };
     const result = page(results, limit);
     return {
       ...result,
       items: result.items.flatMap((row) => {
-        const scopes = effectiveScopes(row, this.ctx.issuedScopes);
+        const scopes = effectiveScopes(row, this.ctx.permissionCeiling);
         return scopes.includes(scope)
           ? [
               {
@@ -224,17 +277,17 @@ export class GrantAccessResolver {
   }: { after?: string; limit?: number; search?: string } = {}) {
     limit = pageSize(limit);
     const { results } = await this.db.all<AccessRow & { name: string }>({
-      sql: `SELECT DISTINCT m.team_id AS id,m.team_id,m.role,u.system_role,g.scope,${clientScopeCeilingSql} AS allowed_scope,(SELECT name FROM teams WHERE id=m.team_id) AS name ${live} AND m.team_id>? AND instr(lower((SELECT name FROM teams WHERE id=m.team_id)),lower(?))>0 ORDER BY m.team_id LIMIT ?`,
+      sql: `SELECT DISTINCT m.team_id AS id,m.team_id,m.role,u.system_role,g.scope,${clientScopeCeilingSql} AS allowed_scope,(SELECT name FROM teams WHERE id=m.team_id) AS name ${liveTeams} AND m.team_id>? AND instr(lower((SELECT name FROM teams WHERE id=m.team_id)),lower(?))>0 ORDER BY m.team_id LIMIT ?`,
       bindings: [...bindings(this.ctx), after, search, limit + 1],
       tag: "oauth.v2.discover.teams",
     });
-    if (!validScopes(this.ctx.issuedScopes.join(" ")))
+    if (!validScopes(this.ctx.permissionCeiling.join(" ")))
       return { items: [], next: null };
     const result = page(results, limit);
     return {
       ...result,
       items: result.items.flatMap((row) => {
-        const scopes = effectiveScopes(row, this.ctx.issuedScopes);
+        const scopes = effectiveScopes(row, this.ctx.permissionCeiling);
         return scopes.includes(scope)
           ? [{ id: row.id, name: row.name, scopes }]
           : [];

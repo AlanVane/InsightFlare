@@ -11,6 +11,7 @@ import {
   type FunnelResourceSchema,
   type GoalResourceSchema,
   type PrivacySettingsSchema,
+  type ProjectResourceSchema,
   type SharingSettingsSchema,
   type SiteResourceSchema,
   type TrackingScriptSchema,
@@ -21,10 +22,12 @@ import {
   executeAuthorizedAnnotationOperation,
 } from "@/lib/api-v1/resources/annotations-service";
 import {
+  add,
   and,
   compileD1Mutation,
   compileD1Query,
   createD1DatabaseClient,
+  createDatabaseRuntime,
   eq,
   filter,
   gt,
@@ -45,6 +48,7 @@ import {
 import {
   createSiteWithDefaultSettings,
   deleteSiteData,
+  ensureProjectSlugAvailable,
   ensurePublicSlugAvailable,
 } from "@/lib/edge/admin/sites/handler";
 import {
@@ -75,9 +79,24 @@ import {
   pageResult,
   paginationBinding,
 } from "@/lib/pagination";
-import { sha256Hex } from "@/lib/sha256";
+import {
+  getProjectSlug,
+  normalizeExplicitProjectSlug,
+} from "@/lib/project-slug";
+import {
+  hasProjectTypeField,
+  isWebProjectInput,
+  normalizeWebDomain,
+  parseProjectType,
+} from "@/lib/project-type";
+import {
+  analysisCreateId,
+  createAnalysisResource,
+} from "@/lib/resources/mutation/idempotency";
+import { contentVersion } from "@/lib/resources/mutation/version";
 import { DEFAULT_SITE_SCRIPT_SETTINGS } from "@/lib/site-settings";
 type SiteResource = z.infer<typeof SiteResourceSchema>;
+type ProjectResource = z.infer<typeof ProjectResourceSchema>;
 type FunnelResource = z.infer<typeof FunnelResourceSchema>;
 type GoalResource = z.infer<typeof GoalResourceSchema>;
 type TrackingSettings = z.infer<typeof TrackingSettingsSchema>;
@@ -94,11 +113,14 @@ interface SiteRow {
   readonly teamId: string;
   readonly name: string;
   readonly domain: string;
+  readonly projectSlug: string | null;
+  readonly projectType: string;
   readonly publicEnabled: number;
   readonly publicSlug: string | null;
   readonly createdAt: number;
   readonly updatedAt: number;
 }
+type VersionedSiteRow = SiteRow & { readonly siteVersion: number };
 interface FunnelRow {
   readonly id: string;
   readonly site_id: string;
@@ -137,16 +159,19 @@ function decodeResourcePageKey(value: unknown): ResourcePageKey | null {
 }
 async function resourcePaginationBinding(
   context: ApiV1ApplicationContext,
-  operation: "sites" | "funnels" | "goals",
+  operation: "sites" | "projects" | "funnels" | "goals",
   siteId?: string,
+  search?: string,
 ): Promise<string> {
-  return paginationBinding([
+  const binding: unknown[] = [
     "api-v1-resource-pagination-v1",
     operation,
     context.teamId,
     [...new Set(context.siteIds)].sort(),
     siteId ?? null,
-  ]);
+  ];
+  if (operation === "projects") binding.push(search ?? "");
+  return paginationBinding(binding);
 }
 function iso(seconds: number): string {
   return new Date(seconds * 1_000).toISOString();
@@ -162,6 +187,50 @@ function siteLinks(siteId: string): Record<string, string> {
     goals: `${base}/goals`,
     annotations: `${base}/annotations`,
     analyticsOverview: `${base}/analytics/overview`,
+  };
+}
+export function siteVersion(value: SiteResource, revision: number) {
+  return contentVersion([
+    value.id,
+    revision,
+    value.name,
+    value.domain,
+    value.sharing,
+    value.updatedAt,
+  ]);
+}
+function projectLinks(projectId: string): Record<string, string> {
+  const encoded = encodeURIComponent(projectId);
+  return {
+    self: "/api/v1/projects/" + encoded,
+    analyticsOverview: "/api/v1/sites/" + encoded + "/analytics/overview",
+  };
+}
+function projectResource(row: SiteRow): ProjectResource {
+  const type = parseProjectType(row.projectType);
+  if (!type) throw Error("invalid_project_type");
+  return {
+    type,
+    id: row.id,
+    teamId: row.teamId,
+    name: row.name,
+    slug: getProjectSlug(row),
+    domain: row.domain.trim() || null,
+    createdAt: iso(row.createdAt),
+    updatedAt: iso(row.updatedAt),
+    sharing: {
+      publicEnabled: row.publicEnabled === 1,
+      publicSlug: row.publicSlug,
+    },
+    links: projectLinks(row.id),
+  };
+}
+// Use the same version as legacy site management, captured with the row.
+async function projectResult(row: VersionedSiteRow) {
+  return {
+    ok: true as const,
+    value: projectResource(row),
+    version: await siteVersion(siteResource(row), row.siteVersion),
   };
 }
 function siteResource(row: SiteRow): SiteResource {
@@ -209,17 +278,27 @@ async function funnelResource(row: FunnelRow): Promise<FunnelResource> {
     },
   };
 }
+export function funnelVersion(value: FunnelResource) {
+  return contentVersion([
+    value.id,
+    value.siteId,
+    value.name,
+    value.filterDslVersion,
+    value.progressionScope,
+    value.conversionWindowMs,
+    value.steps,
+    value.updatedAt,
+  ]);
+}
 export function goalVersion(value: GoalResource) {
-  return sha256Hex(
-    JSON.stringify([
-      value.id,
-      value.siteId,
-      value.name,
-      value.filterDslVersion,
-      value.filterDsl,
-      value.updatedAt,
-    ]),
-  );
+  return contentVersion([
+    value.id,
+    value.siteId,
+    value.name,
+    value.filterDslVersion,
+    value.filterDsl,
+    value.updatedAt,
+  ]);
 }
 async function goalResource(row: GoalRow): Promise<GoalResource> {
   const config = goalConfig(row);
@@ -239,7 +318,7 @@ async function goalResource(row: GoalRow): Promise<GoalResource> {
     },
   };
 }
-function trackingSettings(
+export function trackingSettings(
   settings: typeof DEFAULT_SITE_SCRIPT_SETTINGS,
   domain: string,
 ): TrackingSettings {
@@ -252,11 +331,11 @@ function trackingSettings(
     trackWebVitals: settings.performanceSampleRate > 0,
     autoTrackOutboundLinks: settings.autoTrackOutboundLinks,
     trackingStrength: settings.trackingStrength,
-    allowedDomains: [domain, ...settings.domainWhitelist],
+    allowedDomains: [...new Set([domain, ...settings.domainWhitelist])],
     excludedPaths: settings.pathBlacklist,
   };
 }
-function privacySettings(
+export function privacySettings(
   settings: typeof DEFAULT_SITE_SCRIPT_SETTINGS,
 ): PrivacySettings {
   return {
@@ -294,7 +373,7 @@ async function siteById(
   env: Pick<Env, "DB">,
   context: ApiV1ApplicationContext,
   siteId: string,
-): Promise<SiteRow | null> {
+): Promise<VersionedSiteRow | null> {
   if (!isAllowed(context, siteId)) return null;
   const sites = scan(schema.sites);
   const matching = filter(
@@ -311,10 +390,13 @@ async function siteById(
         teamId: matching.columns.team_id,
         name: matching.columns.name,
         domain: matching.columns.domain,
+        projectSlug: matching.columns.project_slug,
+        projectType: matching.columns.project_type,
         publicEnabled: matching.columns.public_enabled,
         publicSlug: matching.columns.public_slug,
         createdAt: matching.columns.created_at,
         updatedAt: matching.columns.updated_at,
+        siteVersion: matching.columns.site_version,
       }),
       1,
     ),
@@ -401,6 +483,7 @@ function ok<T>(value: T): ApiV1ApplicationOutcome<T, never> {
 function failed(
   code:
     | "not_found"
+    | "precondition_failed"
     | "conflict"
     | "forbidden"
     | "invalid_input"
@@ -431,9 +514,87 @@ export function createResourceApplicationService(
     try {
       const request = input as {
         readonly siteId?: string;
+        readonly projectId?: string;
         readonly funnelId?: string;
         readonly goalId?: string;
       };
+      if (operation === "projects.list") {
+        const value =
+          input as ApiV1ApplicationOperationMap["projects.list"]["input"];
+        const search = value.page.search?.trim().toLowerCase() ?? "";
+        const binding = await resourcePaginationBinding(
+          context,
+          "projects",
+          undefined,
+          search,
+        );
+        let cursor: ResourcePageKey | null;
+        try {
+          cursor = await decodePageCursor(
+            env,
+            binding,
+            value.page.cursor,
+            "api-v1-projects",
+            decodeResourcePageKey,
+          );
+        } catch (error) {
+          if (error instanceof InvalidCursorError)
+            return failed("invalid_cursor") as never;
+          throw error;
+        }
+        const allowedSiteIds = [...new Set(context.siteIds)];
+        const siteFilter = allowedSiteIds.length
+          ? " AND id IN (SELECT value FROM json_each(?))"
+          : "";
+        const cursorFilter = cursor
+          ? " AND (created_at < ? OR (created_at = ? AND id > ?))"
+          : "";
+        const sql =
+          "SELECT id, team_id AS teamId, name, domain, project_slug AS projectSlug, project_type AS projectType, " +
+          "public_enabled AS publicEnabled, public_slug AS publicSlug, " +
+          "created_at AS createdAt, updated_at AS updatedAt FROM sites " +
+          "WHERE team_id = ?" +
+          siteFilter +
+          " AND (? = '' OR instr(lower(name), lower(?)) > 0 " +
+          "OR instr(lower(domain), lower(?)) > 0 " +
+          "OR instr(lower(project_slug), lower(?)) > 0)" +
+          cursorFilter +
+          " ORDER BY created_at DESC, id ASC LIMIT ?";
+        const bindings: (string | number | null)[] = [
+          context.teamId,
+          ...(allowedSiteIds.length ? [JSON.stringify(allowedSiteIds)] : []),
+          search,
+          search,
+          search,
+          search,
+          ...(cursor ? [cursor.createdAt, cursor.createdAt, cursor.id] : []),
+          value.page.limit + 1,
+        ];
+        const rows = await createDatabaseRuntime(env.DB).all<SiteRow>({
+          sql,
+          bindings,
+          tag: "projects.list",
+        });
+        const projectRows = (rows.results ?? []).map((row) => {
+          requireResourceId(row, "project");
+          return row;
+        });
+        const page = pageResult(projectRows, value.page.limit);
+        const nextCursor =
+          page.hasMore && page.last
+            ? await encodePageCursor(env, binding, {
+                createdAt: page.last.createdAt,
+                id: page.last.id,
+              })
+            : null;
+        return ok(
+          pageResponse(
+            page.rows.map(projectResource),
+            value.page.limit,
+            nextCursor,
+          ),
+        ) as never;
+      }
       if (operation === "sites.list") {
         const value =
           input as ApiV1ApplicationOperationMap["sites.list"]["input"];
@@ -481,6 +642,8 @@ export function createResourceApplicationService(
           teamId: matching.columns.team_id,
           name: matching.columns.name,
           domain: matching.columns.domain,
+          projectSlug: matching.columns.project_slug,
+          projectType: matching.columns.project_type,
           publicEnabled: matching.columns.public_enabled,
           publicSlug: matching.columns.public_slug,
           createdAt: matching.columns.created_at,
@@ -521,6 +684,8 @@ export function createResourceApplicationService(
         const value =
           input as ApiV1ApplicationOperationMap["sites.create"]["input"];
         if (context.siteIds.length > 0) return failed("forbidden") as never;
+        if (!isWebProjectInput(value) || !normalizeWebDomain(value.domain))
+          return failed("invalid_input") as never;
         const publicSlug = value.publicEnabled
           ? (value.publicSlug ?? null)
           : null;
@@ -539,11 +704,118 @@ export function createResourceApplicationService(
           ? (ok(siteResource(row)) as never)
           : (failed("internal_error") as never);
       }
-      if (!request.siteId || !isAllowed(context, request.siteId)) {
+      if (operation === "projects.create") {
+        const value =
+          input as ApiV1ApplicationOperationMap["projects.create"]["input"];
+        if (context.siteIds.length > 0) return failed("forbidden") as never;
+        if (!isWebProjectInput(value) || !normalizeWebDomain(value.domain))
+          return failed("invalid_input") as never;
+        const publicSlug = value.publicEnabled
+          ? (value.publicSlug ?? null)
+          : null;
+        if (publicSlug && !(await ensurePublicSlugAvailable(env, publicSlug))) {
+          return failed("conflict") as never;
+        }
+        const projectId = await createSiteWithDefaultSettings(env, {
+          teamId: context.teamId,
+          name: value.name,
+          domain: value.domain,
+          publicEnabled: value.publicEnabled,
+          publicSlug,
+        });
+        const row = await siteById(env, { ...context, siteIds: [] }, projectId);
+        return row
+          ? ((await projectResult(row)) as never)
+          : (failed("internal_error") as never);
+      }
+      const siteId = request.siteId ?? request.projectId;
+      if (!siteId || !isAllowed(context, siteId)) {
         return failed("not_found") as never;
       }
-      const site = await siteById(env, context, request.siteId);
+      const site = await siteById(env, context, siteId);
       if (!site) return failed("not_found") as never;
+      if (operation === "projects.get")
+        return (await projectResult(site)) as never;
+      if (operation === "projects.delete") {
+        await deleteSiteData(env, site.id);
+        return ok(undefined) as never;
+      }
+      if (operation === "projects.update") {
+        const value =
+          input as ApiV1ApplicationOperationMap["projects.update"]["input"];
+        if (
+          context.expectedSiteVersion !== undefined &&
+          context.expectedSiteVersion !==
+            (await siteVersion(siteResource(site), site.siteVersion))
+        )
+          return failed("precondition_failed") as never;
+        const slug =
+          value.slug === undefined
+            ? getProjectSlug(site)
+            : normalizeExplicitProjectSlug(value.slug);
+        if (!slug) return failed("invalid_input") as never;
+        if (
+          !(await ensureProjectSlugAvailable(
+            env,
+            context.teamId,
+            slug,
+            site.id,
+          ))
+        ) {
+          return failed("conflict") as never;
+        }
+        const publicEnabled = value.publicEnabled ?? site.publicEnabled === 1;
+        const publicSlug = publicEnabled
+          ? (value.publicSlug ?? site.publicSlug)
+          : null;
+        if (
+          publicSlug &&
+          !(await ensurePublicSlugAvailable(env, publicSlug, site.id))
+        ) {
+          return failed("conflict") as never;
+        }
+        const domain =
+          value.domain === undefined
+            ? site.domain
+            : normalizeWebDomain(value.domain);
+        if (domain === null || hasProjectTypeField(value))
+          return failed("invalid_input") as never;
+        const mutation = await database(env).run(
+          compileD1Mutation(
+            update(schema.sites, (columns) => ({
+              set: {
+                name: param(value.name ?? site.name),
+                domain: param(domain),
+                project_slug: param(slug),
+                public_enabled: param(publicEnabled ? 1 : 0),
+                public_slug: param(publicSlug),
+                updated_at: unixepoch(),
+                site_version: param(site.siteVersion + 1),
+              },
+              where: and(
+                eq(columns.id, param(site.id)),
+                eq(columns.team_id, param(context.teamId)),
+                eq(columns.site_version, param(site.siteVersion)),
+              ),
+            })),
+            { tag: "api_v1.projects.update" },
+          ),
+        );
+        if (mutation.meta.changes !== 1)
+          return failed(
+            context.expectedSiteVersion !== undefined
+              ? "precondition_failed"
+              : "conflict",
+          ) as never;
+        await upsertSiteScriptSettings(env, site.id, { siteDomain: domain });
+        const updated = await siteById(env, context, site.id);
+        return updated
+          ? ((await projectResult(updated)) as never)
+          : (failed("internal_error") as never);
+      }
+      if (operation === "settings.trackingScript.get" && !site.domain.trim()) {
+        return failed("not_found") as never;
+      }
       if (operation.startsWith("annotations.")) {
         return (await executeAuthorizedAnnotationOperation(
           env,
@@ -578,8 +850,19 @@ export function createResourceApplicationService(
         ) {
           return failed("conflict") as never;
         }
-        const domain = value.domain ?? site.domain;
-        await database(env).run(
+        const domain =
+          value.domain === undefined
+            ? site.domain
+            : normalizeWebDomain(value.domain);
+        if (domain === null || hasProjectTypeField(value))
+          return failed("invalid_input") as never;
+        if (
+          context.expectedSiteVersion &&
+          context.expectedSiteVersion !==
+            (await siteVersion(siteResource(site), site.siteVersion))
+        )
+          return failed("conflict") as never;
+        const mutation = await database(env).run(
           compileD1Mutation(
             update(schema.sites, (columns) => ({
               set: {
@@ -588,15 +871,29 @@ export function createResourceApplicationService(
                 public_enabled: param(publicEnabled ? 1 : 0),
                 public_slug: param(publicSlug),
                 updated_at: unixepoch(),
+                site_version: param(site.siteVersion + 1),
               },
               where: and(
                 eq(columns.id, param(site.id)),
                 eq(columns.team_id, param(context.teamId)),
+                eq(columns.site_version, param(site.siteVersion)),
+                ...(context.expectedSiteVersion
+                  ? [
+                      eq(columns.name, param(site.name)),
+                      eq(columns.domain, param(site.domain)),
+                      eq(columns.public_enabled, param(site.publicEnabled)),
+                      site.publicSlug === null
+                        ? isNull(columns.public_slug)
+                        : eq(columns.public_slug, param(site.publicSlug)),
+                      eq(columns.updated_at, param(site.updatedAt)),
+                    ]
+                  : []),
               ),
             })),
             { tag: "api_v1.sites.update" },
           ),
         );
+        if (mutation.meta.changes !== 1) return failed("conflict") as never;
         await upsertSiteScriptSettings(env, site.id, { siteDomain: domain });
         const updated = await siteById(env, context, site.id);
         return updated
@@ -604,13 +901,19 @@ export function createResourceApplicationService(
           : (failed("internal_error") as never);
       }
       if (operation.startsWith("settings.")) {
-        const existing =
-          (await readSiteScriptSettings(env, site.id)) ??
-          DEFAULT_SITE_SCRIPT_SETTINGS;
-        if (operation === "settings.tracking.get")
-          return ok(trackingSettings(existing, site.domain)) as never;
-        if (operation === "settings.privacy.get")
-          return ok(privacySettings(existing)) as never;
+        if (
+          operation === "settings.tracking.get" ||
+          operation === "settings.privacy.get"
+        ) {
+          const existing =
+            (await readSiteScriptSettings(env, site.id)) ??
+            DEFAULT_SITE_SCRIPT_SETTINGS;
+          return ok(
+            operation === "settings.tracking.get"
+              ? trackingSettings(existing, site.domain)
+              : privacySettings(existing),
+          ) as never;
+        }
         if (operation === "settings.sharing.get")
           return ok(siteResource(site).sharing) as never;
         if (operation === "settings.trackingScript.get") {
@@ -685,6 +988,7 @@ export function createResourceApplicationService(
                 public_enabled: param(sharing.publicEnabled ? 1 : 0),
                 public_slug: param(sharing.publicSlug),
                 updated_at: unixepoch(),
+                site_version: add(columns.site_version, param(1)),
               },
               where: and(
                 eq(columns.id, param(site.id)),
@@ -798,10 +1102,23 @@ export function createResourceApplicationService(
           }
           throw error;
         }
-        const id = crypto.randomUUID();
+        const id = await analysisCreateId(
+          "funnel",
+          context.teamId,
+          site.id,
+          context.funnelCreateKey,
+        );
         const now = Math.floor(Date.now() / 1_000);
-        await database(env).run(
-          compileD1Mutation(
+        const created = await createAnalysisResource({
+          db: createDatabaseRuntime(env.DB),
+          kind: "funnel",
+          teamId: context.teamId,
+          siteId: site.id,
+          id,
+          principal: context.creationPrincipal,
+          payload: [value.name, encoded.configJson, encoded.configVersion],
+          key: context.funnelCreateKey,
+          statement: compileD1Mutation(
             insert(schema.analysis_definitions, {
               id: param(id),
               site_id: param(site.id),
@@ -814,7 +1131,16 @@ export function createResourceApplicationService(
             }),
             { tag: "api_v1.funnels.insert" },
           ),
-        );
+          read: () => funnelById(env, site.id, id),
+          matches: (prior) =>
+            prior.name === value.name &&
+            prior.config_json === encoded.configJson &&
+            prior.config_version === encoded.configVersion,
+        });
+        if (created.kind === "conflict")
+          return failed("invalid_input") as never;
+        if (created.kind === "replayed")
+          return ok(await funnelResource(created.row)) as never;
         return ok(
           await funnelResource({
             id,
@@ -928,43 +1254,49 @@ export function createResourceApplicationService(
             return failed("invalid_input") as never;
           throw error;
         }
-        const id = context.goalCreateKey
-          ? "mcp_" +
-            (await sha256Hex(
-              JSON.stringify([context.teamId, site.id, context.goalCreateKey]),
-            ))
-          : crypto.randomUUID();
+        const id = await analysisCreateId(
+          "goal",
+          context.teamId,
+          site.id,
+          context.goalCreateKey,
+        );
         const now = Math.floor(Date.now() / 1_000);
-        try {
-          await database(env).run(
-            compileD1Mutation(
-              insert(schema.analysis_definitions, {
-                id: param(id),
-                site_id: param(site.id),
-                kind: param("goal"),
-                name: param(value.name.trim()),
-                config_json: param(encoded.configJson),
-                config_version: param(encoded.configVersion),
-                created_at: param(now),
-                updated_at: param(now),
-              }),
-              { tag: "api_v1.goals.insert" },
-            ),
-          );
-        } catch (error) {
-          if (!context.goalCreateKey) throw error;
-          // The primary key arbitrates simultaneous retries. Never replace an
-          // existing definition or resurrect an archived goal on a retry.
-          const prior = await goalById(env, site.id, id);
-          if (!prior) throw error;
-          if (
-            prior.name !== value.name.trim() ||
-            prior.config_json !== encoded.configJson ||
-            prior.config_version !== encoded.configVersion
-          )
-            return failed("invalid_input") as never;
-          return ok(await goalResource(prior)) as never;
-        }
+        const created = await createAnalysisResource({
+          db: createDatabaseRuntime(env.DB),
+          kind: "goal",
+          teamId: context.teamId,
+          siteId: site.id,
+          id,
+          principal: context.creationPrincipal,
+          payload: [
+            value.name.trim(),
+            encoded.configJson,
+            encoded.configVersion,
+          ],
+          key: context.goalCreateKey,
+          statement: compileD1Mutation(
+            insert(schema.analysis_definitions, {
+              id: param(id),
+              site_id: param(site.id),
+              kind: param("goal"),
+              name: param(value.name.trim()),
+              config_json: param(encoded.configJson),
+              config_version: param(encoded.configVersion),
+              created_at: param(now),
+              updated_at: param(now),
+            }),
+            { tag: "api_v1.goals.insert" },
+          ),
+          read: () => goalById(env, site.id, id),
+          matches: (prior) =>
+            prior.name === value.name.trim() &&
+            prior.config_json === encoded.configJson &&
+            prior.config_version === encoded.configVersion,
+        });
+        if (created.kind === "conflict")
+          return failed("invalid_input") as never;
+        if (created.kind === "replayed")
+          return ok(await goalResource(created.row)) as never;
         return ok(
           await goalResource({
             id,
@@ -993,7 +1325,7 @@ export function createResourceApplicationService(
           context.expectedGoalVersion !==
             (await goalVersion(await goalResource(goal)))
         )
-          return failed("not_found") as never;
+          return failed("conflict") as never;
         if (operation === "goals.delete") {
           const now = Math.floor(Date.now() / 1_000);
           const mutation = await database(env).run(
@@ -1021,7 +1353,7 @@ export function createResourceApplicationService(
             ),
           );
           if (context.expectedGoalVersion && mutation.meta.changes !== 1)
-            return failed("not_found") as never;
+            return failed("conflict") as never;
           return ok(undefined) as never;
         }
         const value =
@@ -1068,7 +1400,7 @@ export function createResourceApplicationService(
           ),
         );
         if (context.expectedGoalVersion && mutation.meta.changes !== 1)
-          return failed("not_found") as never;
+          return failed("conflict") as never;
         return ok(
           await goalResource({
             ...goal,
@@ -1084,9 +1416,15 @@ export function createResourceApplicationService(
       if (!funnel) return failed("not_found") as never;
       if (operation === "funnels.get")
         return ok(await funnelResource(funnel)) as never;
+      if (
+        context.expectedFunnelVersion &&
+        context.expectedFunnelVersion !==
+          (await funnelVersion(await funnelResource(funnel)))
+      )
+        return failed("conflict") as never;
       if (operation === "funnels.delete") {
         const now = Math.floor(Date.now() / 1_000);
-        await database(env).run(
+        const mutation = await database(env).run(
           compileD1Mutation(
             update(schema.analysis_definitions, (columns) => ({
               set: {
@@ -1097,12 +1435,21 @@ export function createResourceApplicationService(
                 eq(columns.id, param(funnel.id)),
                 eq(columns.site_id, param(site.id)),
                 eq(columns.kind, param("funnel")),
+                ...(context.expectedFunnelVersion
+                  ? [
+                      eq(columns.name, param(funnel.name)),
+                      eq(columns.config_json, param(funnel.config_json)),
+                      eq(columns.updated_at, param(funnel.updated_at)),
+                    ]
+                  : []),
                 isNull(columns.archived_at),
               ),
             })),
             { tag: "api_v1.funnels.archive" },
           ),
         );
+        if (context.expectedFunnelVersion && mutation.meta.changes !== 1)
+          return failed("conflict") as never;
         return ok(undefined) as never;
       }
       const value =
@@ -1136,7 +1483,7 @@ export function createResourceApplicationService(
       }
       const now = Math.floor(Date.now() / 1_000);
       const name = value.name ?? funnel.name;
-      await database(env).run(
+      const mutation = await database(env).run(
         compileD1Mutation(
           update(schema.analysis_definitions, (columns) => ({
             set: {
@@ -1149,12 +1496,21 @@ export function createResourceApplicationService(
               eq(columns.id, param(funnel.id)),
               eq(columns.site_id, param(site.id)),
               eq(columns.kind, param("funnel")),
+              ...(context.expectedFunnelVersion
+                ? [
+                    eq(columns.name, param(funnel.name)),
+                    eq(columns.config_json, param(funnel.config_json)),
+                    eq(columns.updated_at, param(funnel.updated_at)),
+                  ]
+                : []),
               isNull(columns.archived_at),
             ),
           })),
           { tag: "api_v1.funnels.update" },
         ),
       );
+      if (context.expectedFunnelVersion && mutation.meta.changes !== 1)
+        return failed("conflict") as never;
       return ok(
         await funnelResource({
           ...funnel,

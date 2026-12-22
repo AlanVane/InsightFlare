@@ -28,6 +28,7 @@ import {
   apiV1AnalyticsPerformanceRouteRegistry,
   apiV1AnalyticsRealtimeRouteRegistry,
   apiV1AnalyticsRetentionRouteRegistry,
+  apiV1AnalyticsRevenueRouteRegistry,
   apiV1AnalyticsRouteRegistry,
   apiV1AnalyticsSchemaRouteRegistry,
   apiV1AnalyticsTeamBreakdownRouteRegistry,
@@ -276,6 +277,11 @@ describe("target API v1 route registry", () => {
   it("keeps event summary and timeseries as separate saved-filter-gated operations", () => {
     expect(apiV1AnalyticsEventsRouteRegistry).toMatchObject([
       {
+        id: "site.analytics.explore",
+        path: "/api/v1/sites/{siteId}/analytics/explore",
+        operationId: "site.analytics.explore",
+      },
+      {
         id: "site.analytics.eventsSummary",
         path: "/api/v1/sites/{siteId}/analytics/events/summary",
         operationId: "site.analytics.eventsSummary",
@@ -446,6 +452,7 @@ describe("target API v1 route registry", () => {
         ...apiV1AnalyticsGoalRouteRegistry,
         ...apiV1AnalyticsPerformanceRouteRegistry,
         ...apiV1AnalyticsEventsRouteRegistry,
+        ...apiV1AnalyticsRevenueRouteRegistry,
         ...apiV1AnalyticsEventRecordsRouteRegistry,
         ...apiV1AnalyticsEventTypesRouteRegistry,
         ...apiV1AnalyticsJourneyDetailsRouteRegistry,
@@ -475,8 +482,8 @@ describe("target API v1 route registry", () => {
   });
 
   it("includes planned saved-filter collection and item contracts", () => {
-    expect(apiV1ApplicationRouteRegistry).toHaveLength(29);
-    expect(apiV1RouteRegistry).toHaveLength(81);
+    expect(apiV1ApplicationRouteRegistry).toHaveLength(34);
+    expect(apiV1RouteRegistry).toHaveLength(90);
     expect(
       apiV1ApplicationRouteRegistry
         .filter((route) => route.id.startsWith("site.saved-filters."))
@@ -491,6 +498,37 @@ describe("target API v1 route registry", () => {
     }
   });
 
+  it("exposes additive Project routes with existing site permissions", () => {
+    expect(
+      apiV1ApplicationRouteRegistry
+        .filter((route) => route.id.startsWith("projects."))
+        .map((route) => [route.id, route.method, route.path, route.scopes]),
+    ).toEqual([
+      ["projects.list", "GET", "/api/v1/projects", ["site:read"]],
+      ["projects.create", "POST", "/api/v1/projects", ["site:write"]],
+      ["projects.get", "GET", "/api/v1/projects/{projectId}", ["site:read"]],
+      [
+        "projects.update",
+        "PATCH",
+        "/api/v1/projects/{projectId}",
+        ["site:write"],
+      ],
+      [
+        "projects.delete",
+        "DELETE",
+        "/api/v1/projects/{projectId}",
+        ["site:write"],
+      ],
+    ]);
+    for (const id of [
+      "projects.create",
+      "projects.update",
+      "projects.delete",
+    ]) {
+      expect(apiV1BatchEligibleRouteIds).not.toContain(id);
+    }
+  });
+
   it("describes root, token, capabilities, and team discovery in the registry", () => {
     expect(apiV1CoreRouteRegistry.map((route) => route.id)).toEqual([
       "core.root",
@@ -499,6 +537,8 @@ describe("target API v1 route registry", () => {
       "core.capabilities",
       "core.team.get",
       "core.team.usage",
+      "core.team.dashboards.list",
+      "core.team.dashboards.get",
     ]);
     for (const route of apiV1CoreRouteRegistry) {
       expect(route.lifecycle).toBe("exposed");

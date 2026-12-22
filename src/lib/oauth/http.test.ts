@@ -3,10 +3,11 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
 import { Hono } from "hono";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import { createDatabaseRuntime } from "@/lib/db";
 import { createSqliteD1Database } from "@/lib/db/__tests__/sqlite-d1";
+import { insertFixtureEvent } from "@/lib/edge/analytics/providers/d1/internal/__tests__/m3-event-fixture";
 import {
   generateApiKeySecret,
   hashApiKeySecret,
@@ -16,9 +17,10 @@ import type { Env } from "@/lib/edge/types";
 import { integrations } from "@/lib/hono/routes/integrations";
 import { v1Routes } from "@/lib/hono/routes/v1";
 
+import { runAgentKnowledgeWorkflow } from "./__tests__/agent-knowledge-smoke";
 import { digest, opaque } from "./core";
-import { callback, registered } from "./http";
-import { allSupportedScopes, supported } from "./scopes";
+import { callback, oauthEndpoint, registered, registration } from "./http";
+import { connectionScope, supported } from "./scopes";
 import { UserOAuthStore } from "./user-store";
 
 it("keeps integrations disabled on unconfigured or secondary origins", async () => {
@@ -39,6 +41,41 @@ it("keeps integrations disabled on unconfigured or secondary origins", async () 
     }
   } finally {
     db.close();
+  }
+});
+it("opens demo consent without a preview flag and keeps production consent isolated", async () => {
+  const origin = "https://app.example.org";
+  const env = {} as Env;
+  try {
+    vi.stubEnv("VITE_DEMO_MODE", "1");
+    for (const [path, target] of [
+      ["/authorize", "/en/authorize"],
+      ["/authorize?locale=zh", "/zh/authorize"],
+      ["/authorize?preview=1&locale=ja", "/ja/authorize"],
+      ["/authorize?preview=0&locale=zh-tw", "/zh-tw/authorize"],
+      ["/authorize?locale=invalid", "/en/authorize"],
+    ]) {
+      const response = await integrations.request(origin + path, {}, env);
+      expect(response.status).toBe(303);
+      expect(response.headers.get("Location")).toBe(target);
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+    }
+    expect(
+      (
+        await integrations.request(
+          origin + "/authorize",
+          { method: "POST" },
+          env,
+        )
+      ).status,
+    ).toBe(405);
+    vi.stubEnv("VITE_DEMO_MODE", "0");
+    expect(
+      (await integrations.request(origin + "/authorize?preview=1", {}, env))
+        .status,
+    ).toBe(404);
+  } finally {
+    vi.unstubAllEnvs();
   }
 });
 it("checks exact HTTPS and loopback registrations", () => {
@@ -149,8 +186,20 @@ for (const method of ["none", "client_secret_post"]) {
  INSERT INTO team_members(team_id,user_id) VALUES('t','u');
  INSERT INTO sites(id,team_id,name,domain) VALUES('s','t','Site','example.org');`);
         const origin = "https://insight.example.org";
+        const settings = new Map<string, string>([
+          ["s", JSON.stringify({ siteDomain: "example.org" })],
+        ]);
         const env = {
           DB: createSqliteD1Database(db),
+          SITE_SETTINGS_KV: {
+            get: async (id: string) => settings.get(id) ?? null,
+            put: async (id: string, value: string) => {
+              settings.set(id, value);
+            },
+            delete: async (id: string) => {
+              settings.delete(id);
+            },
+          } as unknown as Env["SITE_SETTINGS_KV"],
           INGEST_DO: {
             idFromName: (s: string) => s,
             get: () => ({ fetch: async () => Response.json({ activeNow: 3 }) }),
@@ -168,7 +217,10 @@ for (const method of ["none", "client_secret_post"]) {
           "journey:read",
           "system:read",
           "analysis:write",
-          "analysis:delete",
+          "site:read",
+          "site:write",
+          "tracking:read",
+          "tracking:write",
         ];
         if (elevated)
           db.exec(
@@ -256,7 +308,7 @@ for (const method of ["none", "client_secret_post"]) {
         expect(publicClient).toMatchObject({
           application_type: "native",
           grant_types: ["authorization_code"],
-          scope: allSupportedScopes,
+          scope: connectionScope,
         });
         expect(publicClient).not.toHaveProperty("ignored_extension");
         const authParams = new URLSearchParams({
@@ -386,7 +438,7 @@ for (const method of ["none", "client_secret_post"]) {
         const accessOnlyResult = await accessOnly.json();
         expect(accessOnlyResult).not.toHaveProperty("refresh_token");
         expect(accessOnlyResult).toMatchObject({
-          scope: "analytics:read analysis:read",
+          scope: connectionScope,
         });
         db.prepare("DELETE FROM oauth_clients WHERE id=?").run(
           publicClient.client_id,
@@ -599,13 +651,15 @@ for (const method of ["none", "client_secret_post"]) {
           `UPDATE team_members SET site_ids_json='["s3"]' WHERE team_id='t'`,
         );
         expect(await targetSites(teamToken)).toEqual(["s3"]);
-        expect(await auth(access_token)).toBeNull();
+        expect(await auth(access_token)).not.toBeNull();
+        expect(await targetSites(access_token)).toBeUndefined();
         db.exec(
           `UPDATE team_members SET site_ids_json='["outside"]' WHERE team_id='t'`,
         );
-        expect(await auth(teamToken)).toBeNull();
+        expect(await auth(teamToken)).not.toBeNull();
+        expect(await targetSites(teamToken)).toBeUndefined();
         db.exec(
-          "UPDATE team_members SET site_ids_json='[]'; DELETE FROM oauth_grants WHERE access_mode='teams'; DELETE FROM sites WHERE id='s3'",
+          "UPDATE team_members SET site_ids_json='[]'; DELETE FROM sites WHERE id='s3'",
         );
         const api = new Hono().route("/api/v1", v1Routes);
         const invokeApi = (
@@ -628,83 +682,25 @@ for (const method of ["none", "client_secret_post"]) {
               }),
             },
             env,
+            {
+              waitUntil: () => {},
+              passThroughOnException: () => {},
+              props: {},
+            },
           );
         expect((await invokeApi(access_token)).status).toBe(401);
         const apiUrl = new URL(origin + url);
         apiUrl.searchParams.set("resource", origin + "/api/v1");
         apiUrl.searchParams.set("scope", "analytics:read");
-        const apiHandle = handleOf(
-          await send(apiUrl.pathname + apiUrl.search, { headers: { cookie } }),
-        );
-        const apiCode = await codeOf(
-          await submitConsent({
-            handle: apiHandle,
-            decision: "approve",
-            selection: selection(["s"]),
-          }),
-        );
-        expect(
-          (
-            await post("/oauth/token", {
-              ...fields,
-              code: apiCode,
-              resource: origin + "/mcp",
-            })
-          ).status,
-        ).toBe(400);
-        const apiTokens = await post("/oauth/token", {
-          ...fields,
-          code: apiCode,
+        const deniedApiConsent = await send(apiUrl.pathname + apiUrl.search, {
+          headers: { cookie },
         });
-        expect(apiTokens.status).toBe(200);
-        const apiToken = ((await apiTokens.json()) as { access_token: string })
-          .access_token;
-        expect((await invokeApi(apiToken)).status).toBe(200);
-        expect((await invokeApi(apiToken, "other")).status).toBe(404);
-        for (const path of [
-          "retention/cohorts",
-          "channels",
-          "performance/summary",
-          "performance/timeseries",
-          "events/timeseries",
-        ]) {
-          expect
-            .soft(
-              (
-                await invokeApi(
-                  apiToken,
-                  "s",
-                  path === "retention/cohorts"
-                    ? { granularity: "day" }
-                    : path.endsWith("timeseries")
-                      ? { interval: "day" }
-                      : {},
-                  path,
-                )
-              ).status,
-              path,
-            )
-            .toBe(200);
-          expect((await invokeApi(apiToken, "s2", {}, path)).status).toBe(404);
-        }
+        expect(deniedApiConsent.status).toBe(303);
         expect(
-          (await invokeApi(apiToken, "s", {}, "events/search")).status,
-        ).toBe(403);
-        expect(
-          (
-            await invokeApi(apiToken, "s", {
-              filter: { type: "dsl", expression: 'page.query eq "test"' },
-            })
-          ).status,
-        ).not.toBe(200);
-        expect(
-          (
-            await send("/mcp", {
-              method: "POST",
-              headers: { authorization: "Bearer " + apiToken },
-            })
-          ).status,
-        ).toBe(401);
+          new URL(deniedApiConsent.headers.get("location")!).searchParams.get(
+            "error",
+          ),
+        ).toBe("invalid_target");
         const key = generateApiKeySecret();
         db.prepare(
           "INSERT INTO api_keys(id,team_id,name,key_prefix,key_hash,scopes_json) VALUES('k','t','Test',?,?,?)",
@@ -787,10 +783,30 @@ for (const method of ["none", "client_secret_post"]) {
         db.exec(
           "UPDATE configs SET config_key='instance' WHERE config_key='offline'",
         );
+        const keyTeam = await rpc(
+          "tools/call",
+          {
+            name: "query",
+            arguments: {
+              type: "team_sites",
+              subject: { type: "team", id: "t" },
+            },
+          },
+          "2026-07-28",
+          "tools/call",
+          key.apiKey,
+        );
+        const keyTeamResult = JSON.parse(await keyTeam.text()).result
+          .structuredContent;
+        expect(
+          keyTeamResult.data.items.map(
+            (site: { siteId: string; id: string }) => site.siteId ?? site.id,
+          ),
+        ).toContain("s");
         const list = await rpc("tools/list", {});
         const names = await list.text();
         expect(names).toContain("query_batch");
-        expect(JSON.parse(names).result.tools.length).toBe(elevated ? 13 : 6);
+        expect(JSON.parse(names).result.tools.length).toBe(elevated ? 18 : 6);
         expect(
           await (
             await rpc(
@@ -806,6 +822,125 @@ for (const method of ["none", "client_secret_post"]) {
         ).toContain("serverInfo");
         const tool = async (name: string, args: object) =>
           (await rpc("tools/call", { name, arguments: args })).text();
+        if (elevated) {
+          const listed = JSON.parse(names).result.tools as {
+            name: string;
+            annotations?: { readOnlyHint?: boolean };
+          }[];
+          for (const name of [
+            "create_site",
+            "update_site",
+            "update_site_settings",
+          ]) {
+            expect(
+              listed.find((entry) => entry.name === name)?.annotations
+                ?.readOnlyHint,
+            ).toBe(false);
+          }
+          const subject = { type: "site", id: "s" };
+          const call = async (name: string, args: object) =>
+            JSON.parse(await tool(name, args)).result;
+          const setup = await call("get_tracking_setup", { subject });
+          expect(setup.structuredContent).toMatchObject({
+            data: { siteId: "s", src: origin + "/script.js?siteId=s" },
+          });
+          const config = await call("get_resource", {
+            subject,
+            type: "tracking_settings",
+            id: "s",
+          });
+          expect(config.structuredContent).toMatchObject({
+            data: { tracking: { allowedDomains: ["example.org"] } },
+            version: expect.any(String),
+          });
+          const settings = await call("update_site_settings", {
+            subject,
+            id: "s",
+            type: "tracking",
+            expectedVersion: config.structuredContent.version,
+            dryRun: false,
+            data: { trackHash: false },
+          });
+          expect(settings.structuredContent).toMatchObject({
+            data: { trackHash: false },
+            version: expect.any(String),
+          });
+          const forbidden = await call("create_site", {
+            teamId: "t",
+            dryRun: false,
+            idempotencyKey: "explicit-denied-001",
+            data: { name: "Denied", domain: "denied.example.org" },
+          });
+          expect(forbidden.isError).toBe(true);
+          const diagnosis = await call("verify_tracking", { subject });
+          expect(diagnosis.structuredContent).toMatchObject({
+            siteId: "s",
+            configuration: "present",
+            clientInstallation: "unverified",
+            testTrafficSent: false,
+            recentAnalyticsStatus: "available",
+          });
+          const teamCall = async (name: string, args: object) =>
+            JSON.parse(
+              await (
+                await rpc(
+                  "tools/call",
+                  {
+                    name,
+                    arguments: args,
+                  },
+                  "2026-07-28",
+                  "tools/call",
+                  teamToken,
+                )
+              ).text(),
+            ).result;
+          const create = {
+            teamId: "t",
+            idempotencyKey: "real-http-onboarding-001",
+            data: { name: "Onboarding test", domain: "onboarding.example.org" },
+          };
+          const preview = await teamCall("create_site", {
+            ...create,
+            dryRun: true,
+          });
+          expect(preview.structuredContent).toMatchObject({
+            valid: true,
+            executed: false,
+          });
+          const created = await teamCall("create_site", {
+            ...create,
+            dryRun: false,
+          });
+          expect(created.structuredContent).toMatchObject({
+            data: { domain: "onboarding.example.org" },
+            version: expect.any(String),
+          });
+          expect(
+            (await teamCall("create_site", { ...create, dryRun: false }))
+              .structuredContent,
+          ).toEqual(created.structuredContent);
+          const newId = created.structuredContent.data.id as string;
+          const newSubject = { type: "site", id: newId };
+          const renamed = await teamCall("update_site", {
+            subject: newSubject,
+            id: newId,
+            dryRun: false,
+            expectedVersion: created.structuredContent.version,
+            data: { name: "Onboarding verified" },
+          });
+          expect(renamed.structuredContent).toMatchObject({
+            data: { id: newId, name: "Onboarding verified" },
+          });
+          const newSetup = await teamCall("get_tracking_setup", {
+            subject: newSubject,
+          });
+          expect(newSetup.structuredContent).toMatchObject({
+            data: { siteId: newId, src: origin + "/script.js?siteId=" + newId },
+          });
+          db.prepare("DELETE FROM sites WHERE id=?").run(newId);
+        }
+        db.exec("DELETE FROM oauth_grants WHERE access_mode='teams'");
         const brief = await tool("get_help", {});
         const listBytes = Buffer.byteLength(names);
         const helpBytes = Buffer.byteLength(brief);
@@ -813,7 +948,7 @@ for (const method of ["none", "client_secret_post"]) {
         expect(helpBytes).toBeLessThan(16384);
         console.info(
           "MCP discovery bytes",
-          elevated ? 13 : 6,
+          elevated ? 18 : 6,
           listBytes,
           helpBytes,
         );
@@ -834,25 +969,61 @@ for (const method of ["none", "client_secret_post"]) {
           JSON.parse(await tool(name, args)).result.structuredContent;
         const capabilities = await callResult("discover", {
           type: "capability",
+          limit: 100,
         });
+        const targetCapabilities = await callResult("discover", {
+          type: "capability",
+          subject,
+          limit: 100,
+        });
+        expect(targetCapabilities.subject).toBe("site");
+        expect(
+          targetCapabilities.items.map((x: { id: string }) => x.id),
+        ).not.toContain("team_sites");
+        expect(targetCapabilities.effectiveScopes).toContain("analytics:read");
+        const unauthorizedDiscovery = await rpc("tools/call", {
+          name: "discover",
+          arguments: {
+            type: "capability",
+            subject: { type: "site", id: "nonexistent-site" },
+          },
+        });
+        expect(JSON.stringify(await unauthorizedDiscovery.json())).toContain(
+          "unavailable",
+        );
+        if (elevated) {
+          const definitions = await callResult("discover", {
+            type: "dashboard_definition",
+            subject,
+            search: "traffic",
+            limit: 2,
+          });
+          expect(definitions.items).toHaveLength(2);
+          expect(definitions.items[0].id).toMatch(/^traffic\./);
+        }
         const allQueries = Object.keys(
           (await callResult("get_context", {})).reauthorization.queryScopes,
         );
         expect(allQueries.length).toBeGreaterThanOrEqual(23);
         for (const item of allQueries) {
           const help = await callResult("get_help", { topic: "query", item });
-          const scope =
-            item === "event_fields"
-              ? "event_schema:read"
-              : ["goal_summary", "goal_timeseries", "funnel"].includes(item)
-                ? "analysis:read"
-                : "analytics:read";
+          const scope = ["event_fields", "event_field_values"].includes(item)
+            ? "event_schema:read"
+            : ["goal_summary", "goal_timeseries", "funnel"].includes(item)
+              ? "analysis:read"
+              : "analytics:read";
           const allowed = elevated || scope === "analytics:read";
           expect(help.scope, item).toBe(scope);
           expect(help.available, item).toBe(allowed);
-          expect(capabilities.queries.includes(item), item).toBe(allowed);
-          expect(capabilities.teamQueries.includes(item), item).toBe(
-            allowed &&
+          const entry = capabilities.items.find(
+            (x: { id: string }) => x.id === item,
+          );
+          expect(Boolean(entry), item).toBe(allowed);
+          if (entry) {
+            expect(
+              entry.subject === "team" || entry.subject === "both",
+              item,
+            ).toBe(
               [
                 "overview",
                 "comparison",
@@ -860,10 +1031,12 @@ for (const method of ["none", "client_secret_post"]) {
                 "team_sites",
                 "breakdown",
               ].includes(item),
-          );
-          expect(capabilities.siteQueries.includes(item), item).toBe(
-            allowed && item !== "team_sites",
-          );
+            );
+            expect(
+              entry.subject === "site" || entry.subject === "both",
+              item,
+            ).toBe(item !== "team_sites");
+          }
           const check = await rpc("tools/call", {
             name: "query",
             arguments: { type: item, mode: "validate", subject },
@@ -881,9 +1054,14 @@ for (const method of ["none", "client_secret_post"]) {
             },
           });
           expect(mixed.status).toBe(403);
-          expect(
-            ((await mixed.json()) as { scope: string }).scope.split(" ").sort(),
-          ).toEqual(["analysis:read", "analytics:read", "event_schema:read"]);
+          expect(await mixed.json()).toMatchObject({
+            error: "permission_denied",
+            requiredPermissions: expect.arrayContaining([
+              "analysis:read",
+              "event_schema:read",
+            ]),
+          });
+          expect(mixed.headers.get("www-authenticate")).toBeNull();
         } else {
           const site = { type: "site", id: "s", view: "both", subject };
           const data = await callResult("get_resource", site);
@@ -907,6 +1085,33 @@ for (const method of ["none", "client_secret_post"]) {
           "summary",
           "trend",
         ]);
+        expect(detail.meta).toMatchObject({
+          queryType: "event_detail",
+          subject,
+          requestedScope: "auto",
+          filterApplied: false,
+        });
+        const selected = await callResult("query", {
+          type: "event_detail",
+          subject,
+          params: { eventName: "signup" },
+          resultFields: ["summary"],
+        });
+        expect(selected.data).toEqual({ summary: detail.data.summary });
+        expect(selected.meta).toMatchObject({
+          resultFields: ["summary"],
+          queryType: "event_detail",
+          subject,
+        });
+        expect(
+          await tool("query", {
+            type: "event_detail",
+            subject,
+            params: { eventName: "signup" },
+            resultFields: ["not_a_field"],
+          }),
+        ).toContain("isError");
+
         const fieldsQuery = { type: "event_fields", subject };
         if (elevated) {
           const response = await tool("query", fieldsQuery);
@@ -919,9 +1124,13 @@ for (const method of ["none", "client_secret_post"]) {
           ] as const) {
             const denied = await rpc("tools/call", { name, arguments: args });
             expect(denied.status).toBe(403);
-            expect(denied.headers.get("www-authenticate")).toContain(
-              "event_schema:read",
-            );
+            expect(denied.headers.get("www-authenticate")).toBeNull();
+            expect(await denied.json()).toMatchObject({
+              error: "permission_denied",
+              requiredPermissions: expect.arrayContaining([
+                "event_schema:read",
+              ]),
+            });
           }
         }
         if (!elevated) {
@@ -932,18 +1141,22 @@ for (const method of ["none", "client_secret_post"]) {
           ]) {
             const missing = await rpc("tools/call", { name, arguments: data });
             expect(missing.status).toBe(403);
-            expect(missing.headers.get("www-authenticate")).toContain(
-              'scope="analytics:read analysis:read"',
-            );
+            expect(missing.headers.get("www-authenticate")).toBeNull();
+            expect(await missing.json()).toMatchObject({
+              error: "permission_denied",
+              requiredPermissions: expect.arrayContaining(["analysis:read"]),
+            });
           }
           const step = await rpc("tools/call", {
             name: "save_resource",
             arguments: {},
           });
           expect(step.status).toBe(403);
-          expect(step.headers.get("www-authenticate")).toContain(
-            'scope="analytics:read analysis:read analysis:write"',
-          );
+          expect(step.headers.get("www-authenticate")).toBeNull();
+          expect(await step.json()).toMatchObject({
+            error: "permission_denied",
+            requiredPermissions: expect.arrayContaining(["analysis:write"]),
+          });
           expect(await tool("get_context", {})).toContain("reauthorization");
         }
         if (elevated) {
@@ -966,6 +1179,42 @@ for (const method of ["none", "client_secret_post"]) {
               subject,
             }),
           ).toContain("geo.country");
+          const pageFilter = { type: "dsl", expression: 'page.path eq "/"' };
+          expect(
+            (
+              await call("process_filter", {
+                subject,
+                action: "normalize",
+                filter: pageFilter,
+              })
+            ).isError,
+          ).not.toBe(true);
+          expect(
+            (
+              await call("query", {
+                subject,
+                type: "overview",
+                filter: pageFilter,
+              })
+            ).isError,
+          ).not.toBe(true);
+          expect(
+            (
+              await call("process_filter", {
+                subject,
+                action: "normalize",
+                filter: { type: "dsl", expression: 'user.id eq "secret"' },
+              })
+            ).isError,
+          ).toBe(true);
+          expect(
+            (
+              await call("discover", {
+                type: "filter_field",
+                search: "page.path",
+              })
+            ).structuredContent.items.map((item: { id: string }) => item.id),
+          ).toContain("page.path");
           const saved = { type: "saved", id: "us" };
           const dsl = { type: "dsl", expression: 'geo.country eq "US"' };
           const inline = {
@@ -1019,6 +1268,43 @@ for (const method of ["none", "client_secret_post"]) {
                 filter: saved,
               })
             ).isError,
+          ).not.toBe(true);
+          expect(
+            await tool("discover", {
+              type: "resource",
+              resourceType: "saved_filter",
+              subject,
+            }),
+          ).toContain("US");
+          expect(
+            (
+              await call("get_resource", {
+                subject,
+                type: "saved_filter",
+                id: "us",
+              })
+            ).isError,
+          ).not.toBe(true);
+          db.exec(
+            "INSERT INTO users(id,email,username) VALUES('filter-other','filter@example.org','filter-other'); UPDATE saved_filters SET owner_user_id='filter-other' WHERE id='us'",
+          );
+          expect(
+            (
+              await call("process_filter", {
+                subject,
+                action: "normalize",
+                filter: saved,
+              })
+            ).isError,
+          ).toBe(true);
+          expect(
+            (
+              await call("get_resource", {
+                subject,
+                type: "saved_filter",
+                id: "us",
+              })
+            ).isError,
           ).toBe(true);
           for (const type of ["funnel", "saved_filter"]) {
             expect(
@@ -1026,6 +1312,1074 @@ for (const method of ["none", "client_secret_post"]) {
                 .isError,
             ).toBe(true);
           }
+          for (const [name, args] of [
+            [
+              "discover",
+              { type: "resource", resourceType: "dashboard", subject },
+            ],
+            [
+              "discover",
+              {
+                type: "resource",
+                resourceType: "goal",
+                subject: { type: "personal" },
+              },
+            ],
+            ["discover", { type: "resource", resourceType: "goal" }],
+            ["get_resource", { subject, type: "dashboard", id: "missing" }],
+            [
+              "get_resource",
+              { subject: { type: "personal" }, type: "goal", id: "missing" },
+            ],
+          ] as const) {
+            expect((await call(name, args)).isError, name).toBe(true);
+          }
+          const filterCreate = {
+            subject,
+            type: "saved_filter",
+            action: "create",
+            idempotencyKey: "create-filter-01",
+            data: { name: "Personal filter", filterDsl: 'geo.country eq "JP"' },
+          };
+          expect(
+            (await callResult("save_resource", filterCreate)).executed,
+          ).toBe(false);
+          const personal = await callResult("save_resource", {
+            ...filterCreate,
+            dryRun: false,
+          });
+          expect(personal.data).toMatchObject({
+            visibility: "private",
+            isOwner: true,
+            canEdit: true,
+          });
+          const filterItem = {
+            subject,
+            type: "saved_filter",
+            id: personal.data.id,
+          };
+          expect(
+            (
+              await callResult("save_resource", {
+                ...filterCreate,
+                dryRun: false,
+              })
+            ).data.id,
+          ).toBe(filterItem.id);
+          expect(
+            (
+              await call("save_resource", {
+                ...filterCreate,
+                dryRun: false,
+                data: { ...filterCreate.data, name: "Different" },
+              })
+            ).isError,
+          ).toBe(true);
+          expect((await callResult("get_resource", filterItem)).version).toBe(
+            personal.version,
+          );
+          const patchFilter = {
+            ...filterItem,
+            action: "update",
+            data: { name: "Shared filter", visibility: "team" },
+            expectedVersion: personal.version,
+          };
+          expect(
+            (await callResult("save_resource", patchFilter)).executed,
+          ).toBe(false);
+          const shared = await callResult("save_resource", {
+            ...patchFilter,
+            dryRun: false,
+          });
+          expect(shared.data.visibility).toBe("team");
+          expect(
+            (await call("save_resource", { ...patchFilter, dryRun: false }))
+              .isError,
+          ).toBe(true);
+          const previewFilter = await callResult("delete_resource", filterItem);
+          expect(previewFilter.version).toBe(shared.version);
+          expect(
+            (
+              await call("delete_resource", {
+                ...filterItem,
+                confirmId: filterItem.id,
+                expectedVersion: personal.version,
+              })
+            ).isError,
+          ).toBe(true);
+          expect(
+            (
+              await callResult("delete_resource", {
+                ...filterItem,
+                confirmId: filterItem.id,
+                expectedVersion: shared.version,
+              })
+            ).deleted,
+          ).toBe(true);
+          expect((await call("get_resource", filterItem)).isError).toBe(true);
+          expect(
+            (await call("save_resource", { ...filterCreate, dryRun: false }))
+              .isError,
+          ).toBe(true);
+          db.exec("UPDATE saved_filters SET visibility='team' WHERE id='us'");
+          const otherFilter = await callResult("get_resource", {
+            subject,
+            type: "saved_filter",
+            id: "us",
+          });
+          expect(otherFilter.data).toMatchObject({
+            isOwner: false,
+            canEdit: false,
+            canDelete: true,
+          });
+          expect(
+            (
+              await call("save_resource", {
+                subject,
+                type: "saved_filter",
+                id: "us",
+                action: "update",
+                expectedVersion: otherFilter.version,
+                data: { name: "Forbidden" },
+                dryRun: false,
+              })
+            ).isError,
+          ).toBe(true);
+          const duplicateBase = {
+            ...filterCreate,
+            idempotencyKey: "duplicate-base",
+            data: { name: "Duplicate base", filterDsl: 'geo.country eq "DE"' },
+            dryRun: false,
+          };
+          await callResult("save_resource", duplicateBase);
+          const duplicateTry = {
+            ...duplicateBase,
+            idempotencyKey: "duplicate-retry",
+            data: { ...duplicateBase.data, name: "Duplicate rejected" },
+          };
+          expect((await call("save_resource", duplicateTry)).isError).toBe(
+            true,
+          );
+          const corrected = await callResult("save_resource", {
+            ...duplicateTry,
+            data: { ...duplicateTry.data, filterDsl: 'geo.country eq "FR"' },
+          });
+          expect(corrected.data.name).toBe("Duplicate rejected");
+          const annotationCreate = {
+            subject,
+            type: "annotation",
+            action: "create",
+            idempotencyKey: "annotation-create-01",
+            data: {
+              title: "Release",
+              occurredAt: 1797250000000,
+              description: "Release note",
+            },
+          };
+          expect(
+            (await callResult("save_resource", annotationCreate)).executed,
+          ).toBe(false);
+          const annotation = await callResult("save_resource", {
+            ...annotationCreate,
+            dryRun: false,
+          });
+          const annotationItem = {
+            subject,
+            type: "annotation",
+            id: annotation.data.id,
+          };
+          expect(
+            db
+              .prepare("SELECT created_by_user_id FROM annotations WHERE id=?")
+              .get(annotation.data.id),
+          ).toMatchObject({ created_by_user_id: "u" });
+          expect(
+            (
+              await callResult("save_resource", {
+                ...annotationCreate,
+                dryRun: false,
+              })
+            ).data.id,
+          ).toBe(annotationItem.id);
+          expect(
+            await tool("discover", {
+              type: "resource",
+              resourceType: "annotation",
+              subject,
+            }),
+          ).toContain(annotationItem.id);
+          expect(
+            (await callResult("get_resource", annotationItem)).version,
+          ).toBe(annotation.version);
+          const updatedAnnotation = await callResult("save_resource", {
+            ...annotationItem,
+            action: "update",
+            dryRun: false,
+            expectedVersion: annotation.version,
+            data: { title: "Updated release" },
+          });
+          expect(updatedAnnotation.data.title).toBe("Updated release");
+          expect(
+            (
+              await call("delete_resource", {
+                ...annotationItem,
+                confirmId: annotationItem.id,
+                expectedVersion: annotation.version,
+              })
+            ).isError,
+          ).toBe(true);
+          const annotationPreview = await callResult(
+            "delete_resource",
+            annotationItem,
+          );
+          expect(annotationPreview.version).toBe(updatedAnnotation.version);
+          expect(
+            (
+              await callResult("delete_resource", {
+                ...annotationItem,
+                confirmId: annotationItem.id,
+                expectedVersion: annotationPreview.version,
+              })
+            ).deleted,
+          ).toBe(true);
+          expect((await call("get_resource", annotationItem)).isError).toBe(
+            true,
+          );
+          expect(
+            (
+              await call("save_resource", {
+                ...annotationCreate,
+                dryRun: false,
+              })
+            ).isError,
+          ).toBe(true);
+          const dashboardConfig = (source: object) => ({
+            defaults: {},
+            cards: [
+              {
+                id: "views",
+                title: "Views",
+                visualization: { type: "metric", options: {} },
+                slots: {
+                  value: {
+                    type: {
+                      definitionId: "traffic.views",
+                      shape: "scalar",
+                      semanticParams: {},
+                    },
+                    bindings: [
+                      {
+                        id: "views-binding",
+                        source,
+                        context: { filterMode: "inherit" },
+                      },
+                    ],
+                  },
+                },
+              },
+            ],
+            layout: {
+              baseColumns: 6,
+              items: [{ cardId: "views", size: "cube" }],
+              overrides: {},
+            },
+          });
+          const dashboardCreate = {
+            subject: { type: "personal" },
+            type: "dashboard",
+            action: "create",
+            idempotencyKey: "create-dashboard-01",
+            data: {
+              name: "Personal overview",
+              config: dashboardConfig({ type: "site", siteId: "s" }),
+            },
+          };
+          const dashboardHelp = await callResult("get_help", {
+            topic: "save_resource",
+            item: "dashboard",
+            detail: "schema",
+          });
+          expect(dashboardHelp.dataSchemas.create).toBeTruthy();
+          expect(
+            (await callResult("save_resource", dashboardCreate)).executed,
+          ).toBe(false);
+          expect(
+            (
+              await call("save_resource", {
+                ...dashboardCreate,
+                data: {
+                  ...dashboardCreate.data,
+                  config: dashboardConfig({ type: "site", siteId: "outside" }),
+                },
+              })
+            ).isError,
+          ).toBe(true);
+          expect(
+            (
+              await call("save_resource", {
+                ...dashboardCreate,
+                data: {
+                  ...dashboardCreate.data,
+                  config: dashboardConfig({ type: "team", teamId: "t" }),
+                },
+              })
+            ).isError,
+          ).toBe(true);
+          const dashboard = await callResult("save_resource", {
+            ...dashboardCreate,
+            dryRun: false,
+          });
+          const dashboardItem = {
+            subject: dashboardCreate.subject,
+            type: "dashboard",
+            id: dashboard.data.id,
+          };
+          expect(dashboard.data).toMatchObject({
+            visibility: "private",
+            teamId: null,
+            cardCount: 1,
+            isOwner: true,
+            revision: 1,
+          });
+          expect(dashboard.data).not.toHaveProperty("config");
+          expect(
+            (
+              await callResult("save_resource", {
+                ...dashboardCreate,
+                dryRun: false,
+              })
+            ).data.id,
+          ).toBe(dashboardItem.id);
+          expect(
+            (
+              await callResult("get_resource", {
+                ...dashboardItem,
+                includeConfig: true,
+              })
+            ).data.config.cards[0].id,
+          ).toBe("views");
+          expect(
+            (
+              await callResult("get_resource", {
+                ...dashboardItem,
+                cardId: "views",
+              })
+            ).data.card.id,
+          ).toBe("views");
+          expect(
+            (
+              await callResult("discover", {
+                type: "resource",
+                resourceType: "dashboard",
+                subject: dashboardCreate.subject,
+              })
+            ).items,
+          ).toEqual([expect.objectContaining({ id: dashboardItem.id })]);
+          const cardData = await callResult("get_resource", {
+            ...dashboardItem,
+            view: "data",
+            cardId: "views",
+            timeRange: {
+              kind: "preset",
+              preset: "last_7_days",
+              timeZone: "UTC",
+            },
+          });
+          expect(cardData.data).toMatchObject({
+            cardId: "views",
+            status: "ok",
+            queriesExecuted: 1,
+            bindings: [
+              {
+                bindingId: "views-binding",
+                status: "ok",
+                value: expect.any(Number),
+              },
+            ],
+          });
+          const comparisonOverview = await callResult("query", {
+            subject,
+            type: "overview",
+            timeRange: {
+              kind: "preset",
+              preset: "last_7_days",
+              timeZone: "UTC",
+            },
+          });
+          expect(cardData.data.bindings[0].value).toBe(
+            comparisonOverview.data.current.views,
+          );
+          expect(
+            (await call("get_resource", { ...dashboardItem, view: "data" }))
+              .isError,
+          ).toBe(true);
+          const card = (
+            await callResult("get_resource", {
+              ...dashboardItem,
+              cardId: "views",
+            })
+          ).data.card;
+          const cardEdit = {
+            ...dashboardItem,
+            action: "update",
+            expectedVersion: dashboard.version,
+            data: {
+              cardEdits: [
+                { action: "upsert", card: { ...card, title: "Traffic views" } },
+              ],
+            },
+          };
+          expect((await callResult("save_resource", cardEdit)).executed).toBe(
+            false,
+          );
+          expect(
+            (
+              await callResult("get_resource", {
+                ...dashboardItem,
+                cardId: "views",
+              })
+            ).data.card.title,
+          ).toBe("Views");
+          const edited = await callResult("save_resource", {
+            ...cardEdit,
+            dryRun: false,
+          });
+          expect(edited.version).toBe("2");
+          expect(
+            (
+              await callResult("get_resource", {
+                ...dashboardItem,
+                cardId: "views",
+              })
+            ).data.card.title,
+          ).toBe("Traffic views");
+          expect(
+            (await call("save_resource", { ...cardEdit, dryRun: false }))
+              .isError,
+          ).toBe(true);
+          const removed = await callResult("save_resource", {
+            ...dashboardItem,
+            action: "update",
+            expectedVersion: edited.version,
+            dryRun: false,
+            data: { cardEdits: [{ action: "remove", cardId: "views" }] },
+          });
+          expect(removed.data.cardCount).toBe(0);
+          const added = await callResult("save_resource", {
+            ...dashboardItem,
+            action: "update",
+            expectedVersion: removed.version,
+            dryRun: false,
+            data: { cardEdits: [{ action: "upsert", card, size: "cube" }] },
+          });
+          expect(added.data.cardCount).toBe(1);
+          const changedDashboard = await callResult("save_resource", {
+            ...dashboardItem,
+            action: "update",
+            expectedVersion: added.version,
+            data: { name: "Renamed" },
+            dryRun: false,
+          });
+          expect(changedDashboard.version).toBe("5");
+          expect(
+            (
+              await call("save_resource", {
+                ...dashboardItem,
+                action: "update",
+                expectedVersion: dashboard.version,
+                data: { name: "Stale" },
+                dryRun: false,
+              })
+            ).isError,
+          ).toBe(true);
+          expect(
+            (
+              await call("delete_resource", {
+                ...dashboardItem,
+                confirmId: dashboardItem.id,
+                expectedVersion: dashboard.version,
+              })
+            ).isError,
+          ).toBe(true);
+          expect(
+            (await callResult("delete_resource", dashboardItem)).version,
+          ).toBe(changedDashboard.version);
+          expect(
+            (
+              await callResult("delete_resource", {
+                ...dashboardItem,
+                confirmId: dashboardItem.id,
+                expectedVersion: changedDashboard.version,
+              })
+            ).deleted,
+          ).toBe(true);
+          expect(
+            (await call("save_resource", { ...dashboardCreate, dryRun: false }))
+              .isError,
+          ).toBe(true);
+          const teamDashboardCreate = {
+            ...dashboardCreate,
+            subject: { type: "team", id: "t" },
+            idempotencyKey: "team-dashboard-create",
+            data: {
+              ...dashboardCreate.data,
+              visibility: "team",
+              name: "Team overview",
+            },
+          };
+          const teamDashboard = await callResult("save_resource", {
+            ...teamDashboardCreate,
+            dryRun: false,
+          });
+          expect(teamDashboard.data).toMatchObject({
+            teamId: "t",
+            visibility: "team",
+          });
+          expect(
+            (
+              await call("get_resource", {
+                ...dashboardItem,
+                id: teamDashboard.data.id,
+              })
+            ).isError,
+          ).toBe(true);
+          db.prepare("UPDATE api_keys SET scopes_json=? WHERE id='k'").run(
+            JSON.stringify(["analytics:read", "analysis:read"]),
+          );
+          const keyDashboard = await rpc(
+            "tools/call",
+            {
+              name: "get_resource",
+              arguments: {
+                subject: teamDashboardCreate.subject,
+                type: "dashboard",
+                id: teamDashboard.data.id,
+              },
+            },
+            "2026-07-28",
+            "tools/call",
+            key.apiKey,
+          );
+          expect(
+            JSON.parse(await keyDashboard.text()).result.structuredContent.data
+              .id,
+          ).toBe(teamDashboard.data.id);
+          const restDashboard = (path: string, method = "GET") =>
+            v1Routes.request(
+              "https://insight.example.org" + path,
+              { method, headers: { authorization: "Bearer " + key.apiKey } },
+              env,
+              {
+                waitUntil: () => {},
+                passThroughOnException: () => {},
+                props: {},
+              },
+            );
+          const restList = await restDashboard("/team/dashboards");
+          expect(restList.status).toBe(200);
+          expect(((await restList.json()) as any).data.items).toEqual([
+            expect.objectContaining({ id: teamDashboard.data.id }),
+          ]);
+          const restGet = await restDashboard(
+            "/team/dashboards/" + teamDashboard.data.id + "?includeConfig=true",
+          );
+          expect(restGet.status).toBe(200);
+          expect(((await restGet.json()) as any).data.config.cards[0].id).toBe(
+            "views",
+          );
+          expect(
+            (
+              await restDashboard(
+                "/team/dashboards/" + teamDashboard.data.id,
+                "PATCH",
+              )
+            ).status,
+          ).toBe(405);
+          expect(
+            (await restDashboard("/team/dashboards/" + dashboardItem.id))
+              .status,
+          ).toBe(404);
+          // A shared dashboard does not override the key's current site restriction.
+          db.prepare("UPDATE api_keys SET site_ids_json=? WHERE id='k'").run(
+            JSON.stringify(["s2"]),
+          );
+          expect(
+            (await restDashboard("/team/dashboards/" + teamDashboard.data.id))
+              .status,
+          ).toBe(404);
+          const hiddenList = await restDashboard("/team/dashboards");
+          expect(hiddenList.status).toBe(200);
+          expect(
+            ((await hiddenList.json()) as { data: { items: unknown[] } }).data
+              .items,
+          ).toEqual([]);
+          db.prepare("UPDATE api_keys SET site_ids_json=? WHERE id='k'").run(
+            "[]",
+          );
+          db.prepare("UPDATE dashboards SET config_json=? WHERE id=?").run(
+            JSON.stringify(
+              dashboardConfig({ type: "site", siteId: "outside" }),
+            ),
+            teamDashboard.data.id,
+          );
+          expect(
+            (
+              await call("get_resource", {
+                subject: teamDashboardCreate.subject,
+                type: "dashboard",
+                id: teamDashboard.data.id,
+              })
+            ).isError,
+          ).toBe(true);
+          const funnelCreate = {
+            subject,
+            type: "funnel",
+            action: "create",
+            idempotencyKey: "create-funnel-01",
+            data: {
+              name: "Signup funnel",
+              filterDslVersion: 1,
+              progressionScope: "session",
+              conversionWindowMs: null,
+              steps: [
+                { id: "first", filterDsl: 'page.path eq "/first"' },
+                { id: "second", filterDsl: 'page.path eq "/second"' },
+              ],
+            },
+          };
+          expect(
+            (await call("save_resource", funnelCreate)).structuredContent,
+          ).toMatchObject({ executed: false });
+          expect(
+            (
+              await call("save_resource", {
+                ...funnelCreate,
+                data: { ...funnelCreate.data, steps: [] },
+              })
+            ).isError,
+          ).toBe(true);
+          const funnelCreated = await callResult("save_resource", {
+            ...funnelCreate,
+            dryRun: false,
+          });
+          expect(funnelCreated.version).toMatch(/^[a-f0-9]{64}$/);
+          const funnelItem = {
+            subject,
+            type: "funnel",
+            id: funnelCreated.data.id,
+          };
+          expect(
+            (
+              await callResult("save_resource", {
+                ...funnelCreate,
+                dryRun: false,
+              })
+            ).data.id,
+          ).toBe(funnelItem.id);
+          expect(
+            (
+              await call("save_resource", {
+                ...funnelCreate,
+                dryRun: false,
+                data: { ...funnelCreate.data, name: "Changed" },
+              })
+            ).isError,
+          ).toBe(true);
+          async function verifyDashboardBinding(
+            definitionId: string,
+            shape: string,
+            visualization: string,
+            slotId: string,
+            sourceParams: Record<string, string>,
+            key: string,
+            semanticParams: Record<string, unknown> = {},
+            comparison: "off" | "previous" = "off",
+            source: object = { type: "site", siteId: "s" },
+          ) {
+            const config = dashboardConfig(source);
+            const oldCard = config.cards[0];
+            const card = {
+              ...oldCard,
+              visualization: { type: visualization, options: {} },
+              slots: {
+                [slotId]: {
+                  type: { definitionId, shape, semanticParams },
+                  bindings: [
+                    { ...oldCard.slots.value.bindings[0], sourceParams },
+                  ],
+                },
+              },
+            };
+            const created = await callResult("save_resource", {
+              ...dashboardCreate,
+              idempotencyKey: key,
+              dryRun: false,
+              data: {
+                name: key,
+                config: {
+                  ...config,
+                  defaults: {
+                    ...config.defaults,
+                    comparison: { mode: comparison },
+                  },
+                  cards: [card],
+                  layout: {
+                    ...config.layout,
+                    items: [
+                      {
+                        cardId: "views",
+                        size: shape === "scalar" ? "cube" : "bigCube",
+                      },
+                    ],
+                  },
+                },
+              },
+            });
+            const target = {
+              subject: dashboardCreate.subject,
+              type: "dashboard",
+              id: created.data.id,
+            };
+            const result = await callResult("get_resource", {
+              ...target,
+              view: "data",
+              cardId: "views",
+              timeRange: {
+                kind: "preset",
+                preset: shape === "matrix" ? "yesterday" : "last_7_days",
+                timeZone: "UTC",
+              },
+            });
+            if (sourceParams.goalId || sourceParams.funnelId) {
+              const referenced = {
+                subject,
+                type: sourceParams.goalId ? "goal" : "funnel",
+                id: sourceParams.goalId ?? sourceParams.funnelId,
+              };
+              const definition = await callResult("get_resource", {
+                ...referenced,
+                includeReferences: true,
+              });
+              expect(definition.references).toMatchObject({
+                complete: false,
+                items: expect.arrayContaining([
+                  expect.objectContaining({
+                    dashboardId: target.id,
+                    cardId: "views",
+                    slotId,
+                    bindingId: "views-binding",
+                  }),
+                ]),
+              });
+              const impact = await callResult("delete_resource", referenced);
+              expect(impact.references).toEqual(definition.references);
+            }
+            const preview = await callResult("delete_resource", target);
+            expect(
+              (
+                await callResult("delete_resource", {
+                  ...target,
+                  confirmId: target.id,
+                  expectedVersion: preview.version,
+                })
+              ).deleted,
+            ).toBe(true);
+            return result.data;
+          }
+          const funnelCardData = await verifyDashboardBinding(
+            "funnel.steps",
+            "ordered-steps",
+            "funnel",
+            "steps",
+            { funnelId: funnelItem.id },
+            "card-funnel-test",
+          );
+          expect(funnelCardData).toMatchObject({
+            status: "ok",
+            bindings: [
+              {
+                status: "ok",
+                steps: expect.arrayContaining([
+                  expect.objectContaining({ stepId: "first" }),
+                  expect.objectContaining({ stepId: "second" }),
+                ]),
+              },
+            ],
+          });
+          const calculatedCard = await verifyDashboardBinding(
+            "calculated",
+            "scalar",
+            "metric",
+            "value",
+            {},
+            "card-formula-test",
+            {
+              operands: {
+                A: { definitionId: "traffic.views" },
+                B: { definitionId: "traffic.views" },
+              },
+              formula: "A+B",
+            },
+            "previous",
+          );
+          expect(calculatedCard).toMatchObject({
+            status: "ok",
+            comparison: "previous",
+            queriesExecuted: 2,
+            bindings: [
+              {
+                status: "ok",
+                value: expect.any(Number),
+                referenceStatus: "ok",
+                referenceValue: expect.any(Number),
+              },
+            ],
+          });
+          expect(calculatedCard.bindings[0].value).toBe(
+            comparisonOverview.data.current.views * 2,
+          );
+          const multiSiteCard = await verifyDashboardBinding(
+            "traffic.views",
+            "scalar",
+            "metric",
+            "value",
+            {},
+            "card-sites-test",
+            {},
+            "off",
+            { type: "sites", siteIds: ["s", "s2"] },
+          );
+          const secondOverview = await callResult("query", {
+            subject: { type: "site", id: "s2" },
+            type: "overview",
+            timeRange: {
+              kind: "preset",
+              preset: "last_7_days",
+              timeZone: "UTC",
+            },
+          });
+          expect(multiSiteCard).toMatchObject({
+            status: "ok",
+            queriesExecuted: 2,
+            bindings: [
+              {
+                status: "ok",
+                siteCount: 2,
+                visitorDeduplication: "within_site_only",
+              },
+            ],
+          });
+          expect(multiSiteCard.bindings[0].value).toBe(
+            comparisonOverview.data.current.views +
+              secondOverview.data.current.views,
+          );
+          expect(
+            (
+              await call("save_resource", {
+                ...dashboardCreate,
+                data: {
+                  ...dashboardCreate.data,
+                  config: dashboardConfig({
+                    type: "sites",
+                    siteIds: ["s", "outside"],
+                  }),
+                },
+              })
+            ).isError,
+          ).toBe(true);
+          const geoCard = await verifyDashboardBinding(
+            "traffic.visitors",
+            "geo-series",
+            "geo-map",
+            "geo",
+            {},
+            "card-geo-test",
+          );
+          expect(geoCard).toMatchObject({
+            status: "ok",
+            queriesExecuted: 1,
+            bindings: [
+              {
+                status: "ok",
+                granularity: "country",
+                countries: expect.any(Array),
+                truncated: expect.any(Boolean),
+              },
+            ],
+          });
+          const heatmapCard = await verifyDashboardBinding(
+            "traffic.views",
+            "matrix",
+            "heatmap",
+            "cells",
+            {},
+            "card-heatmap-test",
+          );
+          expect(heatmapCard).toMatchObject({
+            status: "ok",
+            queriesExecuted: 1,
+            bindings: [
+              {
+                status: "ok",
+                measure: "views",
+                interval: "hour",
+                dayIndex: "monday=0",
+              },
+            ],
+          });
+          expect(heatmapCard.bindings[0].cells).toHaveLength(168);
+          const categoryData = await verifyDashboardBinding(
+            "traffic.views",
+            "category-series",
+            "category-bar",
+            "series",
+            {},
+            "card-category-test",
+            { dimension: "geo.country" },
+          );
+          expect(categoryData).toMatchObject({
+            status: "ok",
+            bindings: [
+              {
+                status: "ok",
+                series: {
+                  dimension: "geo.country",
+                  items: expect.any(Array),
+                  truncated: expect.any(Boolean),
+                },
+                shareBasis: "returned-counts",
+              },
+            ],
+          });
+          const performanceData = await verifyDashboardBinding(
+            "performance.lcp",
+            "scalar",
+            "metric",
+            "value",
+            {},
+            "card-performance-test",
+            { statistic: "p75" },
+          );
+          expect(performanceData).toMatchObject({
+            status: "ok",
+            bindings: [
+              { status: "ok", statistic: "p75", samples: expect.any(Number) },
+            ],
+          });
+          const performanceTrend = await verifyDashboardBinding(
+            "performance.lcp",
+            "time-series",
+            "time-series",
+            "series",
+            {},
+            "card-performance-trend-test",
+            { statistic: "p75" },
+          );
+          expect(performanceTrend).toMatchObject({
+            status: "ok",
+            bindings: [{ status: "ok", points: expect.any(Array) }],
+          });
+          const retentionData = await verifyDashboardBinding(
+            "retention.cohorts",
+            "cohort-matrix",
+            "retention",
+            "cohorts",
+            {},
+            "card-retention-test",
+            { granularity: "day" },
+          );
+          expect(retentionData).toMatchObject({
+            status: "ok",
+            bindings: [
+              { status: "ok", granularity: "day", cohorts: expect.any(Array) },
+            ],
+          });
+          const eventCategoryData = await verifyDashboardBinding(
+            "event.count",
+            "category-series",
+            "category-bar",
+            "series",
+            {},
+            "card-event-category-test",
+            { dimension: "event.name" },
+          );
+          expect(eventCategoryData).toMatchObject({
+            status: "ok",
+            bindings: [
+              {
+                status: "ok",
+                series: { dimension: "event.name", items: expect.any(Array) },
+              },
+            ],
+          });
+          const realtimeData = await verifyDashboardBinding(
+            "realtime.active-visitors",
+            "scalar",
+            "metric",
+            "value",
+            {},
+            "card-realtime-test",
+          );
+          expect(realtimeData).toMatchObject({
+            status: "ok",
+            bindings: [
+              {
+                status: "ok",
+                value: expect.any(Number),
+                rangeIgnored: true,
+                filterIgnored: true,
+              },
+            ],
+          });
+          const funnelRead = await callResult("get_resource", funnelItem);
+          expect(funnelRead.version).toBe(funnelCreated.version);
+          const funnelUpdate = {
+            ...funnelItem,
+            action: "update",
+            expectedVersion: funnelRead.version,
+            data: { name: "Updated funnel" },
+          };
+          expect(
+            (await callResult("save_resource", funnelUpdate)).executed,
+          ).toBe(false);
+          const updatedFunnel = await callResult("save_resource", {
+            ...funnelUpdate,
+            dryRun: false,
+          });
+          expect(updatedFunnel.data.name).toBe("Updated funnel");
+          expect(updatedFunnel.version).not.toBe(funnelRead.version);
+          expect(
+            (await call("save_resource", { ...funnelUpdate, dryRun: false }))
+              .isError,
+          ).toBe(true);
+          const funnelPreview = await callResult("delete_resource", funnelItem);
+          expect(funnelPreview).toMatchObject({
+            preview: true,
+            version: updatedFunnel.version,
+          });
+          expect(
+            (
+              await call("delete_resource", {
+                ...funnelItem,
+                confirmId: funnelItem.id,
+                expectedVersion: funnelRead.version,
+              })
+            ).isError,
+          ).toBe(true);
+          expect(
+            (
+              await callResult("delete_resource", {
+                ...funnelItem,
+                confirmId: funnelItem.id,
+                expectedVersion: funnelPreview.version,
+              })
+            ).archived,
+          ).toBe(true);
+          expect((await call("get_resource", funnelItem)).isError).toBe(true);
+          expect(
+            (await call("save_resource", { ...funnelCreate, dryRun: false }))
+              .isError,
+          ).toBe(true);
           const goal = { subject, type: "goal" };
           const create = {
             ...goal,
@@ -1035,7 +2389,17 @@ for (const method of ["none", "client_secret_post"]) {
           };
           expect(
             (await call("save_resource", create)).structuredContent,
-          ).toMatchObject({ executed: false });
+          ).toMatchObject({
+            executed: false,
+            preview: {
+              action: "create",
+              type: "goal",
+              versionReserved: false,
+              changes: expect.arrayContaining([
+                expect.objectContaining({ field: "name", after: "test" }),
+              ]),
+            },
+          });
           expect(
             (await call("save_resource", { ...create, id: "already-set" }))
               .isError,
@@ -1095,6 +2459,30 @@ for (const method of ["none", "client_secret_post"]) {
             expect(result).toContain("resolvedRange");
             if (view === "both") expect(result).toContain("definition");
           }
+          const goalCardData = await verifyDashboardBinding(
+            "goal.converted",
+            "scalar",
+            "metric",
+            "value",
+            { goalId: item.id },
+            "card-goal-test",
+          );
+          expect(goalCardData).toMatchObject({
+            status: "ok",
+            bindings: [{ status: "ok", value: expect.any(Number) }],
+          });
+          const eventCardData = await verifyDashboardBinding(
+            "event.count",
+            "time-series",
+            "time-series",
+            "series",
+            {},
+            "card-event-test",
+          );
+          expect(eventCardData).toMatchObject({
+            status: "ok",
+            bindings: [{ status: "ok", points: expect.any(Array) }],
+          });
           const read = await call("get_resource", item);
           const version = read.structuredContent.version;
           const update = {
@@ -1107,7 +2495,16 @@ for (const method of ["none", "client_secret_post"]) {
           expect(
             (await call("save_resource", { ...update, dryRun: true }))
               .structuredContent,
-          ).toMatchObject({ executed: false });
+          ).toMatchObject({
+            executed: false,
+            version,
+            preview: {
+              action: "update",
+              type: "goal",
+              changes: [{ field: "name", before: "test", after: "updated" }],
+              versionReserved: false,
+            },
+          });
           expect(
             (await call("save_resource", update)).structuredContent.data.name,
           ).toBe("updated");
@@ -1140,6 +2537,26 @@ for (const method of ["none", "client_secret_post"]) {
           db.exec(
             "INSERT INTO scheduled_task_runs(id,invocation_id,task_key,task_name,trigger_type,status,started_at_ms,error_message,expires_at) VALUES('run','i','cleanup','Cleanup','cron','failed',1,'private-error',unixepoch()+60)",
           );
+          const runs = await callResult("query_system", {
+            type: "task_runs",
+            taskKey: "cleanup",
+          });
+          expect(runs.data).toEqual([
+            expect.objectContaining({ id: "run", task_key: "cleanup" }),
+          ]);
+          expect(JSON.stringify(runs)).not.toContain("private-error");
+          const systemHelp = await callResult("get_help", {
+            topic: "query_system",
+            detail: "full",
+          });
+          expect(systemHelp.example).toMatchObject({ type: "task_runs" });
+          const writeHelp = await callResult("get_help", {
+            topic: "save_resource",
+            detail: "schema",
+          });
+          expect(writeHelp.dataSchemas.create.properties).toHaveProperty(
+            "filterDsl",
+          );
           const task = { type: "task_run", id: "run" };
           expect(
             (await call("get_system_detail", task)).structuredContent.data,
@@ -1150,6 +2567,7 @@ for (const method of ["none", "client_secret_post"]) {
             started_at_ms: 1,
             finished_at_ms: null,
             duration_ms: null,
+            reason_category: "not_reported",
           });
           db.exec(
             "UPDATE scheduled_task_runs SET scope_type='team',scope_id='t'",
@@ -1186,11 +2604,15 @@ for (const method of ["none", "client_secret_post"]) {
           ] as const) {
             db.exec(`INSERT INTO site_identities(site_pk,site_id) VALUES(${pk},'${site}');
               INSERT INTO visits(visit_id,site_id,visitor_id,session_id,status,started_at,last_activity_at,pathname,query_string,hostname,site_pk) VALUES('v${pk}','${site}','person${pk}','session${pk}','complete',${stamp},${stamp},'/shop','private-query','example.org',${pk});
-              INSERT INTO custom_event_names(id,site_id,name,last_seen_at,site_pk) VALUES(${pk},'${site}','signup',${stamp},${pk});
-              INSERT INTO custom_events(event_pk,event_id,site_id,visit_id,event_name_id,occurred_at,received_at,node_count,value_count,site_pk) VALUES(${pk},'event${pk}','${site}','v${pk}',${pk},${stamp},${stamp},1,1,${pk});
-              INSERT INTO custom_event_json_paths(id,site_id,path,last_seen_at,site_pk) VALUES(${pk},'${site}','/tier${pk}',${stamp},${pk});
-              INSERT INTO custom_event_json_nodes(event_pk,node_id,path_id,value_type,depth) VALUES(${pk},1,${pk},1,1);
-              INSERT INTO custom_event_json_values(event_pk,node_id,site_id,event_name_id,path_id,occurred_at,value_type,string_value,site_pk) VALUES(${pk},1,'${site}',${pk},${pk},${stamp},1,'private-value',${pk});`);
+              INSERT INTO event_names(id,site_pk,name) VALUES(${pk},${pk},'signup');`);
+            insertFixtureEvent(db, {
+              sitePk: pk,
+              eventNameId: pk,
+              eventId: `event${pk}`,
+              visitId: `v${pk}`,
+              occurredAt: stamp,
+              properties: { [`tier${pk}`]: "private-value" },
+            });
           }
           const populated = await callResult("query", {
             subject,
@@ -1198,6 +2620,32 @@ for (const method of ["none", "client_secret_post"]) {
             params: { eventName: "signup" },
           });
           expect(populated.data.summary.events).toBe(1);
+          const values = await callResult("query", {
+            subject,
+            type: "event_field_values",
+            params: {
+              eventName: "signup",
+              fieldPath: "/tier101",
+              fieldValueType: "string",
+            },
+          });
+          expect(values.data.items).toEqual([
+            expect.objectContaining({ value: "private-value", events: 1 }),
+          ]);
+          const independent = await callResult("query", {
+            subject,
+            type: "comparison",
+            timeRange: { kind: "preset", preset: "today" },
+            filter: { type: "dsl", expression: 'geo.country eq "ZZ"' },
+            params: {
+              reference: { kind: "preset", preset: "today" },
+              referenceFilter: null,
+              interval: "day",
+            },
+          });
+          expect(independent.data).toHaveProperty("trend");
+          expect(independent.data.current).toMatchObject({ views: 0 });
+          expect(independent.data.reference).toMatchObject({ views: 1 });
           const schemaPage = await callResult("query", fieldsQuery);
           expect(schemaPage.data.items).toEqual([
             {
@@ -1252,6 +2700,268 @@ for (const method of ["none", "client_secret_post"]) {
               await tool("search_records", { ...request, subject: outside }),
             ).toContain("isError");
           }
+          // A later page must use the first page's resolved calendar range.
+          db.exec(`INSERT INTO visits(visit_id,site_id,visitor_id,session_id,status,started_at,last_activity_at,pathname,query_string,hostname,site_pk) VALUES('v103','s','person103','session103','complete',${stamp - 1000},${stamp - 1000},'/second','','example.org',101);
+            INSERT INTO events(event_pk,event_id,site_pk,visit_id,event_name_id,occurred_at,received_at,source,properties_json,node_count,payload_bytes) VALUES(103,'event103',101,'v103',101,${stamp - 1000},${stamp - 1000},'browser','{}',1,2);`);
+          const timeRange = { kind: "preset", preset: "last_7_days" };
+          const pagesRequest = { subject, type: "pages", timeRange };
+          const p1 = await callResult("query", {
+            ...pagesRequest,
+            params: { limit: 1 },
+          });
+          expect(p1.data.pagination.hasMore).toBe(true);
+          const projectedPage = await callResult("query", {
+            ...pagesRequest,
+            params: { limit: 1 },
+            resultFields: [],
+          });
+          expect(projectedPage.data).not.toHaveProperty("items");
+          expect(projectedPage.data.pagination.hasMore).toBe(true);
+          expect(projectedPage.data.pagination.nextCursor).toBeTruthy();
+          expect(
+            (
+              await callResult("query", {
+                ...pagesRequest,
+                params: {
+                  limit: 1,
+                  cursor: projectedPage.data.pagination.nextCursor,
+                },
+              })
+            ).data.items,
+          ).toHaveLength(1);
+
+          const p2 = await callResult("query", {
+            ...pagesRequest,
+            params: { limit: 1, cursor: p1.data.pagination.nextCursor },
+          });
+          expect(p2.meta.resolvedRange).toEqual(p1.meta.resolvedRange);
+          expect(p2.data.items[0]).not.toEqual(p1.data.items[0]);
+          expect(p2.data.pagination.hasMore).toBe(false);
+          db.exec(
+            "UPDATE visits SET country='JP',perf_lcp_ms=100 WHERE visit_id='v101'; UPDATE visits SET country='US',perf_lcp_ms=200 WHERE visit_id='v103'",
+          );
+          // Exercise raw JSON-RPC tools/call results against the SQLite provider.
+          const relation = {
+            type: "dsl",
+            expression:
+              'sequence([PAGE { $.path eq "/shop" }, PAGE { $.path eq "/second" }]) exists',
+          };
+          const referenceStamp = stamp - 10 * 86400000;
+          db.exec(
+            `INSERT INTO visits(visit_id,site_id,visitor_id,session_id,status,started_at,last_activity_at,pathname,query_string,hostname,site_pk,country) VALUES('scope-reference','s','ref-person','ref-session','complete',${referenceStamp},${referenceStamp},'/reference','','example.org',101,'GB');`,
+          );
+          db.prepare(
+            "INSERT INTO saved_filters(id,site_id,owner_user_id,visibility,name,filter_dsl,scope_preference) VALUES('scope-ref','s','u','team','Reference',?,'session'),('scope-current','s','u','team','Current',?,'visitor')",
+          ).run('geo.country eq "GB"', 'geo.country eq "JP"');
+          const absolute = (start: number, end: number) => ({
+            kind: "absolute",
+            from: new Date(start).toISOString(),
+            to: new Date(end).toISOString(),
+          });
+          const currentRange = absolute(stamp - 10000, stamp + 2000);
+          const referenceRange = absolute(
+            referenceStamp - 10000,
+            referenceStamp + 2000,
+          );
+          const jp = { type: "dsl", expression: 'geo.country eq "JP"' };
+          const gb = { type: "dsl", expression: 'geo.country eq "GB"' };
+          const savedReference = { type: "saved", id: "scope-ref" };
+          const modes = ["validate", "explain", "execute"];
+          async function expectScopeIssue(
+            query: object,
+            path: string[],
+            reason = "relation_requires_session_or_visitor_scope",
+          ) {
+            const result = await call("query", query);
+            expect(result).toMatchObject({
+              isError: true,
+              structuredContent: {
+                code: "invalid_filter",
+                retryable: false,
+                issues: [{ path, reason }],
+                recovery: expect.any(String),
+              },
+            });
+            expect(JSON.parse(result.content[0].text)).toEqual(
+              result.structuredContent,
+            );
+            expect(result.content[0].text).not.toMatch(
+              /private-query|SELECT\s+.+\s+FROM|resource identifier|permissions/i,
+            );
+          }
+          for (const type of ["comparison", "comparison_breakdown"]) {
+            const params = {
+              ...(type === "comparison_breakdown"
+                ? { dimension: "geo.country" }
+                : {}),
+              metrics: ["views"],
+              reference: referenceRange,
+              referenceFilter: gb,
+            };
+            const input = {
+              type,
+              subject,
+              timeRange: currentRange,
+              filter: jp,
+              params,
+            };
+            for (const mode of modes) {
+              for (const scope of ["auto", "event"]) {
+                await expectScopeIssue(
+                  { ...input, mode, scope, filter: relation },
+                  ["filter"],
+                );
+                await expectScopeIssue(
+                  {
+                    ...input,
+                    mode,
+                    scope,
+                    params: { ...params, referenceFilter: relation },
+                  },
+                  ["params", "referenceFilter"],
+                );
+              }
+              await expectScopeIssue(
+                {
+                  ...input,
+                  mode,
+                  filter: { type: "saved", id: "scope-current" },
+                  params: { ...params, referenceFilter: savedReference },
+                },
+                ["params", "referenceFilter"],
+                "scope_conflict",
+              );
+              for (const [scope, resolved, referenceFilter] of [
+                ["auto", "session", savedReference],
+                ["event", "event", gb],
+                ["session", "session", gb],
+                ["visitor", "visitor", gb],
+              ] as const) {
+                const data = await callResult("query", {
+                  ...input,
+                  mode,
+                  scope,
+                  params: { ...params, referenceFilter },
+                });
+                if (mode !== "execute") {
+                  expect(data).toMatchObject({
+                    scope: resolved,
+                    executed: false,
+                  });
+                  if (mode === "explain")
+                    expect(data.explanation.effectiveScope).toBe(resolved);
+                } else {
+                  expect(data.meta.plannedScope).toBe(resolved);
+                  if (type === "comparison")
+                    expect(data.data).toMatchObject({
+                      current: { views: 1 },
+                      reference: { views: 1 },
+                    });
+                  else
+                    expect(data.data.items).toEqual(
+                      expect.arrayContaining([
+                        expect.objectContaining({
+                          key: "JP",
+                          current: { views: 1 },
+                          reference: { views: 0 },
+                        }),
+                        expect.objectContaining({
+                          key: "GB",
+                          current: { views: 0 },
+                          reference: { views: 1 },
+                        }),
+                      ]),
+                    );
+                }
+              }
+            }
+          }
+          for (const mode of modes) {
+            const request = {
+              type: "explore",
+              subject,
+              mode,
+              timeRange: currentRange,
+              filter: relation,
+              params: {
+                source: "visit",
+                measures: [
+                  { id: "views", operation: "metric", metric: "views" },
+                ],
+              },
+            };
+            for (const scope of ["auto", "event"])
+              await expectScopeIssue({ ...request, scope }, ["filter"]);
+            for (const scope of ["session", "visitor"]) {
+              const data = await callResult("query", { ...request, scope });
+              if (mode === "execute") {
+                expect(data.meta.plannedScope).toBe(scope);
+                expect(data.data.source).toBe("visit");
+              } else {
+                expect(data).toMatchObject({ scope, executed: false });
+                if (mode === "explain")
+                  expect(data.explanation.effectiveScope).toBe(scope);
+              }
+            }
+          }
+          for (const [type, params] of [
+            ["filter_values", { field: "geo.country" }],
+            ["breakdown", { dimension: "geo.country" }],
+            [
+              "performance_breakdown",
+              { dimension: "geo.country", metric: "lcp" },
+            ],
+            [
+              "comparison_breakdown",
+              {
+                dimension: "geo.country",
+                reference: { kind: "preset", preset: "yesterday" },
+              },
+            ],
+          ] as const) {
+            const input = {
+              subject,
+              type,
+              timeRange,
+              params: { ...params, limit: 1 },
+            };
+            const a = await callResult("query", input);
+            const p = type === "filter_values" ? a.data.data : a.data;
+            expect(p.pagination.hasMore, type).toBe(true);
+            const b = await callResult("query", {
+              ...input,
+              params: { ...input.params, cursor: p.pagination.nextCursor },
+            });
+            const q = type === "filter_values" ? b.data.data : b.data;
+            expect(q.items[0], type).not.toEqual(p.items[0]);
+            expect(q.pagination.hasMore, type).toBe(false);
+            expect(b.meta.resolvedRange).toEqual(a.meta.resolvedRange);
+          }
+          const recordRequest = { subject, type: "event", timeRange };
+          const e1 = await callResult("search_records", {
+            ...recordRequest,
+            page: { limit: 1 },
+          });
+          expect(e1.pagination.hasMore).toBe(true);
+          const e2 = await callResult("search_records", {
+            ...recordRequest,
+            page: { limit: 1, cursor: e1.pagination.nextCursor },
+          });
+          expect(e2.range).toEqual(e1.range);
+          expect(e2.data[0].eventId).not.toBe(e1.data[0].eventId);
+          expect(e2.pagination.hasMore).toBe(false);
+          const misuse = await tool("query", {
+            ...pagesRequest,
+            type: "referrers",
+            params: { limit: 1, cursor: p1.data.pagination.nextCursor },
+          });
+          expect(misuse).toContain("invalid_cursor");
+          const tampered = await tool("search_records", {
+            ...recordRequest,
+            page: { limit: 1, cursor: e1.pagination.nextCursor + "x" },
+          });
+          expect(tampered).toContain("invalid_cursor");
+          await runAgentKnowledgeWorkflow(call);
           db.exec(
             "UPDATE users SET system_role='user';UPDATE team_members SET role='member'",
           );
@@ -1319,13 +3029,24 @@ for (const method of ["none", "client_secret_post"]) {
           expect
             .soft(await tool("query", { subject, type, params }), type)
             .toContain("resolvedRange");
-          expect(
-            await tool("query", {
-              subject,
-              type,
-              params: { ...params, dimension: "page.path" },
-            }),
-          ).toContain("isError");
+          const byPath = await tool("query", {
+            subject,
+            type,
+            params: { ...params, dimension: "page.path" },
+          });
+          if (type === "performance_breakdown") {
+            expect(byPath).toContain("resolvedRange");
+            expect(byPath).not.toContain("isError");
+            expect(
+              await tool("query", {
+                subject,
+                type,
+                params: { ...params, dimension: "client.browser" },
+              }),
+            ).toContain("isError");
+          } else {
+            expect(byPath).toContain("isError");
+          }
         }
         const team = { type: "team", id: "t" };
         for (const type of [
@@ -1367,9 +3088,35 @@ for (const method of ["none", "client_secret_post"]) {
         expect(await tool("query", { type: "timeseries", subject })).toContain(
           "resolvedRange",
         );
-        expect(
-          await tool("get_help", { topic: "query", detail: "schema" }),
-        ).toContain("schema");
+        const rootQuerySchema = await callResult("get_help", {
+          topic: "query",
+          detail: "schema",
+        });
+        expect(rootQuerySchema.schema.properties).toHaveProperty("params");
+        expect(rootQuerySchema).not.toHaveProperty("params");
+        const querySchema = await callResult("get_help", {
+          topic: "query",
+          detail: "schema",
+          limit: 3,
+        });
+        expect(querySchema.schema).toEqual(rootQuerySchema.schema);
+        expect(querySchema.queries.items).toHaveLength(3);
+        expect(querySchema.queries.hasMore).toBe(true);
+        const nextQuerySchema = await callResult("get_help", {
+          topic: "query",
+          detail: "schema",
+          limit: 3,
+          cursor: querySchema.queries.cursor,
+        });
+        expect(nextQuerySchema.queries.items[0].id).not.toBe(
+          querySchema.queries.items[0].id,
+        );
+        const exploreSchema = await callResult("get_help", {
+          topic: "query",
+          item: "explore",
+          detail: "schema",
+        });
+        expect(exploreSchema.params).toBeTruthy();
         expect(
           await tool("query_batch", {
             queries: [
@@ -1434,13 +3181,19 @@ for (const method of ["none", "client_secret_post"]) {
             .status,
         ).toBe(404);
         const owner = await grants(cookie);
-        for (const resourceType of ["mcp", "api"]) {
-          const resource =
-            origin + (resourceType === "mcp" ? "/mcp" : "/api/v1");
-          expect(
-            (await grants(cookie, "?resourceType=" + resourceType)).grants,
-          ).toEqual(owner.grants.filter((g) => g.resource === resource));
-        }
+        expect((await grants(cookie, "?resourceType=mcp")).grants).toEqual(
+          owner.grants,
+        );
+        expect(owner.grants.every((g) => g.resource === origin + "/mcp")).toBe(
+          true,
+        );
+        expect(
+          (
+            await send("/oauth/grants?resourceType=api", {
+              headers: { cookie },
+            })
+          ).status,
+        ).toBe(400);
         expect(
           (
             await send("/oauth/grants?resourceType=unknown", {
@@ -1500,7 +3253,36 @@ for (const method of ["none", "client_secret_post"]) {
               ...selection([], mcpGrant.scope),
             })
           ).status,
-        ).toBe(400);
+        ).toBe(200);
+        expect(await auth(access_token)).not.toBeNull();
+        expect(await tool("discover", { type: "site" })).not.toContain(
+          "example.org",
+        );
+        const restoreSite = {
+          id: mcpGrant.id,
+          revision: mcpGrant.revision + 2,
+          confirmExpansion: true,
+        };
+        if (elevated) {
+          // The user was demoted earlier: a new resource must not be granted
+          // elevated permissions until the owner's role allows them again.
+          expect(
+            (
+              await editGrant({
+                ...restoreSite,
+                ...selection(["s"], mcpGrant.scope),
+              })
+            ).status,
+          ).toBe(400);
+        }
+        expect(
+          (
+            await editGrant({
+              ...restoreSite,
+              ...selection(["s"], "analytics:read"),
+            })
+          ).status,
+        ).toBe(200);
         expect(await tool("discover", { type: "site" })).not.toContain(
           "second.org",
         );
@@ -1517,14 +3299,10 @@ for (const method of ["none", "client_secret_post"]) {
         const rotated = (await (
           await post("/oauth/token", {
             ...refresh,
-            scope: elevated
-              ? "analysis:read analytics:read analysis:read"
-              : "analytics:read analytics:read",
+            scope: connectionScope + " " + connectionScope,
           })
         ).json()) as { scope: string; refresh_token: string };
-        expect(rotated.scope).toBe(
-          elevated ? "analytics:read analysis:read" : "analytics:read",
-        );
+        expect(rotated.scope).toBe(connectionScope);
         expect(
           (
             await post("/oauth/token", {
@@ -1542,7 +3320,7 @@ for (const method of ["none", "client_secret_post"]) {
             (
               await editGrant({
                 id: grant.id,
-                revision: grant.revision + 1,
+                revision: grant.revision + 3,
                 ...selection(["s"]),
               })
             ).status,
@@ -1553,6 +3331,28 @@ for (const method of ["none", "client_secret_post"]) {
           expect(
             JSON.parse(await (await rpc("tools/list", {})).text()).result.tools,
           ).toHaveLength(6);
+
+          const expanded = await editGrant({
+            id: grant.id,
+            revision: grant.revision + 4,
+            ...selection(["s"], "analytics:read analysis:read analysis:write"),
+            confirmExpansion: true,
+          });
+          expect(expanded.status).toBe(200);
+          expect(await expanded.json()).toMatchObject({
+            reconnect: false,
+          });
+          const currentTools = await rpc("tools/list", {});
+          expect(currentTools.status).toBe(200);
+          expect(await currentTools.text()).toContain('"name":"save_resource"');
+          const stillConnected = await post("/oauth/token", {
+            ...refresh,
+            refresh_token: rotated.refresh_token,
+          });
+          expect(stillConnected.status).toBe(200);
+          expect(await stillConnected.json()).toMatchObject({
+            scope: connectionScope,
+          });
         }
         expect(owner.grants[0].active).toBe(1);
         db.exec(
@@ -1574,7 +3374,7 @@ for (const method of ["none", "client_secret_post"]) {
             .status,
         ).toBe(204);
         expect((await grants(cookie)).grants[0].active).toBe(1);
-        expect((await grants(cookie)).grants).toHaveLength(2);
+        expect((await grants(cookie)).grants).toHaveLength(1);
         expect(await tool("discover", { type: "site" })).toContain("sites");
         expect(
           await tool("query", {
@@ -1612,3 +3412,92 @@ for (const method of ["none", "client_secret_post"]) {
     30000,
   );
 }
+
+it("negotiates Claude's extra JWT bearer grant without enabling that grant", () => {
+  const input = {
+    client_name: "Claude",
+    redirect_uris: ["https://claude.ai/api/mcp/auth_callback"],
+    grant_types: [
+      "authorization_code",
+      "refresh_token",
+      "urn:ietf:params:oauth:grant-type:jwt-bearer",
+    ],
+  };
+  expect(registration.parse(input).grant_types).toEqual([
+    "authorization_code",
+    "refresh_token",
+  ]);
+  expect(
+    registration.safeParse({
+      ...input,
+      grant_types: ["urn:ietf:params:oauth:grant-type:jwt-bearer"],
+    }).success,
+  ).toBe(false);
+  expect(
+    registration.safeParse({
+      ...input,
+      grant_types: ["authorization_code", "password"],
+    }).success,
+  ).toBe(false);
+});
+
+it("registers the Claude DCR grant set while refusing unsupported JWT bearer exchanges", async () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(readFileSync("docs/schema.sql", "utf8"));
+    const issuer = "https://example.org";
+    db.exec(
+      `INSERT INTO configs(config_key,value_json) VALUES('instance','{"epoch":"current"}')`,
+    );
+    const store = new UserOAuthStore(
+      createDatabaseRuntime(createSqliteD1Database(db)),
+      "current",
+    );
+    const redirect = "https://claude.ai/api/mcp/auth_callback";
+    const grant = "urn:ietf:params:oauth:grant-type:jwt-bearer";
+    const r = await oauthEndpoint(
+      new Request(issuer + "/oauth/register", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          client_name: "Claude",
+          redirect_uris: [redirect],
+          token_endpoint_auth_method: "none",
+          grant_types: ["authorization_code", "refresh_token", grant],
+        }),
+      }),
+      store,
+      issuer,
+    );
+    expect(r.status).toBe(201);
+    const client = (await r.json()) as {
+      client_id: string;
+      grant_types: string[];
+    };
+    expect(client.grant_types).toEqual(["authorization_code", "refresh_token"]);
+    const exchange = (grant_type: string) =>
+      oauthEndpoint(
+        new Request(issuer + "/oauth/token", {
+          method: "POST",
+          body: new URLSearchParams({
+            client_id: client.client_id,
+            grant_type,
+            code: "invalid",
+            redirect_uri: redirect,
+            code_verifier: opaque(),
+            resource: issuer + "/mcp",
+          }),
+        }),
+        store,
+        issuer,
+      );
+    expect(await (await exchange(grant)).json()).toEqual({
+      error: "unsupported_grant_type",
+    });
+    expect(await (await exchange("authorization_code")).json()).toEqual({
+      error: "invalid_grant",
+    });
+  } finally {
+    db.close();
+  }
+});

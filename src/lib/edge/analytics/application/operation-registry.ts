@@ -61,6 +61,7 @@ function operation<Id extends string, Result>(
   return { ...descriptor, scopedFiltering };
 }
 
+import type { ExploreResult } from "@/lib/edge/analytics/contract/operations/explore";
 export const analyticsOperationRegistry = [
   operation({
     id: "site.analytics.overview",
@@ -321,6 +322,17 @@ export const analyticsOperationRegistry = [
       undefined,
   }),
   operation({
+    id: "site.analytics.revenueSummary",
+    subjectKinds: ["site"],
+    audiences: ["api-v1", "private-dashboard"],
+    cache: "aggregate",
+    operationRevision: "1",
+    schema: { metrics: ANALYTICS_METRICS, dimensions: ANALYTICS_DIMENSIONS },
+    result: (
+      _result: AnalyticsResult<{ currencies: unknown; diagnostics: unknown }>,
+    ) => undefined,
+  }),
+  operation({
     id: "site.analytics.eventsTimeseries",
     subjectKinds: ["site"],
     audiences: ["api-v1", "private-dashboard"],
@@ -334,6 +346,15 @@ export const analyticsOperationRegistry = [
         data: readonly unknown[];
       }>,
     ) => undefined,
+  }),
+  operation({
+    id: "site.analytics.explore",
+    subjectKinds: ["site"],
+    audiences: ["api-v1", "private-dashboard"],
+    cache: "bypass",
+    operationRevision: "1",
+    schema: { metrics: [], dimensions: [] },
+    result: (_result: AnalyticsResult<ExploreResult>) => undefined,
   }),
   operation({
     id: "site.analytics.eventsSearch",
