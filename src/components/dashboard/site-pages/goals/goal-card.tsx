@@ -1,4 +1,3 @@
-import { useEffect, useRef, useState } from "react";
 import {
   Card,
   CardContent,
@@ -8,6 +7,7 @@ import {
 import { Skeleton } from "@insightflare/ui/skeleton";
 import { useQuery } from "@tanstack/react-query";
 
+import { AnalysisLoadError } from "@/components/dashboard/site-pages/common/analysis-load-error";
 import { fetchGoalSummary } from "@/lib/dashboard/client/data/index";
 import type { DashboardComparisonQuery } from "@/lib/dashboard/comparison-query";
 import { describeFilterExpression } from "@/lib/dashboard/filter-description";
@@ -93,30 +93,6 @@ export function goalSummaryQueryKey(
     scope,
   ] as const;
 }
-function useNearViewport() {
-  const ref = useRef<HTMLDivElement | null>(null);
-  const [near, setNear] = useState(false);
-  useEffect(() => {
-    if (near || typeof IntersectionObserver === "undefined") {
-      if (typeof IntersectionObserver === "undefined") setNear(true);
-      return;
-    }
-    const element = ref.current;
-    if (!element) return;
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (entry?.isIntersecting) {
-          setNear(true);
-          observer.disconnect();
-        }
-      },
-      { rootMargin: "400px 0px" },
-    );
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [near]);
-  return { ref, near };
-}
 export function GoalCard({
   goal,
   siteId,
@@ -127,6 +103,7 @@ export function GoalCard({
   filters,
   filterKey,
   comparisonQuery,
+  active,
   canManage,
   onOpen,
   onEdit,
@@ -143,13 +120,14 @@ export function GoalCard({
   readonly window: TimeWindow;
   readonly filters: FilterDocument;
   readonly filterKey: string;
+  /** Whether it is the turn of this card to read its analysis. */
+  readonly active: boolean;
   readonly comparisonQuery?: DashboardComparisonQuery | null;
   readonly canManage: boolean;
   readonly onOpen: () => void;
   readonly onEdit: () => void;
   readonly onDelete: () => void;
 }) {
-  const { ref, near } = useNearViewport();
   const comparisonFilterKey = comparisonQuery
     ? filterQueryKey(comparisonQuery.filters)
     : "none";
@@ -160,7 +138,7 @@ export function GoalCard({
         signal,
         goalSemanticFingerprint: goal.semanticFingerprint,
       }),
-    enabled: near,
+    enabled: active,
   });
   const comparisonSummary = useQuery({
     queryKey: comparisonQuery
@@ -187,10 +165,10 @@ export function GoalCard({
         },
       );
     },
-    enabled: near && Boolean(comparisonQuery),
+    enabled: active && Boolean(comparisonQuery),
   });
   return (
-    <div ref={ref} className="h-full min-w-0">
+    <div className="h-full min-w-0">
       <Card className="relative h-full min-w-0">
         <div
           className="-my-4 flex min-h-0 min-w-0 flex-1 cursor-pointer flex-col space-y-4 py-4 transition-colors hover:bg-accent/30 focus-visible:ring-2 focus-visible:ring-ring"
@@ -216,9 +194,15 @@ export function GoalCard({
               {goalFilterSummary(goal, messages)}
             </p>
             {summary.isError ? (
-              <p className="text-sm text-muted-foreground">
-                {labels.detailLoadError}
-              </p>
+              <AnalysisLoadError
+                message={labels.detailLoadError}
+                retryLabel={labels.retry}
+                onRetry={() => {
+                  void summary.refetch();
+                  if (comparisonSummary.isError)
+                    void comparisonSummary.refetch();
+                }}
+              />
             ) : (
               <GoalVisualizationAdapter
                 summary={summary.data?.data.summary}

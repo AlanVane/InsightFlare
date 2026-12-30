@@ -12,9 +12,16 @@ import {
   type DimensionBatchOutcome,
   type HotspotCollector,
 } from "@/lib/edge/analytics-engine/hotspot-collector";
+import { runWithQueryIdentity } from "@/lib/edge/analytics-engine/query-registry";
 import { currentInvocationLogger } from "@/lib/edge/observability/logger";
+import { isD1Overload } from "@/lib/edge/runtime/d1-overload";
 import type { Env } from "@/lib/edge/types";
 
+import {
+  inVisitReportBatch,
+  readVisitReport,
+  visitTableReport,
+} from "./technology/visit-reports";
 import type {
   ClientDimensionTabs,
   DimensionRow,
@@ -51,6 +58,17 @@ import {
   scopedDatasetFor,
   scopedDatasetForUnpreparedReader,
 } from "./scoped-dataset";
+import {
+  buildSessionEdgePagesSql,
+  type SessionEdge,
+  type SessionEdgePage,
+  type SessionEdgeSource,
+} from "./session-edges";
+import {
+  buildVisitCardsSql,
+  type VisitCard,
+  type VisitCardSource,
+} from "./visit-cards";
 
 export interface DimensionAggregateCursor {
   /** The first two values are the concrete ORDER BY metrics. */
@@ -392,23 +410,56 @@ interface DimensionPageGroup {
   readonly collector?: HotspotCollector;
   timer?: ReturnType<typeof setTimeout>;
 }
+interface PendingVisitCard {
+  readonly card: VisitCard;
+  readonly signal?: AbortSignal;
+  readonly resolve: (rows: DimensionRawRow[] | undefined) => void;
+  readonly reject: (error: unknown) => void;
+}
+interface VisitCardGroup {
+  readonly env: Env;
+  readonly source: VisitCardSource;
+  readonly entries: PendingVisitCard[];
+  timer?: ReturnType<typeof setTimeout>;
+}
+interface SessionEdgeGroup {
+  readonly env: Env;
+  readonly source: SessionEdgeSource;
+  readonly entries: {
+    readonly page: SessionEdgePage;
+    readonly resolve: (rows: DimensionRawRow[] | undefined) => void;
+    readonly reject: (error: unknown) => void;
+  }[];
+  timer?: ReturnType<typeof setTimeout>;
+}
 const dimensionPageBatch = new AsyncLocalStorage<{
   groups: Map<string, DimensionPageGroup>;
+  visitCards: Map<string, VisitCardGroup>;
+  sessionEdges: Map<string, SessionEdgeGroup>;
   audience: "api-v1" | "private-dashboard";
+  maxVisitCards: number;
   collector?: HotspotCollector;
 }>();
 const MAX_DIMENSION_BATCH_SIZE = 4;
+// The cards and the map that the overview shows first.
+const MAX_VISIT_CARDS = 5;
+// A late card costs a scan of its own, which takes longer than this wait.
+const VISIT_CARDS_WAIT_MS = 20;
 const MAX_DIMENSION_BATCH_PAGE_LIMIT = 50;
 
 /** Only authenticated, explicitly bounded batch entry points open this scope. */
 export function runWithDimensionPageBatch<T>(
   action: () => Promise<T>,
   audience: "api-v1" | "private-dashboard" = "api-v1",
+  maxVisitCards = MAX_VISIT_CARDS,
 ): Promise<T> {
   return dimensionPageBatch.run(
     {
       groups: new Map(),
+      visitCards: new Map(),
+      sessionEdges: new Map(),
       audience,
+      maxVisitCards,
       collector: currentHotspotCollector(currentInvocationLogger()),
     },
     action,
@@ -462,6 +513,7 @@ async function flushDimensionPageGroup(
       `dimension_page_${index} AS (${dimensionPageSelect(plan, `dimension_rollup_${index}`)})`,
     ]);
     const hasTotalViews = unique.some(({ plan }) => plan.includeTotalViews);
+    const totalViewsColumn = hasTotalViews ? ", total_views" : "";
     const union = unique
       .map(
         ({ plan }, index) =>
@@ -477,7 +529,7 @@ async function flushDimensionPageGroup(
       `CASE slot ${unique.map(({ plan }, index) => `WHEN ${index} THEN ${plan.sortDirection === "desc" ? "-" : ""}${plan[key]}`).join(" ")} END`;
     const sql = `${dimensionPageSource(first, true)},
 ${ctes.join(",\n")}
-${uniform ? `${union}\nORDER BY slot ASC, ${first.orderBy}` : `SELECT slot, value, views, sessions, visitors FROM (\n${union}\n)\nORDER BY slot ASC, ${sortCase("primary")} ASC, ${sortCase("secondary")} ASC, value ASC`}`;
+${uniform ? `${union}\nORDER BY slot ASC, ${first.orderBy}` : `SELECT slot, value, views, sessions, visitors${totalViewsColumn} FROM (\n${union}\n)\nORDER BY slot ASC, ${sortCase("primary")} ASC, ${sortCase("secondary")} ASC, value ASC`}`;
     const bindings = [
       ...first.sourceBindings,
       ...unique.flatMap(({ plan }) => plan.pageBindings),
@@ -559,6 +611,117 @@ function enqueueDimensionPage(
   return result;
 }
 
+async function flushVisitCards(
+  group: VisitCardGroup,
+  collector?: HotspotCollector,
+): Promise<void> {
+  const active = group.entries.filter((entry) => !entry.signal?.aborted);
+  const separately = (outcome: DimensionBatchOutcome, items = 1) => {
+    collector?.recordDimensionBatch(outcome, items);
+    for (const entry of active) entry.resolve(undefined);
+  };
+  for (const entry of group.entries) {
+    if (entry.signal?.aborted) {
+      collector?.recordDimensionBatch("cancelled");
+      entry.resolve(undefined);
+    }
+  }
+  if (active.length === 0) return;
+  // The metrics know groups of up to four.
+  const items = Math.min(active.length, 4);
+  const plan = buildVisitCardsSql(
+    group.source,
+    active.map((entry) => entry.card),
+  );
+  if (!plan)
+    return separately(
+      group.source.filtered ? "singleton" : "unfiltered",
+      items,
+    );
+  let fallback: DimensionBatchOutcome = "budgetFallback";
+  try {
+    const { sql } = plan;
+    const bindings = [...plan.bindings];
+    assertD1StatementBudget({ sql, bindings });
+    fallback = "queryFallback";
+    const rows = await runWithQueryIdentity(
+      { id: "analytics.dimension", variant: "batch" },
+      () => queryD1All<DimensionRawRow>(group.env, sql, bindings),
+    );
+    const pages = active.map(() => [] as DimensionRawRow[]);
+    for (const row of rows) pages[Number(row.slot)]!.push(row);
+    collector?.recordDimensionBatch(
+      items === 4 ? "merged4" : items === 3 ? "merged3" : "merged2",
+      items,
+    );
+    active.forEach((entry, index) => entry.resolve(pages[index]!));
+  } catch (error) {
+    // Each card on its own would ask an overloaded D1 for several times as much.
+    if (isD1Overload(error)) {
+      collector?.recordDimensionBatch(fallback, items);
+      for (const entry of active) entry.reject(error);
+    } else separately(fallback, items);
+  }
+}
+
+/**
+ * Read a card of a report together with the other cards of this request.
+ * Resolves to undefined when the card has to be read alone.
+ */
+export async function readWithVisitCards(
+  env: Env,
+  siteId: string,
+  window: QueryWindow,
+  filters: FilterDocument,
+  card: VisitCard,
+  audience: QueryAudience,
+  signal?: AbortSignal,
+): Promise<DimensionRawRow[] | undefined> {
+  const scope = dimensionPageBatch.getStore();
+  if (!scope || scope.audience !== audience || signal?.aborted)
+    return undefined;
+  const dataset = scopedDatasetFor(siteId, window, filters, undefined, {
+    inlineVisitEvidence: true,
+  });
+  if (filters.root && !dataset) return undefined;
+  const source: VisitCardSource = {
+    ctes: dataset?.ctes ?? buildVisitSourceCte(),
+    relation: dataset?.visitRelation ?? "visit_source",
+    bindings:
+      dataset?.bindings.map((binding) => binding.value) ??
+      visitSourceBindings(siteId, window),
+    filtered: filters.root !== null,
+  };
+  const key = JSON.stringify([
+    siteId,
+    window.startMs,
+    window.endExclusiveMs,
+    source,
+  ]);
+  let group = scope.visitCards.get(key);
+  if (group && group.env.DB !== env.DB) {
+    scope.collector?.recordDimensionBatch("dbMismatch");
+    return undefined;
+  }
+  const flush = (current: VisitCardGroup) => {
+    clearTimeout(current.timer);
+    scope.visitCards.delete(key);
+    void flushVisitCards(current, scope.collector);
+  };
+  if (!group) {
+    const created: VisitCardGroup = { env, source, entries: [] };
+    created.timer = setTimeout(() => flush(created), VISIT_CARDS_WAIT_MS);
+    scope.visitCards.set(key, created);
+    group = created;
+  }
+  const { entries } = group;
+  const rows = new Promise<DimensionRawRow[] | undefined>((resolve, reject) => {
+    entries.push({ card, signal, resolve, reject });
+  });
+  if (entries.length === scope.maxVisitCards) flush(group);
+  return rows;
+}
+
 /** Keyset-paginated variant for browsable dimension values. */
 export async function queryDimensionPageFromD1(
   env: Env,
@@ -584,29 +747,59 @@ export async function queryDimensionPageFromD1(
   );
   let rows: DimensionRawRow[] | undefined;
   const batchScope = batch ? dimensionPageBatch.getStore() : undefined;
-  if (batchScope) {
+  if (batch && !diagnostics && inVisitReportBatch()) {
+    rows = [
+      ...(await readVisitReport(
+        env,
+        siteId,
+        window,
+        filters,
+        visitTableReport({
+          ...plan,
+          page: (rollup) => dimensionPageSelect(plan, rollup),
+        }),
+      )),
+    ];
+  } else if (batchScope) {
     const skipped: DimensionBatchOutcome | undefined = batch?.signal?.aborted
       ? "cancelled"
       : diagnostics
         ? "diagnostics"
         : audience !== batchScope.audience
           ? "audience"
-          : !filters.root
-            ? "unfiltered"
-            : !dataset
-              ? "unprepared"
-              : dataset.scope === "event" && !dataset.materializedEventFacts
-                ? "eventScope"
-                : !Number.isInteger(limit) ||
-                    limit < 1 ||
-                    limit >
-                      (batchScope.audience === "private-dashboard"
-                        ? 100
-                        : MAX_DIMENSION_BATCH_PAGE_LIMIT)
-                  ? "pageLimit"
-                  : undefined;
+          : filters.root && !dataset
+            ? "unprepared"
+            : filters.root &&
+                audience === "api-v1" &&
+                dataset?.scope === "event" &&
+                !dataset.materializedEventFacts
+              ? "eventScope"
+              : !Number.isInteger(limit) ||
+                  limit < 1 ||
+                  limit >
+                    (batchScope.audience === "private-dashboard"
+                      ? 100
+                      : MAX_DIMENSION_BATCH_PAGE_LIMIT)
+                ? "pageLimit"
+                : undefined;
     if (skipped) batchScope.collector?.recordDimensionBatch(skipped);
-    else {
+    else if (!filters.root || audience === "private-dashboard") {
+      rows = await readWithVisitCards(
+        env,
+        siteId,
+        window,
+        filters,
+        {
+          kind: "table",
+          table: {
+            ...plan,
+            page: (rollup) => dimensionPageSelect(plan, rollup),
+          },
+        },
+        audience,
+        batch?.signal,
+      );
+    } else {
       const key = JSON.stringify([
         siteId,
         audience,
@@ -734,19 +927,12 @@ export function sessionEdgeRankingSql(includeExit: boolean): string {
   );
 }
 
-export async function querySessionPathDimensionFromD1(
-  env: Env,
+function sessionEdgeSource(
   siteId: string,
   window: QueryWindow,
   filters: FilterDocument,
-  limit: number,
-  kind: "entry" | "exit",
-  diagnostics?: D1ReadDiagnostics,
-  search?: string,
-  sortBy: DimensionPageSortKey = "views",
-  sortDirection: "asc" | "desc" = "desc",
-): Promise<DimensionRow[]> {
-  const scopedDataset =
+): SessionEdgeSource {
+  const dataset =
     scopedVisitDataset(siteId, window, filters) ??
     scopedDatasetForUnpreparedReader(
       "dimension",
@@ -755,89 +941,177 @@ export async function querySessionPathDimensionFromD1(
       filters,
       "session",
     );
-  const filter = scopedDataset
-    ? null
-    : buildVisitFilterSql(filters, "visit_source", { window });
-  const effectiveSortBy = dimensionSortKey(sortBy);
-  const effectiveSortDirection = sortDirection === "asc" ? "asc" : "desc";
-  const primary = effectiveSortBy;
-  const secondary = effectiveSortBy === "visitors" ? "views" : null;
-  const limitClause = limit > 0 ? "\nLIMIT ?" : "";
-  const boundaryPath = kind === "entry" ? "pathname" : "last_path";
-  const visitSource = buildVisitSourceCte().replace(
-    "visit_source AS (",
-    "visit_source AS MATERIALIZED (",
-  );
-  const sql = `
-WITH
-${scopedDataset?.ctes ?? visitSource},
-filtered_visits AS MATERIALIZED (
-  SELECT
-    visitor_id,
-    session_id,
-    started_at,
-    visit_id,
-    TRIM(COALESCE(pathname, '')) AS pathname
-  FROM ${scopedDataset?.visitRelation ?? "visit_source"}
-  ${filter?.clause ?? ""}
-),
-ranked_session_visits AS (
-  SELECT
-    vs.session_id,
-    vs.visitor_id,
-    TRIM(COALESCE(vs.pathname, '')) AS pathname,
-    ${sessionEdgeRankingSql(kind === "exit")}
-  FROM filtered_visits vs
-  WHERE vs.session_id != '' AND TRIM(COALESCE(vs.pathname, '')) != ''
-),
-session_edges AS (
-  SELECT session_id, visitor_id, ${boundaryPath} AS value
-  FROM ranked_session_visits
-  WHERE first_rank = 1
-)
-SELECT
-  value,
-  count(*) AS views,
-  count(*) AS sessions,
-  count(DISTINCT CASE WHEN visitor_id != '' THEN visitor_id ELSE NULL END) AS visitors
-FROM session_edges
-WHERE TRIM(value) != ''
-${search ? "AND LOWER(value) LIKE ? ESCAPE '\\'" : ""}
-GROUP BY value
-ORDER BY ${primary} ${effectiveSortDirection}, ${secondary ? `${secondary} ${effectiveSortDirection}, ` : ""}value ASC
-${limitClause}
-`;
-  return (
-    await queryD1All<Record<string, unknown>>(
-      env,
-      sql,
-      [
-        ...(scopedDataset
-          ? scopedDataset.bindings.map((binding) => binding.value)
-          : [
-              ...visitSourceBindings(siteId, window),
-              ...(filter?.bindings ?? []),
-            ]),
-        ...(search
+  if (dataset)
+    return {
+      ctes: dataset.ctes,
+      relation: dataset.visitRelation,
+      filterClause: "",
+      bindings: dataset.bindings.map((binding) => binding.value),
+    };
+  const filter = buildVisitFilterSql(filters, "visit_source", { window });
+  return {
+    ctes: buildVisitSourceCte(),
+    relation: "visit_source",
+    filterClause: filter.clause,
+    bindings: [...visitSourceBindings(siteId, window), ...filter.bindings],
+  };
+}
+
+function sessionEdgePage(
+  edge: SessionEdge,
+  limit: number,
+  search: string | undefined,
+  sortBy: DimensionPageSortKey,
+  sortDirection: "asc" | "desc",
+  cursor?: SessionPathDimensionCursor | null,
+): SessionEdgePage {
+  const operator = sortDirection === "asc" ? ">" : "<";
+  const cursorClause = !cursor
+    ? ""
+    : sortBy === "visitors"
+      ? `
+AND (
+  visitors ${operator} ?
+  OR (visitors = ? AND views ${operator} ?)
+  OR (visitors = ? AND views = ? AND value > ?)
+)`
+      : `AND (${sortBy} ${operator} ? OR (${sortBy} = ? AND value > ?))`;
+  const visitors = cursor && (cursor.visitors ?? cursor.views);
+  return {
+    edge,
+    where: `${search ? "AND LOWER(value) LIKE ? ESCAPE '\\'" : ""}
+${cursorClause}`,
+    orderBy: `${sortBy} ${sortDirection}, ${sortBy === "visitors" ? `views ${sortDirection}, ` : ""}value ASC`,
+    limited: limit > 0,
+    bindings: [
+      ...(search
+        ? [
+            `%${search
+              .trim()
+              .toLowerCase()
+              .replaceAll("\\", "\\\\")
+              .replaceAll("%", "\\%")
+              .replaceAll("_", "\\_")}%`,
+          ]
+        : []),
+      ...(!cursor
+        ? []
+        : sortBy === "visitors"
           ? [
-              `%${search
-                .trim()
-                .toLowerCase()
-                .replaceAll("\\", "\\\\")
-                .replaceAll("%", "\\%")
-                .replaceAll("_", "\\_")}%`,
+              visitors!,
+              visitors!,
+              cursor.views,
+              visitors!,
+              cursor.views,
+              cursor.value,
             ]
-          : []),
-        ...(limit > 0 ? [limit] : []),
-      ],
-      diagnostics,
-    )
+          : [cursor.views, cursor.views, cursor.value]),
+      ...(limit > 0 ? [limit] : []),
+    ],
+  };
+}
+
+export async function querySessionPathDimensionFromD1(
+  env: Env,
+  siteId: string,
+  window: QueryWindow,
+  filters: FilterDocument,
+  limit: number,
+  kind: SessionEdge,
+  diagnostics?: D1ReadDiagnostics,
+  search?: string,
+  sortBy: DimensionPageSortKey = "views",
+  sortDirection: "asc" | "desc" = "desc",
+): Promise<DimensionRow[]> {
+  const { sql, bindings } = buildSessionEdgePagesSql(
+    sessionEdgeSource(siteId, window, filters),
+    [
+      sessionEdgePage(
+        kind,
+        limit,
+        search,
+        dimensionSortKey(sortBy),
+        dimensionSortDirection(sortDirection),
+      ),
+    ],
+  );
+  return (
+    await queryD1All<Record<string, unknown>>(env, sql, bindings, diagnostics)
   ).map((row) => ({
     value: String(row.value ?? ""),
     views: Number(row.views ?? 0),
     sessions: Number(row.sessions ?? 0),
     visitors: Number(row.visitors ?? 0),
   }));
+}
+
+async function flushSessionEdges(
+  { env, source, entries }: SessionEdgeGroup,
+  collector?: HotspotCollector,
+): Promise<void> {
+  const separately = (outcome: DimensionBatchOutcome) => {
+    collector?.recordDimensionBatch(outcome, entries.length);
+    for (const entry of entries) entry.resolve(undefined);
+  };
+  if (entries.length < 2) return separately("singleton");
+  let fallback: DimensionBatchOutcome = "budgetFallback";
+  try {
+    const { sql, bindings } = buildSessionEdgePagesSql(
+      source,
+      entries.map((entry) => entry.page),
+    );
+    assertD1StatementBudget({ sql, bindings });
+    fallback = "queryFallback";
+    const rows = await runWithQueryIdentity(
+      { id: "analytics.dimension", variant: "batch" },
+      () => queryD1All<DimensionRawRow>(env, sql, bindings),
+    );
+    collector?.recordDimensionBatch("merged2", 2);
+    entries.forEach((entry, slot) =>
+      entry.resolve(rows.filter((row) => Number(row.slot) === slot)),
+    );
+  } catch (error) {
+    // Each ranking on its own would ask an overloaded D1 for twice as much.
+    if (isD1Overload(error)) {
+      collector?.recordDimensionBatch(fallback, entries.length);
+      for (const entry of entries) entry.reject(error);
+    } else separately(fallback);
+  }
+}
+
+/** The entry and the exit pages of a request come from the same sessions.
+ * Resolves to undefined when a ranking has to be read alone. */
+function readWithSessionEdges(
+  env: Env,
+  source: SessionEdgeSource,
+  page: SessionEdgePage,
+  audience: QueryAudience,
+): Promise<DimensionRawRow[] | undefined> | undefined {
+  const scope = dimensionPageBatch.getStore();
+  if (!scope || scope.audience !== audience) return undefined;
+  const key = JSON.stringify(source);
+  let group = scope.sessionEdges.get(key);
+  if (group && group.env.DB !== env.DB) {
+    scope.collector?.recordDimensionBatch("dbMismatch");
+    return undefined;
+  }
+  const flush = (current: SessionEdgeGroup) => {
+    clearTimeout(current.timer);
+    scope.sessionEdges.delete(key);
+    void flushSessionEdges(current, scope.collector);
+  };
+  if (!group) {
+    const created: SessionEdgeGroup = { env, source, entries: [] };
+    created.timer = setTimeout(() => flush(created), VISIT_CARDS_WAIT_MS);
+    scope.sessionEdges.set(key, created);
+    group = created;
+  }
+  const { entries } = group;
+  const rows = new Promise<DimensionRawRow[] | undefined>((resolve, reject) => {
+    entries.push({ page, resolve, reject });
+  });
+  if (entries.length === 2) flush(group);
+  return rows;
 }
 
 export async function querySessionPathDimensionPageFromD1(
@@ -854,124 +1128,24 @@ export async function querySessionPathDimensionPageFromD1(
   sortBy: DimensionPageSortKey = "views",
   sortDirection: "asc" | "desc" = "desc",
 ): Promise<PageResult<DimensionRow>> {
-  const scopedDataset =
-    scopedVisitDataset(siteId, window, filters) ??
-    scopedDatasetForUnpreparedReader(
-      "dimension",
-      siteId,
-      window,
-      filters,
-      "session",
-    );
-  const filter = scopedDataset
-    ? null
-    : buildVisitFilterSql(filters, "visit_source", { window });
   const effectiveSortBy = dimensionSortKey(sortBy);
-  const effectiveSortDirection = sortDirection === "asc" ? "asc" : "desc";
-  const boundaryPath = kind === "entry" ? "pathname" : "last_path";
-  const visitSource = buildVisitSourceCte().replace(
-    "visit_source AS (",
-    "visit_source AS MATERIALIZED (",
+  const effectiveSortDirection = dimensionSortDirection(sortDirection);
+  const source = sessionEdgeSource(siteId, window, filters);
+  const edgePage = sessionEdgePage(
+    kind,
+    limit + 1,
+    search,
+    effectiveSortBy,
+    effectiveSortDirection,
+    cursor,
   );
-  const searchClause = search ? "AND LOWER(value) LIKE ? ESCAPE '\\'" : "";
-  const operator = effectiveSortDirection === "asc" ? ">" : "<";
-  const cursorClause = cursor
-    ? effectiveSortBy === "visitors"
-      ? `
-AND (
-  visitors ${operator} ?
-  OR (visitors = ? AND views ${operator} ?)
-  OR (visitors = ? AND views = ? AND value > ?)
-)`
-      : `AND (${effectiveSortBy} ${operator} ? OR (${effectiveSortBy} = ? AND value > ?))`
-    : "";
-  const orderBy =
-    effectiveSortBy === "visitors"
-      ? `ORDER BY visitors ${effectiveSortDirection}, views ${effectiveSortDirection}, value ASC`
-      : `ORDER BY ${effectiveSortBy} ${effectiveSortDirection}, value ASC`;
-  const sql = `
-WITH
-${scopedDataset?.ctes ?? visitSource},
-filtered_visits AS MATERIALIZED (
-  SELECT visitor_id, session_id, started_at, visit_id,
-    TRIM(COALESCE(pathname, '')) AS pathname
-  FROM ${scopedDataset?.visitRelation ?? "visit_source"}
-  ${filter?.clause ?? ""}
-),
-ranked_session_visits AS (
-  SELECT
-    vs.session_id,
-    vs.visitor_id,
-    TRIM(COALESCE(vs.pathname, '')) AS pathname,
-    ${sessionEdgeRankingSql(kind === "exit")}
-  FROM filtered_visits vs
-  WHERE vs.session_id != '' AND TRIM(COALESCE(vs.pathname, '')) != ''
-),
-session_edges AS (
-  SELECT session_id, visitor_id, ${boundaryPath} AS value
-  FROM ranked_session_visits
-  WHERE first_rank = 1
-),
-session_path_rollup AS (
-  SELECT
-    value,
-    count(*) AS views,
-    count(*) AS sessions,
-    count(DISTINCT CASE WHEN visitor_id != '' THEN visitor_id ELSE NULL END) AS visitors
-  FROM session_edges
-  WHERE TRIM(value) != ''
-  GROUP BY value
-)
-SELECT
-  value,
-  views,
-  sessions,
-  visitors
-FROM session_path_rollup
-WHERE 1 = 1
-${searchClause}
-${cursorClause}
-${orderBy}
-LIMIT ?
-`;
-  const searchBindings = search
-    ? [
-        `%${search
-          .trim()
-          .toLowerCase()
-          .replaceAll("\\", "\\\\")
-          .replaceAll("%", "\\%")
-          .replaceAll("_", "\\_")}%`,
-      ]
-    : [];
-  const cursorBindings = cursor
-    ? effectiveSortBy === "visitors"
-      ? [
-          cursor.visitors ?? cursor.views,
-          cursor.visitors ?? cursor.views,
-          cursor.views,
-          cursor.visitors ?? cursor.views,
-          cursor.views,
-          cursor.value,
-        ]
-      : [cursor.views, cursor.views, cursor.value]
-    : [];
-  const rows = await queryD1All<Record<string, unknown>>(
-    env,
-    sql,
-    [
-      ...(scopedDataset
-        ? scopedDataset.bindings.map((binding) => binding.value)
-        : [
-            ...visitSourceBindings(siteId, window),
-            ...(filter?.bindings ?? []),
-          ]),
-      ...searchBindings,
-      ...cursorBindings,
-      limit + 1,
-    ],
-    diagnostics,
-  );
+  let rows = diagnostics
+    ? undefined
+    : await readWithSessionEdges(env, source, edgePage, audience);
+  if (!rows) {
+    const { sql, bindings } = buildSessionEdgePagesSql(source, [edgePage]);
+    rows = await queryD1All<DimensionRawRow>(env, sql, bindings, diagnostics);
+  }
   const mapped = rows.map((row) => ({
     value: String(row.value ?? ""),
     views: Number(row.views ?? 0),

@@ -247,16 +247,23 @@ function legacyCreatorRecipient(
 
 function legacyUserRecipients(
   database: DatabaseSync,
+  teamId: string,
   userIds: readonly string[],
 ): LegacyRecipientRow[] {
   if (userIds.length === 0) return [];
   return database
     .prepare(
-      `SELECT id, email, notification_preferences_json AS preferencesJson,
-              coalesce(json_extract(preferences_json,'$.preferredLocale'),'') AS preferredLocale, coalesce(json_extract(preferences_json,'$.timeZone'),'') AS timeZone
-       FROM users WHERE id IN (${userIds.map(() => "?").join(", ")})`,
+      `SELECT DISTINCT u.id, u.email,
+              u.notification_preferences_json AS preferencesJson,
+              coalesce(json_extract(u.preferences_json,'$.preferredLocale'),'') AS preferredLocale,
+              coalesce(json_extract(u.preferences_json,'$.timeZone'),'') AS timeZone
+       FROM users u
+       INNER JOIN teams t ON t.id = ?
+       LEFT JOIN team_members tm ON tm.team_id = t.id AND tm.user_id = u.id
+       WHERE u.id IN (${userIds.map(() => "?").join(", ")})
+         AND (t.owner_user_id = u.id OR tm.user_id IS NOT NULL)`,
     )
-    .all(...userIds) as unknown as LegacyRecipientRow[];
+    .all(teamId, ...userIds) as unknown as LegacyRecipientRow[];
 }
 
 function legacyTeamRecipients(
@@ -379,6 +386,12 @@ describe("notification rule Typed DAL differential checks", () => {
       name: " Created rule ",
       type: "threshold",
       schedule: { kind: "interval", everyMinutes: 60 },
+      condition: {
+        metric: "visitors",
+        window: "last_1h",
+        operator: ">=",
+        value: 1,
+      },
     });
     expect(created.id).toBe("created-rule");
     expect(trace.preparedSql).toHaveLength(beforeCreate + 2);
@@ -496,6 +509,144 @@ describe("notification rule Typed DAL differential checks", () => {
     expect(persisted?.cooldownUntil).toBe(8_000);
     expect(persisted?.stateJson).toBe(JSON.stringify({ advanced: true }));
 
+    // Somebody edited the rule while it was being checked.
+    const saved = () => legacyGet(database, updateRow.id);
+    const setRow = database.prepare(
+      `UPDATE notification_rules SET condition_json = ?, schedule_json = ?,
+         state_json = '{"fresh":true}', cooldown_until = NULL,
+         next_run_at = 7000, updated_at = 1500 WHERE id = ?`,
+    );
+    const schedule = JSON.stringify(ruleForSchedule.schedule);
+    const daily = JSON.stringify({ kind: "daily", time: "08:00" });
+    for (const save of [
+      advanceNotificationRuleSchedule,
+      applyNotificationRuleManualRunResult,
+    ]) {
+      const result = {
+        rule: { ...ruleForSchedule, nextRunAt: 1_000 },
+        checkedAt: 2_000,
+        cooldownUntil: 9_000,
+        state: { old: "result" },
+      };
+      setRow.run('{"metric":"views"}', schedule, updateRow.id);
+      await save(env, result);
+      expect(saved()).toMatchObject({
+        stateJson: JSON.stringify({ fresh: true }),
+        cooldownUntil: null,
+        lastCheckedAt: 2_000,
+      });
+      // The schedule was not part of that edit, and moves on.
+      expect(saved()?.nextRunAt).toBe(3_600);
+
+      // A new name or schedule does not change what the check found out.
+      setRow.run("{}", daily, updateRow.id);
+      await save(env, result);
+      expect(saved()).toMatchObject({
+        stateJson: JSON.stringify({ old: "result" }),
+        cooldownUntil: 9_000,
+        nextRunAt: 7_000,
+      });
+    }
+
+    // A calendar day is another one after a new time zone.
+    const calendar = {
+      version: 2,
+      timezone: "UTC",
+      combinator: "all",
+      repeat: "after_recovery",
+      cooldownMinutes: 60,
+      conditions: [
+        {
+          metric: "views",
+          window: { kind: "previous", unit: "day" },
+          compare: "value",
+          operator: ">=",
+          value: 1,
+          minSample: 0,
+        },
+      ],
+    };
+    const inZone = (timezone: string) => ({
+      kind: "daily" as const,
+      time: "08:00",
+      timezone,
+    });
+    const calendarResult = (checkedAt: number) => ({
+      rule: {
+        ...ruleForSchedule,
+        condition: calendar,
+        schedule: inZone("UTC"),
+      },
+      checkedAt,
+      cooldownUntil: 9_000,
+      state: { old: "result" },
+    });
+    for (const [timezone, stateJson] of [
+      ["Asia/Tokyo", '{"fresh":true}'],
+      ["UTC", '{"old":"result"}'],
+    ] as const) {
+      setRow.run(
+        JSON.stringify(calendar),
+        JSON.stringify(inZone(timezone)),
+        updateRow.id,
+      );
+      await advanceNotificationRuleSchedule(env, calendarResult(2_000));
+      expect(saved()?.stateJson).toBe(stateJson);
+    }
+
+    // A slow check does not replace what a later one saved.
+    setRow.run(
+      JSON.stringify(calendar),
+      JSON.stringify(inZone("UTC")),
+      updateRow.id,
+    );
+    await advanceNotificationRuleSchedule(env, calendarResult(1_999));
+    expect(saved()).toMatchObject({
+      stateJson: '{"fresh":true}',
+      cooldownUntil: null,
+      lastCheckedAt: 2_000,
+      nextRunAt: 7_000,
+    });
+
+    // The other way round: an edit keeps what a check wrote after the edit
+    // read the rule.
+    setRow.run("{}", schedule, updateRow.id);
+    const prepare = env.DB.prepare.bind(env.DB);
+    const racing = {
+      ...env,
+      DB: Object.assign(Object.create(env.DB), {
+        prepare(sql: string) {
+          if (/UPDATE\s+"?notification_rules"?/i.test(sql)) {
+            database
+              .prepare(
+                `UPDATE notification_rules SET state_json = '{"late":true}',
+                   cooldown_until = 8000, next_run_at = 9000,
+                   schedule_json = ? WHERE id = ?`,
+              )
+              .run(daily, updateRow.id);
+          }
+          return prepare(sql);
+        },
+      }),
+    } as typeof env;
+    await updateNotificationRule(racing, actor, {
+      ruleId: updateRow.id,
+      name: "Renamed again",
+    });
+    expect(saved()).toMatchObject({
+      stateJson: JSON.stringify({ late: true }),
+      cooldownUntil: 8_000,
+      nextRunAt: 9_000,
+      name: "Renamed again",
+      // Somebody else changed the schedule in the meantime.
+      scheduleJson: daily,
+    });
+    database
+      .prepare(
+        "UPDATE notification_rules SET state_json = ?, schedule_json = ?, updated_at = 2000 WHERE id = ?",
+      )
+      .run(JSON.stringify({ advanced: true }), schedule, updateRow.id);
+
     const expiredCooldownRule = await getNotificationRule(env, updateRow.id);
     if (!expiredCooldownRule) throw new Error("missing_expired_cooldown_rule");
     database
@@ -545,7 +696,7 @@ describe("notification rule Typed DAL differential checks", () => {
     const beforeManualFuture = trace.preparedSql.length;
     await applyNotificationRuleManualRunResult(env, {
       rule: { ...manualFutureRule, nextRunAt: 8_000 },
-      checkedAt: 2_002,
+      checkedAt: 3_002,
       cooldownUntil: 9_000,
     });
     expect(trace.preparedSql).toHaveLength(beforeManualFuture + 1);
@@ -561,13 +712,13 @@ describe("notification rule Typed DAL differential checks", () => {
     const beforeManualDue = trace.preparedSql.length;
     await applyNotificationRuleManualRunResult(env, {
       rule: manualDueRule,
-      checkedAt: 2_003,
+      checkedAt: 3_003,
     });
     expect(trace.preparedSql).toHaveLength(beforeManualDue + 1);
     expect(legacyGet(database, updateRow.id)?.nextRunAt).toBe(
       computeNextNotificationRunAt(
         { kind: "interval", everyMinutes: 60 },
-        2_003,
+        3_003,
       ),
     );
 
@@ -614,12 +765,9 @@ describe("notification rule Typed DAL differential checks", () => {
       "admin-1",
       "role-owner",
     ]);
-    // The Typed DAL compiler wraps each logical relation in an output alias.
     // Keep sorting as the terminal relation operation so no projection sits
     // outside the order clause.
-    expect(trace.preparedSql[adminBefore]).toMatch(
-      /ORDER BY .+ ASC\) AS "q\d+"$/,
-    );
+    expect(trace.preparedSql[adminBefore]).toMatch(/ORDER BY .+ ASC$/);
     expect(trace.preparedSql[adminBefore]).toContain("created_at");
     expect(trace.preparedSql).toHaveLength(adminBefore + 1);
 
@@ -633,7 +781,13 @@ describe("notification rule Typed DAL differential checks", () => {
       "team-1",
       "all_team_members",
     );
-    expect(typedMembers).toEqual(legacyMembers);
+    expect(typedMembers).toEqual(
+      legacyMembers.map((member) =>
+        member.id === "restricted-1"
+          ? { ...member, siteIds: ["site-other"] }
+          : member,
+      ),
+    );
     expect(typedMembers.map((recipient) => recipient.id)).toEqual([
       "owner-1",
       "member-1",
@@ -662,9 +816,17 @@ describe("notification rule Typed DAL differential checks", () => {
       env,
       makeRecipientRule(normalizedUsers),
     );
-    const legacyUsers = legacyUserRecipients(database, normalizedUsers.userIds);
+    const legacyUsers = legacyUserRecipients(
+      database,
+      "team-1",
+      normalizedUsers.userIds,
+    );
     expect(typedUsers.map((recipient) => recipient.id).sort()).toEqual(
       legacyUsers.map((recipient) => recipient.id).sort(),
+    );
+    expect(typedUsers.map((recipient) => recipient.id)).toEqual(["owner-1"]);
+    expect(typedUsers.map((recipient) => recipient.id)).not.toContain(
+      "unrelated-1",
     );
     expect(trace.preparedSql).toHaveLength(usersBefore + 1);
 
@@ -680,6 +842,9 @@ describe("notification rule Typed DAL differential checks", () => {
     const insertUser = database.prepare(
       "INSERT INTO users (id, email, username, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
     );
+    const insertChunkMembership = database.prepare(
+      "INSERT INTO team_members (team_id, user_id, role, site_ids_json) VALUES (?, ?, ?, ?)",
+    );
     const requestedIds = Array.from({ length: 200 }, (_, index) => {
       const id = `chunk-user-${index}`;
       insertUser.run(
@@ -689,6 +854,7 @@ describe("notification rule Typed DAL differential checks", () => {
         1_000 + index,
         1_000 + index,
       );
+      insertChunkMembership.run("team-1", id, "member", "[]");
       return id;
     });
     const cappedConfig = normalizeNotificationRecipientConfig({
@@ -713,7 +879,7 @@ describe("notification rule Typed DAL differential checks", () => {
       expect(trace.bindings.map((bindings) => bindings.length)).toEqual(
         Array.from(
           { length: Math.ceil(count / 90) },
-          (_, index) => 4 + Math.min(90, count - index * 90),
+          (_, index) => 5 + Math.min(90, count - index * 90),
         ),
       );
       for (const [index, bindings] of trace.bindings.entries()) {

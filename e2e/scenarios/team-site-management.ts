@@ -40,9 +40,9 @@ export function registerTeamSiteManagementScenarios(context: E2eContext) {
       publicSlug: "e2e-site-a",
     });
 
-    const settingsForm = page
-      .locator("#site-settings-name")
-      .locator("xpath=ancestor::form");
+    // The save bar appears at the bottom of the page once something changed.
+    const save = page.locator('[data-page-footer] button[type="submit"]');
+    await expect(save).toHaveCount(0);
     const projectType = page.locator("#project-settings-type");
     const settingsDomain = page.locator("#site-settings-domain");
     await expect(projectType).toHaveCount(0);
@@ -59,7 +59,7 @@ export function registerTeamSiteManagementScenarios(context: E2eContext) {
     };
     page.on("request", countSiteUpdate);
     await settingsDomain.fill("");
-    await settingsForm.locator('button[type="submit"]').click();
+    await save.click();
     expect(
       await settingsDomain.evaluate(
         (input: HTMLInputElement) => input.validity.valueMissing,
@@ -79,7 +79,7 @@ export function registerTeamSiteManagementScenarios(context: E2eContext) {
           response.url().includes("/api/private/admin/sites") &&
           response.request().method() === "PATCH",
       ),
-      settingsForm.locator('button[type="submit"]').click(),
+      save.click(),
     ]);
     expect(saved.status()).toBe(200);
     expect(saved.request().postDataJSON()).not.toHaveProperty("projectSlug");
@@ -288,6 +288,20 @@ export function registerTeamSiteManagementScenarios(context: E2eContext) {
     expect(restrictedA).toBeDefined();
 
     await signIn(page, "owner-a", ownerAPassword);
+    const forbiddenDirectAdd = await apiRequest<Member>(
+      page,
+      "POST",
+      "/api/private/admin/members",
+      {
+        identifier: memberA?.username || "",
+        role: "member",
+        siteIds: [],
+        teamId: teamA?.id || "",
+      },
+    );
+    expect(forbiddenDirectAdd.status).toBe(403);
+
+    await signIn(page, "admin", context.adminPassword);
     const fullAccess = await apiRequest<Member>(
       page,
       "POST",
@@ -324,6 +338,7 @@ export function registerTeamSiteManagementScenarios(context: E2eContext) {
       userId: restrictedA?.id,
     });
 
+    await signIn(page, "owner-a", ownerAPassword);
     const members = await apiRequest<Member[]>(
       page,
       "GET",

@@ -1,21 +1,25 @@
+import { assembleTracker } from "@insightflare/sdk-browser/assemble";
 import {
-  COLLECT_TOKEN_TTL_SECONDS,
-  issueCollectToken,
-  requestIp,
-} from "@/lib/edge/auth/collect-token";
+  TRACKER_BUILD,
+  TRACKER_FRAGMENTS,
+} from "@insightflare/sdk-browser/fragments.generated";
+import { activePlugins } from "@insightflare/sdk-config/plugin-settings";
+import { planTrackerBuild } from "@insightflare/sdk-config/settings";
+
+import { parseBlockingRules } from "@/lib/blocking";
 import {
   normalizeSiteSettingsKey,
   readSiteTrackingConfig,
 } from "@/lib/edge/sites/settings-store";
 import type { Env } from "@/lib/edge/types";
 import { resolveSessionWindowMinutes } from "@/lib/edge/utils";
-import { SDK_MIN as SDK_FULL } from "@/tracker/sdk.min";
-import { SDK_MIN as SDK_NO_PERF } from "@/tracker/sdk.no-perf.min";
+import { sha256Hex } from "@/lib/sha256";
+import { allowsPageUrlHook } from "@/lib/tracker-settings";
 const SCRIPT_RESPONSE_CACHE_NAME = "insightflare-script-cache";
 const SCRIPT_RESPONSE_CACHE_TTL_SECONDS = 10 * 60;
-const SCRIPT_CACHE_VERSION = "sdk-prebuilt-v1";
 const MAX_SCRIPT_RESPONSE_CACHE_TTL_SECONDS = 24 * 60 * 60;
-const TRACKER_RUNTIME_CONFIG_KEY = "__insightflare_tracker_runtime_config__";
+// Browsers cannot be purged, so this bounds how long a settings change waits.
+const MAX_SCRIPT_BROWSER_CACHE_TTL_SECONDS = 5 * 60;
 function isEUCountry(request: Request): boolean {
   const cf = (request as Request & { cf?: { isEUCountry?: boolean } }).cf;
   return Boolean(cf?.isEUCountry);
@@ -59,47 +63,21 @@ function determineEuMode(
   if (trackingStrength === "weak") return true;
   return requestEuMode;
 }
-function applyConfigToSdk(
-  template: string,
-  config: {
-    siteId: string;
-    isEUMode: boolean;
-    trackQueryParams: boolean;
-    trackHash: boolean;
-    ignoreDoNotTrack: boolean;
-    autoTrackOutboundLinks: boolean;
-    performanceSampleRate: number;
-    sessionWindowMs: number;
-    collectToken: string;
-  },
-): string {
-  const assignment = `globalThis[${JSON.stringify(TRACKER_RUNTIME_CONFIG_KEY)}] = ${JSON.stringify(config)};\n`;
-  const strictDirective = '"use strict";';
-  return template.startsWith(strictDirective)
-    ? `${strictDirective}${assignment}${template.slice(strictDirective.length)}`
-    : `${assignment}${template}`;
-}
 function settingsFingerprint(input: {
   trackingStrength: "strong" | "smart" | "weak";
   trackQueryParams: boolean;
   trackHash: boolean;
-  ignoreDoNotTrack: boolean;
-  autoTrackOutboundLinks: boolean;
-  performanceSampleRate: number;
+  respectPrivacySignals: boolean;
   siteDomain: string;
   sessionWindowMinutes: number;
-  requestIp: string;
 }): string {
   return [
     input.trackingStrength,
     input.trackQueryParams ? "1" : "0",
     input.trackHash ? "1" : "0",
-    input.ignoreDoNotTrack ? "1" : "0",
-    input.autoTrackOutboundLinks ? "1" : "0",
-    String(input.performanceSampleRate),
+    input.respectPrivacySignals ? "1" : "0",
     input.siteDomain,
     String(input.sessionWindowMinutes),
-    input.requestIp,
   ].join("|");
 }
 function scriptCacheKeyRequest(
@@ -108,9 +86,8 @@ function scriptCacheKeyRequest(
   fingerprint: string,
 ): Request {
   const encodedSiteId = encodeURIComponent(siteId);
-  const encodedFingerprint = encodeURIComponent(fingerprint);
   return new Request(
-    `https://insightflare.internal/__script/${encodedSiteId}?eu=${euMode ? "1" : "0"}&fp=${encodedFingerprint}`,
+    `https://insightflare.internal/__script/${encodedSiteId}?eu=${euMode ? "1" : "0"}&fp=${fingerprint}`,
   );
 }
 function resolveScriptCacheTtlSeconds(env: Env): number {
@@ -120,18 +97,19 @@ function resolveScriptCacheTtlSeconds(env: Env): number {
   }
   return Math.max(
     1,
-    Math.min(
-      MAX_SCRIPT_RESPONSE_CACHE_TTL_SECONDS,
-      COLLECT_TOKEN_TTL_SECONDS,
-      Math.floor(raw),
-    ),
+    Math.min(MAX_SCRIPT_RESPONSE_CACHE_TTL_SECONDS, Math.floor(raw)),
   );
 }
-function withPrivateNoStore(response: Response): Response {
-  // The IP-scoped Worker cache may reuse this response, but clients and shared
-  // CDN caches must not store the token-bearing script.
+function withBrowserCache(
+  response: Response,
+  trackingStrength: "strong" | "smart" | "weak",
+  ttlSeconds: number,
+): Response {
+  // A smart script differs by visitor country, which a shared cache cannot see.
+  const scope = trackingStrength === "smart" ? "private" : "public";
+  const maxAge = Math.min(ttlSeconds, MAX_SCRIPT_BROWSER_CACHE_TTL_SECONDS);
   const headers = new Headers(response.headers);
-  headers.set("cache-control", "private, no-store");
+  headers.set("cache-control", `${scope}, max-age=${maxAge}`);
 
   return new Response(response.body, {
     status: response.status,
@@ -148,6 +126,9 @@ export async function handleTrackerScriptRequest(
   }
 
   const incomingUrl = new URL(request.url);
+  const submitEndpoint = /^https?:$/.test(incomingUrl.protocol)
+    ? new URL("/submit", incomingUrl).href
+    : undefined;
   const siteId = normalizeSiteSettingsKey(
     incomingUrl.searchParams.get("siteId"),
   );
@@ -171,57 +152,66 @@ export async function handleTrackerScriptRequest(
   const euMode = determineEuMode(settings.trackingStrength, requestEuMode);
   const sessionWindowMinutes = resolveSessionWindowMinutes(env);
   const ttlSeconds = resolveScriptCacheTtlSeconds(env);
-  const clientIp = requestIp(request);
-  const performanceSampleRate = Math.max(
-    0,
-    Math.min(100, Number(settings.performanceSampleRate || 0)),
-  );
+  const trackerFeatures = activePlugins(settings.plugins);
   const fingerprint = [
-    SCRIPT_CACHE_VERSION,
+    `sdk-v7-${TRACKER_BUILD}`,
+    submitEndpoint ?? "",
+    JSON.stringify(trackerFeatures),
+    JSON.stringify([
+      settings.allowedHostnames,
+      settings.domainWhitelist,
+      settings.pathBlacklist,
+      settings.pageUrlHookEnabled === true,
+      settings.beforeSendEnabled !== false,
+      settings.blockingRules,
+      settings.botProtectionEnabled,
+      settings.hostingProxyBlockingEnabled,
+    ]),
     settingsFingerprint({
       ...settings,
-      autoTrackOutboundLinks: settings.autoTrackOutboundLinks,
-      performanceSampleRate,
       sessionWindowMinutes,
-      requestIp: clientIp,
     }),
   ].join("|");
-  const cacheKey = scriptCacheKeyRequest(siteId, euMode, fingerprint);
+  const cacheKey = scriptCacheKeyRequest(
+    siteId,
+    euMode,
+    // A long rule list must not outgrow the URL length of a cache key.
+    await sha256Hex(fingerprint),
+  );
   const scriptCache = await openEdgeCache(SCRIPT_RESPONSE_CACHE_NAME);
   if (scriptCache) {
     const cached = await scriptCache.match(cacheKey);
     if (cached) {
-      return withPrivateNoStore(cached);
+      return withBrowserCache(cached, settings.trackingStrength, ttlSeconds);
     }
   }
 
   const sessionWindowMs =
     Math.max(1, Math.floor(sessionWindowMinutes)) * 60 * 1000;
-  let collectToken = "";
-  try {
-    collectToken = await issueCollectToken({
-      env,
-      siteId,
-      ip: clientIp,
-    });
-  } catch (error) {
-    const message =
-      error instanceof Error ? error.message : "collect_token_unavailable";
-    return responseInternalServerError(message);
-  }
-
-  const sdkTemplate = performanceSampleRate > 0 ? SDK_FULL : SDK_NO_PERF;
-  const script = applyConfigToSdk(sdkTemplate, {
+  let script: string;
+  // A rewritten address could hide from a blocking rule what it looks for.
+  const allowPageUrlHook =
+    settings.pageUrlHookEnabled === true &&
+    allowsPageUrlHook(parseBlockingRules(settings));
+  const plan = planTrackerBuild({
     siteId,
-    isEUMode: euMode,
-    trackQueryParams: settings.trackQueryParams,
-    trackHash: settings.trackHash,
-    ignoreDoNotTrack: settings.ignoreDoNotTrack,
-    autoTrackOutboundLinks: settings.autoTrackOutboundLinks,
-    performanceSampleRate,
+    ...(submitEndpoint ? { endpoint: submitEndpoint } : {}),
+    settings,
+    features: trackerFeatures,
+    euMode,
     sessionWindowMs,
-    collectToken,
+    allowPageUrlHook,
+    beforeSend: settings.beforeSendEnabled,
   });
+  try {
+    script = assembleTracker(TRACKER_FRAGMENTS, plan.features, {
+      ...plan.config,
+      sdkBuild: TRACKER_BUILD,
+    });
+  } catch {
+    return responseInternalServerError("tracker_assembly_failed");
+  }
+  const sdkHeader = `7; build=${TRACKER_BUILD}; features=${plan.features.join(",")}`;
 
   const response = new Response(script, {
     status: 200,
@@ -229,6 +219,7 @@ export async function handleTrackerScriptRequest(
       "content-type": "application/javascript; charset=utf-8",
       "cache-control": `public, max-age=${ttlSeconds}, s-maxage=${ttlSeconds}`,
       "access-control-allow-origin": "*",
+      "x-insightflare-sdk": sdkHeader,
     },
   });
 
@@ -236,5 +227,5 @@ export async function handleTrackerScriptRequest(
     await scriptCache.put(cacheKey, response.clone());
   }
 
-  return withPrivateNoStore(response);
+  return withBrowserCache(response, settings.trackingStrength, ttlSeconds);
 }

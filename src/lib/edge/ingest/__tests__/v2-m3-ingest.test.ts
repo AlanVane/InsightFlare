@@ -1,8 +1,11 @@
 import { readFileSync } from "node:fs";
 
+import type { EventEnvelopeV1 } from "@insightflare/sdk-core/protocol";
 import { describe, expect, it, vi } from "vitest";
 
 import { createDatabaseRuntime } from "@/lib/db";
+import { deleteSiteData } from "@/lib/edge/admin/sites/handler";
+import { IngestDurableObject } from "@/lib/edge/ingest/durable-object";
 import { initializeIngestSqlSchema } from "@/lib/edge/ingest/schema";
 import { quarantineInvalidEvent } from "@/lib/edge/ingest/v2/control";
 import { D1FlushCoordinator } from "@/lib/edge/ingest/v2/d1-flush";
@@ -17,13 +20,16 @@ import type { EventRecordV4 } from "@/lib/edge/ingest/v2/lines";
 import { importV1, prepareV1Migration } from "@/lib/edge/ingest/v2/migrate-v1";
 import { rollbackToV1 } from "@/lib/edge/ingest/v2/rollback-v1";
 import {
+  DELETED_STREAM_EPOCH,
+  fenceDeletedSiteStreams,
+} from "@/lib/edge/ingest/v2/stream-receipt";
+import {
   initializeWalMeta,
   initializeWalSchema,
   readWalRange,
 } from "@/lib/edge/ingest/v2/wal";
 import type { M3EventRecord } from "@/lib/edge/ingest/v2/writers/event-writer";
 import type { Env, NormalizedPageview } from "@/lib/edge/types";
-import type { EventEnvelopeV1 } from "@/lib/events/protocol";
 
 import { D1Harness, DurableSqlHarness } from "./v2-harness";
 
@@ -164,8 +170,18 @@ describe("M3 D1 pre-flight classification", () => {
       );
       expect(result.duplicates).toEqual([1, 2]);
       expect(result.conflicts).toEqual([
-        { seq: 3, eventId: "changed", error: "conflicting_event_id" },
-        { seq: 5, eventId: "live", error: "conflicting_event_id" },
+        {
+          seq: 3,
+          eventId: "changed",
+          error: "conflicting_event_id",
+          recordedEventId: null,
+        },
+        {
+          seq: 5,
+          eventId: "live",
+          error: "conflicting_event_id",
+          recordedEventId: null,
+        },
       ]);
       expect(await preflightEvents(db, 1, [])).toEqual({
         duplicates: [],
@@ -202,15 +218,48 @@ describe("M3 D1 pre-flight classification", () => {
       );
       expect(result.duplicates).toEqual([1, 4, 6]);
       expect(result.conflicts).toEqual([
-        { seq: 2, eventId: "p3", error: "conflicting_business_event" },
-        { seq: 5, eventId: "p6", error: "conflicting_business_event" },
-        { seq: 7, eventId: "r3", error: "conflicting_business_event" },
+        {
+          seq: 2,
+          eventId: "p3",
+          error: "conflicting_business_event",
+          recordedEventId: "p1",
+        },
+        {
+          seq: 5,
+          eventId: "p6",
+          error: "conflicting_business_event",
+          recordedEventId: "p4",
+        },
+        {
+          seq: 7,
+          eventId: "r3",
+          error: "conflicting_business_event",
+          recordedEventId: "r1",
+        },
       ]);
       // An existing eventId is decided by transport identity alone.
       expect(
         (await preflightEvents(db, 1, planned(purchase("p1", "o1"))))
           .duplicates,
       ).toEqual([1]);
+      // Unless it says the same thing: a redelivery may carry a later time.
+      const replayed = await preflightEvents(
+        db,
+        1,
+        planned(
+          { ...purchase("p1", "o1"), occurredAt: 9 },
+          { ...purchase("p1", "o1", 5), occurredAt: 9 },
+        ),
+      );
+      expect(replayed.duplicates).toEqual([1]);
+      expect(replayed.conflicts).toEqual([
+        {
+          seq: 2,
+          eventId: "p1",
+          error: "conflicting_event_id",
+          recordedEventId: "p1",
+        },
+      ]);
     } finally {
       d1.close();
     }
@@ -311,72 +360,86 @@ function storageFixture() {
 }
 
 describe("M3 flush pre-flight loop", () => {
-  it("skips proven duplicates without dirty hours and quarantines conflicts without stalling", async () => {
-    const { storage, engine } = storageFixture();
-    const { d1, db } = database();
-    try {
-      d1.db.exec(
-        "INSERT INTO event_hourly_aggregation_state(site_pk,aggregated_until_hour) VALUES (1,100)",
-      );
-      insertFact(d1, purchase("seen", "o1"));
-      engine.append({
-        k: "pv",
-        t: 1_050,
-        r: pageview("visit"),
-        w: 30 * 60_000,
-      });
-      engine.append({ k: "ev", t: 2_000, r: serverPurchase("retry", "o1") });
-      const conflict = engine.append({
-        k: "ev",
-        t: 2_000,
-        r: serverPurchase("other", "o1", 7),
-      }).line;
-      engine.append({
-        k: "ev",
-        t: 2_000,
-        r: v4("linked", { visitId: "visit", sessionId: null }),
-      });
-      engine.append({ k: "ev", t: 2_000, r: serverPurchase("new", "o2") });
-      const confirmEpoch = vi.fn(async () => {});
-      const result = await new D1FlushCoordinator().flush({
-        db,
-        storage,
-        engine,
-        sitePk: 1,
-        now: () => 3_000,
-        confirmEpoch,
-      });
-      expect(result.pending).toBe(false);
-      expect(engine.state.cursor).toBeGreaterThan(conflict.s + 2);
-      expect(engine.state.quarantined.get(conflict.s)).toBe(
-        "conflicting_business_event",
-      );
-      expect(
-        d1.db.prepare("SELECT event_id FROM events ORDER BY event_id").all(),
-      ).toEqual([
-        { event_id: "linked" },
-        { event_id: "new" },
-        { event_id: "seen" },
-      ]);
-      // Only the hour of genuinely new facts is invalidated (hour 0).
-      expect(
-        d1.db.prepare("SELECT hour_bucket FROM event_dirty_hours").all(),
-      ).toEqual([{ hour_bucket: 0 }]);
-      expect(d1.db.prepare("SELECT visit_id FROM visits").all()).toEqual([
-        { visit_id: "visit" },
-      ]);
-      const row = storage.db
-        .prepare("SELECT err FROM quarantine WHERE s=?")
-        .get(conflict.s);
-      expect(row).toEqual({ err: "conflicting_business_event" });
-      // The conflicting fact survives a restart as quarantined.
-      const recovered = new LogDoStorageEngine(storage.restart(), () => {});
-      expect(recovered.state.quarantined.has(conflict.s)).toBe(true);
-    } finally {
-      storage.close();
-      d1.close();
-    }
-  });
+  it.each([true, false])(
+    "skips proven duplicates without dirty hours and quarantines conflicts without stalling (conflict noted: %s)",
+    async (noted) => {
+      const { storage, engine } = storageFixture();
+      const { d1, db } = database();
+      try {
+        d1.db.exec(
+          "INSERT INTO event_hourly_aggregation_state(site_pk,aggregated_until_hour) VALUES (1,100)",
+        );
+        insertFact(d1, purchase("seen", "o1"));
+        if (!noted) d1.db.exec("DROP TABLE revenue_conflicts");
+        engine.append({
+          k: "pv",
+          t: 1_050,
+          r: pageview("visit"),
+          w: 30 * 60_000,
+        });
+        engine.append({ k: "ev", t: 2_000, r: serverPurchase("retry", "o1") });
+        const conflict = engine.append({
+          k: "ev",
+          t: 2_000,
+          r: serverPurchase("other", "o1", 7),
+        }).line;
+        engine.append({
+          k: "ev",
+          t: 2_000,
+          r: v4("linked", { visitId: "visit", sessionId: null }),
+        });
+        engine.append({ k: "ev", t: 2_000, r: serverPurchase("new", "o2") });
+        const confirmEpoch = vi.fn(async () => {});
+        const result = await new D1FlushCoordinator().flush({
+          db,
+          storage,
+          engine,
+          sitePk: 1,
+          now: () => 3_000,
+          confirmEpoch,
+        });
+        expect(result.pending).toBe(false);
+        expect(engine.state.cursor).toBeGreaterThan(conflict.s + 2);
+        expect(engine.state.quarantined.get(conflict.s)).toBe(
+          "conflicting_business_event",
+        );
+        expect(
+          d1.db.prepare("SELECT event_id FROM events ORDER BY event_id").all(),
+        ).toEqual([
+          { event_id: "linked" },
+          { event_id: "new" },
+          { event_id: "seen" },
+        ]);
+        // Only the hour of genuinely new facts is invalidated (hour 0).
+        expect(
+          d1.db.prepare("SELECT hour_bucket FROM event_dirty_hours").all(),
+        ).toEqual([{ hour_bucket: 0 }]);
+        expect(d1.db.prepare("SELECT visit_id FROM visits").all()).toEqual([
+          { visit_id: "visit" },
+        ]);
+        const row = storage.db
+          .prepare("SELECT err FROM quarantine WHERE s=?")
+          .get(conflict.s);
+        expect(row).toEqual({ err: "conflicting_business_event" });
+        if (noted)
+          expect(
+            d1.db
+              .prepare(
+                "SELECT recorded_event_id, order_id, amount_minor FROM revenue_conflicts",
+              )
+              .all(),
+          ).toEqual([
+            { recorded_event_id: "seen", order_id: "o1", amount_minor: 7 },
+          ]);
+        // The conflicting fact survives a restart as quarantined.
+        const recovered = new LogDoStorageEngine(storage.restart(), () => {});
+        expect(recovered.state.quarantined.has(conflict.s)).toBe(true);
+      } finally {
+        storage.close();
+        d1.close();
+      }
+    },
+  );
 
   it("does not extend a preflighted prefix when duplicate removal frees batch capacity", async () => {
     const { storage, engine } = storageFixture();
@@ -562,6 +625,7 @@ function engineFixture() {
     storage,
     d1,
     db,
+    host,
     writeDataPoint,
     engine: new LogDoEngine(host),
     close() {
@@ -690,6 +754,607 @@ describe("LogDO authorized server events", () => {
         },
       ]);
     } finally {
+      f.close();
+    }
+  });
+});
+
+describe("LogDO replayed revenue events", () => {
+  const payment = (amountMinor: number, occurredAt = now - 1_000) =>
+    envelope({
+      eventId: "pay-1",
+      name: "@purchase",
+      systemId: -1,
+      properties: JSON.stringify({
+        orderId: "o1",
+        amountMinor,
+        currency: "USD",
+      }),
+      nodeCount: 4,
+      occurredAt,
+    });
+
+  it("notes a replay that changes the amount, but not one that only moves in time", async () => {
+    const f = engineFixture();
+    try {
+      const send = async (event: EventEnvelopeV1) =>
+        (
+          await f.engine.ingestEvents(
+            events({ siteId: "site", events: [event] }),
+          )
+        ).status;
+      const noted = () =>
+        f.d1.db
+          .prepare(
+            "SELECT order_id, amount_minor, recorded_event_id FROM revenue_conflicts",
+          )
+          .all();
+
+      await send(payment(100));
+      await send(payment(100));
+      await send(payment(100, now - 500));
+      expect(noted()).toEqual([]);
+
+      expect(await send(payment(120))).toBe(202);
+      await send(payment(120));
+      expect(noted()).toEqual([
+        { order_id: "o1", amount_minor: 120, recorded_event_id: "pay-1" },
+      ]);
+
+      // The note is best effort: the replay is still accepted without it.
+      vi.mocked(f.host.resolveDatabase).mockRejectedValueOnce(new Error("d1"));
+      expect(await send(payment(130))).toBe(202);
+      expect(noted()).toHaveLength(1);
+    } finally {
+      f.close();
+    }
+  });
+});
+
+describe("LogDO of a deleted site", () => {
+  const rows = (f: ReturnType<typeof engineFixture>) =>
+    f.d1.db
+      .prepare(
+        "SELECT (SELECT count(*) FROM events) AS events, (SELECT count(*) FROM revenue_conflicts) AS conflicts",
+      )
+      .get();
+
+  it("writes nothing it still held and clears its storage", async () => {
+    const f = engineFixture();
+    f.host.discard = vi.fn(async () => {});
+    try {
+      await f.engine.ingestEvents(
+        events({ siteId: "site", events: [envelope()] }),
+      );
+      await deleteSiteData(f.host.env, "site");
+      await expect(f.engine.forceFlush()).rejects.toThrow("fenced");
+      expect(f.host.discard).toHaveBeenCalledTimes(1);
+      expect(rows(f)).toEqual({ events: 0, conflicts: 0 });
+    } finally {
+      f.close();
+    }
+  });
+
+  it("recognises the deletion from a batch of waiting events", async () => {
+    const { storage, engine } = storageFixture();
+    const { d1, db } = database();
+    try {
+      engine.append({
+        k: "ev",
+        t: 2_000,
+        r: {
+          siteId: "site",
+          eventId: "waiting",
+          visitId: "missing",
+          eventName: "click",
+          eventDataJson: "{}",
+          occurredAt: 2_000,
+          receivedAt: 2_000,
+          sequence: 0,
+          userId: "",
+          source: "browser",
+          sessionId: null,
+          visitorId: null,
+        },
+      });
+      const coordinator = new D1FlushCoordinator();
+      const flush = () =>
+        coordinator.flush({
+          db,
+          storage,
+          engine,
+          sitePk: 1,
+          now: () => 3_000,
+          forceKeys: new Set<string>(),
+        });
+      await flush();
+      expect(engine.state.dependencies.size).toBe(1);
+      await fenceDeletedSiteStreams(db, ["site"]);
+      await expect(flush()).rejects.toMatchObject({
+        name: "StreamEpochFencedError",
+        remoteEpoch: DELETED_STREAM_EPOCH,
+      });
+    } finally {
+      storage.close();
+      d1.close();
+    }
+  });
+
+  it("does not note a replay that arrives after the deletion", async () => {
+    const f = engineFixture();
+    try {
+      const payment = (amountMinor: number) => {
+        const properties = JSON.stringify({
+          orderId: "o1",
+          amountMinor,
+          currency: "USD",
+        });
+        return envelope({
+          eventId: "pay-1",
+          name: "@purchase",
+          systemId: -1,
+          properties,
+          nodeCount: 4,
+        });
+      };
+      const send = (amount: number) =>
+        f.engine.ingestEvents(
+          events({ siteId: "site", events: [payment(amount)] }),
+        );
+      await send(100);
+      await deleteSiteData(f.host.env, "site");
+      await send(120);
+      expect(rows(f)).toEqual({ events: 0, conflicts: 0 });
+    } finally {
+      f.close();
+    }
+  });
+
+  function v1DeletedSiteFixture(options?: {
+    opaqueId?: boolean;
+    seedRows?: boolean;
+    initialAlarmAt?: number | null;
+  }) {
+    const now = Date.now();
+    const { d1 } = database();
+    let storage = new DurableSqlHarness();
+    storage.alarmAt =
+      options?.initialAlarmAt !== undefined
+        ? options.initialAlarmAt
+        : now + 60_000;
+    const trafficWriteDataPoint = vi.fn();
+    const eventWriteDataPoint = vi.fn();
+    const makeId = (siteName: string) => {
+      const token = `opaque:${siteName}`;
+      return {
+        ...(options?.opaqueId ? {} : { name: siteName }),
+        toString: () => token,
+        equals: (other: { toString(): string }) => other.toString() === token,
+      };
+    };
+    const makeState = (targetStorage: DurableSqlHarness) =>
+      ({
+        id: makeId("site"),
+        storage: targetStorage,
+        waitUntil: vi.fn(),
+        getWebSockets: () => [],
+        blockConcurrencyWhile: vi.fn((callback: () => void | Promise<void>) =>
+          Promise.resolve(callback()),
+        ),
+      }) as unknown as DurableObjectState;
+    const env = {
+      DB: d1 as unknown as D1Database,
+      INGEST_DO: {
+        idFromName: (siteName: string) => makeId(siteName),
+      } as unknown as DurableObjectNamespace,
+      DAILY_SALT_SECRET: "test-secret-with-enough-entropy",
+      TRAFFIC_ANALYTICS: {
+        writeDataPoint: trafficWriteDataPoint,
+      } as unknown as AnalyticsEngineDataset,
+      EVENT_ANALYTICS: {
+        writeDataPoint: eventWriteDataPoint,
+      } as unknown as AnalyticsEngineDataset,
+    } as Env;
+    const object = new IngestDurableObject(makeState(storage), env);
+    if (options?.seedRows !== false) {
+      storage.sql
+        .exec(
+          `
+            INSERT INTO buffered_visits (
+              visit_id,
+              site_id,
+              visitor_id,
+              session_id,
+              status,
+              started_at,
+              last_activity_at,
+              hidden_at,
+              pathname,
+              hostname,
+              dirty,
+              next_due_at,
+              flush_due_at,
+              created_at,
+              updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `,
+          "v1-visit-1",
+          "site",
+          "visitor-1",
+          "session-1",
+          "complete",
+          now - 10_000,
+          now - 1_000,
+          null,
+          "/",
+          "example.com",
+          1,
+          now - 1_000,
+          now - 1_000,
+          now - 10_000,
+          now - 1_000,
+        )
+        .toArray();
+      storage.sql
+        .exec(
+          `
+            INSERT INTO buffered_custom_events (
+              event_id,
+              site_id,
+              visit_id,
+              occurred_at,
+              received_at,
+              sequence,
+              event_name,
+              event_data_json,
+              user_id,
+              dirty,
+              next_due_at,
+              flush_due_at,
+              created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `,
+          "v1-event-1",
+          "site",
+          "v1-visit-1",
+          now - 5_000,
+          now - 5_000,
+          1,
+          "signup",
+          '{"plan":"pro"}',
+          "",
+          1,
+          now - 1_000,
+          now - 1_000,
+          now - 5_000,
+        )
+        .toArray();
+    }
+
+    const d1Counts = () =>
+      d1.db
+        .prepare(
+          `SELECT
+            (SELECT count(*) FROM visits) AS visits,
+            (SELECT count(*) FROM events) AS events`,
+        )
+        .get();
+    const localTables = () =>
+      storage.db
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+        )
+        .all();
+    const bufferedCounts = () => ({
+      visits: (
+        storage.db
+          .prepare("SELECT count(*) AS c FROM buffered_visits")
+          .get() as { c: number }
+      ).c,
+      events: (
+        storage.db
+          .prepare("SELECT count(*) AS c FROM buffered_custom_events")
+          .get() as { c: number }
+      ).c,
+    });
+
+    return {
+      d1,
+      get storage() {
+        return storage;
+      },
+      env,
+      object,
+      trafficWriteDataPoint,
+      eventWriteDataPoint,
+      d1Counts,
+      localTables,
+      bufferedCounts,
+      restart() {
+        storage = storage.restart();
+        return {
+          storage,
+          object: new IngestDurableObject(makeState(storage), env),
+        };
+      },
+      close() {
+        storage.close();
+        d1.close();
+      },
+    };
+  }
+
+  it("discards V1 buffered storage and alarm on alarm() without writing back to D1", async () => {
+    const f = v1DeletedSiteFixture();
+    try {
+      await deleteSiteData(f.env, "site");
+      await f.object.alarm();
+
+      expect(f.d1Counts()).toEqual({ visits: 0, events: 0 });
+      expect(f.trafficWriteDataPoint).not.toHaveBeenCalled();
+      expect(f.eventWriteDataPoint).not.toHaveBeenCalled();
+      expect(f.localTables()).toEqual([]);
+      expect(f.storage.alarmAt).toBeNull();
+
+      const flushRes = await f.object.fetch(
+        new Request("https://ingest.internal/flush", { method: "POST" }),
+      );
+      expect(flushRes.status).toBe(200);
+      expect(await flushRes.json()).toEqual({ ok: true });
+
+      const reconcileRes = await f.object.fetch(
+        new Request("https://ingest.internal/reconcile?diagnostic=summary", {
+          method: "POST",
+        }),
+      );
+      expect(reconcileRes.status).toBe(200);
+      expect(await reconcileRes.json()).toEqual({ ok: true });
+
+      for (const [method, path] of [
+        ["POST", "/ingest"],
+        ["POST", "/events"],
+        ["GET", "/snapshot"],
+        ["GET", "/active"],
+        ["GET", "/widget-realtime"],
+        ["GET", "/diagnostic"],
+        ["GET", "/ws"],
+      ] as const) {
+        const res = await f.object.fetch(
+          new Request(`https://ingest.internal${path}`, { method }),
+        );
+        expect(res.status, `${method} ${path}`).toBe(410);
+      }
+
+      expect(f.d1Counts()).toEqual({ visits: 0, events: 0 });
+      expect(f.trafficWriteDataPoint).not.toHaveBeenCalled();
+      expect(f.eventWriteDataPoint).not.toHaveBeenCalled();
+      expect(f.storage.alarmAt).toBeNull();
+    } finally {
+      f.close();
+    }
+  });
+
+  it.each([
+    ["POST", "/flush", 200],
+    ["POST", "/reconcile?diagnostic=summary", 200],
+    ["POST", "/ingest", 410],
+  ] as const)(
+    "discards V1 storage on first %s %s after site deletion",
+    async (method, path, expectedStatus) => {
+      const f = v1DeletedSiteFixture();
+      try {
+        await deleteSiteData(f.env, "site");
+        const res = await f.object.fetch(
+          new Request(`https://ingest.internal${path}`, { method }),
+        );
+        expect(res.status).toBe(expectedStatus);
+        if (expectedStatus === 200) {
+          expect(await res.json()).toEqual({ ok: true });
+        }
+        expect(f.d1Counts()).toEqual({ visits: 0, events: 0 });
+        expect(f.trafficWriteDataPoint).not.toHaveBeenCalled();
+        expect(f.eventWriteDataPoint).not.toHaveBeenCalled();
+        expect(f.localTables()).toEqual([]);
+        expect(f.storage.alarmAt).toBeNull();
+      } finally {
+        f.close();
+      }
+    },
+  );
+
+  it("retries V1 storage discard on alarm() after a transient storage failure", async () => {
+    const f = v1DeletedSiteFixture();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await deleteSiteData(f.env, "site");
+      vi.spyOn(f.storage, "deleteAll").mockRejectedValueOnce(
+        new Error("transient storage failure"),
+      );
+
+      await expect(f.object.alarm()).rejects.toThrow(
+        "transient storage failure",
+      );
+      expect(f.d1Counts()).toEqual({ visits: 0, events: 0 });
+      expect(f.trafficWriteDataPoint).not.toHaveBeenCalled();
+      expect(f.eventWriteDataPoint).not.toHaveBeenCalled();
+      expect(f.storage.alarmAt).not.toBeNull();
+
+      await f.object.alarm();
+      expect(f.d1Counts()).toEqual({ visits: 0, events: 0 });
+      expect(f.trafficWriteDataPoint).not.toHaveBeenCalled();
+      expect(f.eventWriteDataPoint).not.toHaveBeenCalled();
+      expect(f.localTables()).toEqual([]);
+      expect(f.storage.alarmAt).toBeNull();
+    } finally {
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+      logSpy.mockRestore();
+      f.close();
+    }
+  });
+
+  it.each(["/flush", "/reconcile?diagnostic=summary"] as const)(
+    "durably schedules and completes V1 cleanup after request-triggered %s failure and restart without further requests",
+    async (path) => {
+      const f = v1DeletedSiteFixture({ initialAlarmAt: 1234 });
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+      try {
+        await deleteSiteData(f.env, "site");
+        vi.spyOn(f.storage, "deleteAll").mockRejectedValueOnce(
+          new Error("transient storage failure"),
+        );
+
+        await expect(
+          f.object.fetch(
+            new Request(`https://ingest.internal${path}`, { method: "POST" }),
+          ),
+        ).rejects.toThrow("transient storage failure");
+
+        expect(f.d1Counts()).toEqual({ visits: 0, events: 0 });
+        expect(f.trafficWriteDataPoint).not.toHaveBeenCalled();
+        expect(f.eventWriteDataPoint).not.toHaveBeenCalled();
+        expect(f.bufferedCounts()).toEqual({ visits: 1, events: 1 });
+        expect(f.storage.alarmAt).not.toBeNull();
+        expect(f.storage.alarmAt!).toBeGreaterThan(1234);
+
+        // Simulate isolate restart with no further external requests; only the
+        // durably scheduled recovery alarm fires.
+        const restarted = f.restart();
+        expect(restarted.storage.alarmAt).not.toBeNull();
+        await restarted.object.alarm();
+
+        expect(f.d1Counts()).toEqual({ visits: 0, events: 0 });
+        expect(f.trafficWriteDataPoint).not.toHaveBeenCalled();
+        expect(f.eventWriteDataPoint).not.toHaveBeenCalled();
+        expect(f.localTables()).toEqual([]);
+        expect(restarted.storage.alarmAt).toBeNull();
+      } finally {
+        warnSpy.mockRestore();
+        errorSpy.mockRestore();
+        logSpy.mockRestore();
+        f.close();
+      }
+    },
+  );
+
+  it("retries V1 cleanup on a warm isolate when deleteAlarm fails transiently after deleteAll", async () => {
+    const f = v1DeletedSiteFixture({ initialAlarmAt: 1234 });
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await deleteSiteData(f.env, "site");
+      vi.spyOn(f.storage, "deleteAlarm").mockRejectedValueOnce(
+        new Error("transient alarm delete failure"),
+      );
+
+      await expect(
+        f.object.fetch(
+          new Request("https://ingest.internal/flush", { method: "POST" }),
+        ),
+      ).rejects.toThrow("transient alarm delete failure");
+
+      expect(f.storage.alarmAt).not.toBeNull();
+      expect(f.storage.alarmAt!).toBeGreaterThan(1234);
+      expect(f.d1Counts()).toEqual({ visits: 0, events: 0 });
+      expect(f.trafficWriteDataPoint).not.toHaveBeenCalled();
+      expect(f.eventWriteDataPoint).not.toHaveBeenCalled();
+
+      await f.object.alarm();
+      expect(f.localTables()).toEqual([]);
+      expect(f.storage.alarmAt).toBeNull();
+      expect(f.d1Counts()).toEqual({ visits: 0, events: 0 });
+      expect(f.trafficWriteDataPoint).not.toHaveBeenCalled();
+      expect(f.eventWriteDataPoint).not.toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+      logSpy.mockRestore();
+      f.close();
+    }
+  });
+
+  it("durably retries cleanup for an old opaque-ID V1 object after request failure and restart", async () => {
+    const f = v1DeletedSiteFixture({ opaqueId: true, initialAlarmAt: 1234 });
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await deleteSiteData(f.env, "site");
+      vi.spyOn(f.storage, "deleteAll").mockRejectedValueOnce(
+        new Error("transient storage failure"),
+      );
+
+      await expect(
+        f.object.fetch(
+          new Request("https://ingest.internal/flush", { method: "POST" }),
+        ),
+      ).rejects.toThrow("transient storage failure");
+
+      expect(f.bufferedCounts()).toEqual({ visits: 1, events: 1 });
+      expect(f.storage.alarmAt).not.toBeNull();
+      expect(f.storage.alarmAt!).toBeGreaterThan(1234);
+      expect(f.d1Counts()).toEqual({ visits: 0, events: 0 });
+      expect(f.trafficWriteDataPoint).not.toHaveBeenCalled();
+      expect(f.eventWriteDataPoint).not.toHaveBeenCalled();
+
+      // After restart with no external requests, readLegacySiteId() recovers
+      // the site from the still-buffered rows and alarm() finishes cleanup.
+      const restarted = f.restart();
+      await restarted.object.alarm();
+
+      expect(f.localTables()).toEqual([]);
+      expect(restarted.storage.alarmAt).toBeNull();
+      expect(f.d1Counts()).toEqual({ visits: 0, events: 0 });
+      expect(f.trafficWriteDataPoint).not.toHaveBeenCalled();
+      expect(f.eventWriteDataPoint).not.toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+      logSpy.mockRestore();
+      f.close();
+    }
+  });
+
+  it("keeps an empty old opaque-ID V1 object idle without D1 queries or forwarding facts", async () => {
+    const f = v1DeletedSiteFixture({
+      opaqueId: true,
+      seedRows: false,
+      initialAlarmAt: 1234,
+    });
+    const prepareSpy = vi.spyOn(f.d1, "prepare");
+    try {
+      const reconcileRes = await f.object.fetch(
+        new Request("https://ingest.internal/reconcile", { method: "POST" }),
+      );
+      expect(reconcileRes.status).toBe(200);
+      expect(await reconcileRes.json()).toEqual({ ok: true });
+      expect(f.storage.alarmAt).toBeNull();
+
+      const flushRes = await f.object.fetch(
+        new Request("https://ingest.internal/flush", { method: "POST" }),
+      );
+      expect(flushRes.status).toBe(200);
+      expect(await flushRes.json()).toEqual({ ok: true });
+
+      await f.object.alarm();
+      expect(f.storage.alarmAt).toBeNull();
+
+      const ingestRes = await f.object.fetch(
+        new Request("https://ingest.internal/ingest", { method: "POST" }),
+      );
+      expect(ingestRes.status).toBe(503);
+
+      expect(prepareSpy).not.toHaveBeenCalled();
+      expect(f.d1Counts()).toEqual({ visits: 0, events: 0 });
+      expect(f.trafficWriteDataPoint).not.toHaveBeenCalled();
+      expect(f.eventWriteDataPoint).not.toHaveBeenCalled();
+    } finally {
+      prepareSpy.mockRestore();
       f.close();
     }
   });

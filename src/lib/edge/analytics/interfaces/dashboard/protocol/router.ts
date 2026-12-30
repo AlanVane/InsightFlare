@@ -1,4 +1,7 @@
-import type { QueryOperation } from "@/lib/edge/analytics/contract";
+import {
+  isNormalizedCrossBreakdownDimensionAllowedForAudience,
+  type QueryOperation,
+} from "@/lib/edge/analytics/contract";
 
 /** Protocol route exposure. Query execution belongs to the three adapters. */
 export const PUBLIC_QUERY_PATHS = [
@@ -25,11 +28,8 @@ export const PUBLIC_QUERY_PATHS = [
   "overview-client-language",
   "overview-client-screen-size",
   "overview-geo-country",
-  "overview-geo-region",
-  "overview-geo-city",
   "overview-geo-continent",
   "overview-geo-timezone",
-  "overview-geo-organization",
   "overview-geo-points",
   "browser-trend",
   "browser-engine-trend",
@@ -51,12 +51,21 @@ export const PUBLIC_QUERY_PATHS = [
 
 export const DASHBOARD_QUERY_PATHS = [
   ...PUBLIC_QUERY_PATHS,
+  "overview-geo-region",
+  "overview-geo-city",
+  "overview-geo-organization",
   "events-compare-name",
   "events-compare-path",
   "events-compare-title",
   "events-compare-hostname",
   "events-summary",
-  "revenue-summary",
+  "revenue-report",
+  "revenue-breakdown",
+  "revenue-orders",
+  "attribution-report",
+  "attribution-paths",
+  "session-paths",
+  "traffic-patterns",
   "events-trend",
   "events-records",
   "event-type-fields",
@@ -88,14 +97,6 @@ export function isPublicDashboardQueryPath(pathname: string): boolean {
 
 const PUBLIC_HIDDEN_FILTER_PARAMS = new Set(["query", "sourceLink"]);
 const PUBLIC_HIDDEN_FILTER_OPTION_KEYS = new Set(["sourceLink"]);
-const PUBLIC_HIDDEN_CROSS_DIMENSIONS = new Set([
-  "page.query",
-  "page.hash",
-  "referrer.url",
-  "query_string",
-  "hash_fragment",
-  "referrer_url",
-]);
 
 export interface PublicQueryPolicyDecision {
   readonly allowed: boolean;
@@ -109,16 +110,18 @@ export interface PublicQueryPolicyDecision {
 export function applyPublicQueryPolicy(url: URL): PublicQueryPolicyDecision {
   const filterKey = url.searchParams.get("filterKey")?.trim();
   const dimensions = [
-    url.searchParams.get("primaryDimension"),
-    url.searchParams.get("secondaryDimension"),
+    ...url.searchParams.getAll("primaryDimension"),
+    ...url.searchParams.getAll("secondaryDimension"),
   ];
   const requestsHiddenFilter = [...PUBLIC_HIDDEN_FILTER_PARAMS].some((key) =>
     url.searchParams.has(key),
   );
   const requestsHiddenDimension = dimensions.some(
     (dimension) =>
-      dimension !== null &&
-      PUBLIC_HIDDEN_CROSS_DIMENSIONS.has(dimension.trim().toLowerCase()),
+      !isNormalizedCrossBreakdownDimensionAllowedForAudience(
+        dimension,
+        "public-share",
+      ),
   );
   if (
     requestsHiddenFilter ||
@@ -153,7 +156,13 @@ export function operationForQueryRoute(pathname: string): QueryOperation {
   if (pathname === "goal-timeseries") return "goal-timeseries";
   if (pathname === "team-dashboard") return "team-dashboard";
   if (pathname === "events-summary") return "event-summary";
-  if (pathname === "revenue-summary") return "revenue-summary";
+  if (pathname === "revenue-report") return "revenue-report";
+  if (pathname === "revenue-breakdown") return "revenue-breakdown";
+  if (pathname === "revenue-orders") return "revenue-orders";
+  if (pathname === "attribution-report") return "attribution-report";
+  if (pathname === "attribution-paths") return "attribution-paths";
+  if (pathname === "session-paths") return "session-paths";
+  if (pathname === "traffic-patterns") return "traffic-patterns";
   if (pathname === "events-trend") return "event-trend";
   if (pathname === "event-types") return "event-types";
   if (pathname === "event-type-detail") return "event-type-detail";

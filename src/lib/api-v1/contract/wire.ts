@@ -3,13 +3,29 @@ import { z } from "zod";
 import { TRAFFIC_CHANNEL_IDS } from "@/lib/analytics/traffic-channel-rules";
 import { TypedBatchItemSchema } from "@/lib/api-v1/contract/dto/batch";
 import {
+  SCOPED_EXPLORE_SUBJECT_TYPES,
+  ScopedEventHourlyCapabilitySchema,
+  ScopedEventSiteRankingCapabilitySchema,
+  ScopedExploreCapabilitySchema,
+  ScopedExploreScalarCapabilitySchema,
+  ScopedObservedSessionHistogramCapabilitySchema,
+  ScopedObservedVisitorHistogramCapabilitySchema,
+  ScopedPageEventConversionCapabilitySchema,
+  ScopedVisitHourlyCapabilitySchema,
+  ScopedVisitSiteRankingCapabilitySchema,
+} from "@/lib/api-v1/contract/dto/explore";
+import {
   SavedFilterDefinitionSchema,
   SavedFilterPageSchema,
 } from "@/lib/api-v1/contract/resources";
 import {
+  EXPLORE_SOURCES,
   ExploreColumnSchema,
   ExploreRowSchema,
+  SCOPED_SITE_RANKING_MAX_SITES,
+  SCOPED_VISIT_HOURLY_MAX_BUCKETS,
 } from "@/lib/edge/analytics/contract/operations/explore";
+import { REVENUE_DIMENSIONS } from "@/lib/revenue/report";
 import {
   ActiveVisitorsSchema,
   RealtimeEventSchema,
@@ -17,7 +33,10 @@ import {
   RealtimeVisitSchema,
 } from "@/schemas/realtime";
 export const ApiV1ResponseMetaSchema = z
-  .object({ requestId: z.string().min(1) })
+  .object({
+    requestId: z.string().min(1),
+    generatedAt: z.string().datetime({ offset: true }).optional(),
+  })
   .strict();
 export const FilterScopeMetadataSchema = z
   .object({
@@ -54,6 +73,7 @@ export const ApiV1ErrorSchema = z
           .strict(),
       )
       .optional(),
+    details: z.record(z.string(), z.unknown()).optional(),
   })
   .strict();
 export const ApiV1ErrorEnvelopeSchema = z
@@ -73,6 +93,235 @@ export function apiV1SuccessEnvelopeSchema<
     })
     .strict();
 }
+const scopedExploreSubject = {
+  subjectType: z.enum(SCOPED_EXPLORE_SUBJECT_TYPES),
+};
+const scopedPossibleHourBuckets = z
+  .number()
+  .int()
+  .min(1)
+  .max(SCOPED_VISIT_HOURLY_MAX_BUCKETS)
+  .describe(
+    "All possible complete reporting-hour buckets in the requested window, including omitted intervals.",
+  );
+const scopedRankRowSchema = z.strictObject({ siteId: z.string().min(1) });
+const scopedExploreWindow = {
+  ...scopedExploreSubject,
+  capability: ScopedExploreCapabilitySchema,
+  eventKey: z
+    .string()
+    .optional()
+    .describe("Exact requested key for scoped Event queries only."),
+  timeRange: ApiV1AnalyticsResponseMetaSchema.shape.timeRange,
+};
+const scopedHistogramObservationScope = {
+  observationScope: z
+    .literal("matching-report-pages")
+    .optional()
+    .describe(
+      "Present only for a histogram qualified by pageObservations. Counts describe the matching raw Pages, not complete entities. The path value is not returned.",
+    ),
+};
+const scopedSessionHistogram = {
+  ...scopedExploreSubject,
+  ...scopedHistogramObservationScope,
+  mode: z.literal("execute"),
+  timeRange: scopedExploreWindow.timeRange,
+  capability: ScopedObservedSessionHistogramCapabilitySchema,
+};
+const scopedVisitorHistogram = {
+  ...scopedSessionHistogram,
+  capability: ScopedObservedVisitorHistogramCapabilitySchema,
+};
+const scopedPageEventConversionWindow = {
+  ...scopedExploreSubject,
+  mode: z.literal("execute"),
+  timeRange: scopedExploreWindow.timeRange,
+  capability: ScopedPageEventConversionCapabilitySchema,
+  eventKey: z.string(),
+  countsPrecision: z
+    .literal("exact")
+    .describe("E, D and N are exact safe-integer counts."),
+};
+const observedEntityBandCount = z.number().int().nonnegative();
+export const ScopedExploreResponseSchema = apiV1SuccessEnvelopeSchema(
+  z.union([
+    z.strictObject({
+      ...scopedExploreSubject,
+      mode: z.literal("discover"),
+      capabilities: z.array(ScopedExploreCapabilitySchema),
+    }),
+    z.strictObject({
+      ...scopedExploreWindow,
+      ...scopedHistogramObservationScope,
+      mode: z.literal("validate"),
+      possibleBuckets: scopedPossibleHourBuckets.optional(),
+      valid: z.literal(true),
+    }),
+    z.strictObject({
+      ...scopedExploreWindow,
+      ...scopedHistogramObservationScope,
+      mode: z.literal("explain"),
+      possibleBuckets: scopedPossibleHourBuckets.optional(),
+      plannedFactStatements: z.number().int().nonnegative(),
+      checksFactVolumeAtExecution: z.literal(true),
+    }),
+    z.strictObject({
+      ...scopedExploreWindow,
+      mode: z.literal("execute"),
+      capability: ScopedExploreScalarCapabilitySchema,
+      value: z.number().int().nonnegative().nullable(),
+    }),
+    z.strictObject({
+      ...scopedExploreSubject,
+      timeRange: scopedExploreWindow.timeRange,
+      mode: z.literal("execute"),
+      capability: ScopedVisitSiteRankingCapabilitySchema,
+      rows: z
+        .array(
+          scopedRankRowSchema.extend({ views: z.number().int().positive() }),
+        )
+        .max(SCOPED_SITE_RANKING_MAX_SITES)
+        .describe(
+          "Complete ranked set of sites with observed views. Missing sites are not zero-filled; no page or cursor.",
+        ),
+    }),
+    z.strictObject({
+      ...scopedExploreSubject,
+      timeRange: scopedExploreWindow.timeRange,
+      mode: z.literal("execute"),
+      capability: ScopedVisitHourlyCapabilitySchema,
+      possibleBuckets: scopedPossibleHourBuckets,
+      rows: z
+        .array(
+          z.strictObject({
+            bucketStart: z.string().datetime(),
+            bucketEndExclusive: z.string().datetime(),
+            utcOffsetSeconds: z.number().int(),
+            views: z.number().int().positive(),
+          }),
+        )
+        .max(SCOPED_VISIT_HOURLY_MAX_BUCKETS)
+        .nullable()
+        .describe(
+          "Positive observed raw counts ordered by UTC. Missing buckets are not zero-filled. Null means the verified team has no authorized sites.",
+        ),
+    }),
+    z.strictObject({
+      ...scopedPageEventConversionWindow,
+      status: z.literal("empty-subject"),
+      eventCount: z.literal(0),
+      observedPageVisitors: z.literal(0),
+      convertedPageVisitors: z.literal(0),
+      ratePrecision: z.literal("not-applicable"),
+      conversionRate: z.null(),
+    }),
+    z.strictObject({
+      ...scopedPageEventConversionWindow,
+      status: z.literal("observed"),
+      eventCount: observedEntityBandCount.describe(
+        "Selected raw Event occurrences, including repeats and events without a usable visitor.",
+      ),
+      observedPageVisitors: observedEntityBandCount.describe(
+        "Distinct (site, Visitor) pairs observed on raw Pages inside this report.",
+      ),
+      convertedPageVisitors: observedEntityBandCount.describe(
+        "Observed Page visitor pairs also identified on at least one selected Event inside the same report. No ordering or causation is implied.",
+      ),
+      ratePrecision: z
+        .enum(["exact", "binary64", "not-applicable"])
+        .describe(
+          "Binary64 indicates a rounded finite IEEE-754 quotient, not an estimated visitor count. Not-applicable only when D=0.",
+        ),
+      conversionRate: z
+        .number()
+        .finite()
+        .min(0)
+        .max(1)
+        .nullable()
+        .describe(
+          "Intersection divided by observed Page visitors. Null when the denominator is zero, measured zero when the denominator is positive but the intersection is empty.",
+        ),
+    }),
+    z.strictObject({
+      ...scopedExploreSubject,
+      timeRange: scopedExploreWindow.timeRange,
+      mode: z.literal("execute"),
+      capability: ScopedEventHourlyCapabilitySchema,
+      eventKey: z.string(),
+      possibleBuckets: scopedPossibleHourBuckets,
+      rows: z
+        .array(
+          z.strictObject({
+            bucketStart: z.string().datetime(),
+            bucketEndExclusive: z.string().datetime(),
+            utcOffsetSeconds: z.number().int(),
+            events: z.number().int().positive(),
+          }),
+        )
+        .max(SCOPED_VISIT_HOURLY_MAX_BUCKETS)
+        .nullable()
+        .describe(
+          "Positive observed raw counts ordered by UTC. Missing buckets are not zero-filled. Null means the verified team has no authorized sites.",
+        ),
+    }),
+    z.strictObject({
+      ...scopedSessionHistogram,
+      status: z.literal("empty"),
+      reason: z.enum(["empty_subject", "no_observed_sessions"]),
+      observedSessionCount: z.literal(0),
+      buckets: z.null(),
+    }),
+    z.strictObject({
+      ...scopedSessionHistogram,
+      status: z.literal("observed"),
+      observedSessionCount: z.number().int().positive(),
+      buckets: z.strictObject({
+        one: observedEntityBandCount,
+        two: observedEntityBandCount,
+        threeToFive: observedEntityBandCount,
+        sixPlus: observedEntityBandCount,
+      }),
+    }),
+    z.strictObject({
+      ...scopedVisitorHistogram,
+      status: z.literal("empty"),
+      reason: z.enum(["empty_subject", "no_observed_visitors"]),
+      observedVisitorCount: z.literal(0),
+      buckets: z.null(),
+    }),
+    z.strictObject({
+      ...scopedVisitorHistogram,
+      status: z.literal("observed"),
+      observedVisitorCount: z.number().int().positive(),
+      buckets: z.strictObject({
+        zero: observedEntityBandCount,
+        one: observedEntityBandCount,
+        two: observedEntityBandCount,
+        threePlus: observedEntityBandCount,
+      }),
+    }),
+    z.strictObject({
+      ...scopedExploreSubject,
+      timeRange: scopedExploreWindow.timeRange,
+      mode: z.literal("execute"),
+      capability: ScopedEventSiteRankingCapabilitySchema,
+      eventKey: z.string(),
+      rows: z
+        .array(
+          scopedRankRowSchema.extend({ events: z.number().int().positive() }),
+        )
+        .max(SCOPED_SITE_RANKING_MAX_SITES)
+        .describe(
+          "Complete ranking of sites with observations of the requested event. No zero fill, names, page or cursor.",
+        ),
+    }),
+  ]),
+);
+export type ScopedExploreResponse = z.output<
+  typeof ScopedExploreResponseSchema
+>["data"];
+
 /** Cursor pagination metadata shared by all newly paginated collections. */
 export const AnalyticsPaginationSchema = z
   .object({
@@ -84,7 +333,7 @@ export const AnalyticsPaginationSchema = z
   .strict();
 export type AnalyticsPagination = z.infer<typeof AnalyticsPaginationSchema>;
 const ExploreResultSchema = z.strictObject({
-  source: z.enum(["visit", "event"]),
+  source: z.enum(EXPLORE_SOURCES),
   columns: z.array(ExploreColumnSchema),
   rows: z.array(ExploreRowSchema),
   pagination: AnalyticsPaginationSchema,
@@ -122,7 +371,7 @@ export const TypedBatchResponseSchema = apiV1SuccessEnvelopeSchema(
   ApiV1ResponseMetaSchema.extend({ partialFailure: z.boolean() }),
 );
 export { TypedBatchItemSchema };
-export const AnalyticsOverviewDataSchema = z
+const AnalyticsTrafficTotalsSchema = z
   .object({
     views: z.number(),
     sessions: z.number(),
@@ -134,6 +383,11 @@ export const AnalyticsOverviewDataSchema = z
     approximateVisitors: z.boolean(),
   })
   .strict();
+export const AnalyticsOverviewDataSchema = AnalyticsTrafficTotalsSchema.extend({
+  /** These two only when `metrics` lists them. */
+  viewsPerSession: z.number().nonnegative().optional(),
+  events: z.number().int().nonnegative().optional(),
+}).strict();
 export type AnalyticsOverviewData = z.infer<typeof AnalyticsOverviewDataSchema>;
 export const AnalyticsOverviewResponseSchema = apiV1SuccessEnvelopeSchema(
   AnalyticsOverviewDataSchema,
@@ -153,8 +407,8 @@ const AnalyticsOverviewDeltaSchema = z
   .strict();
 export const AnalyticsComparisonOverviewDataSchema = z
   .object({
-    a: AnalyticsOverviewDataSchema,
-    b: AnalyticsOverviewDataSchema,
+    a: AnalyticsTrafficTotalsSchema,
+    b: AnalyticsTrafficTotalsSchema,
     delta: AnalyticsOverviewDeltaSchema,
   })
   .strict();
@@ -242,7 +496,7 @@ export const TeamAnalyticsSiteSchema = z
     publicSlug: z.string().nullable(),
     createdAt: z.number().int(),
     updatedAt: z.number().int(),
-    metrics: AnalyticsOverviewDataSchema,
+    metrics: AnalyticsTrafficTotalsSchema,
     trend: z.array(AnalyticsTimeseriesPointSchema).optional(),
     lastEventAt: z.string().datetime({ offset: true }).nullable(),
   })
@@ -643,7 +897,8 @@ const AnalyticsGoalMetricSchema = z
   .strict();
 export const AnalyticsGoalSummaryDataSchema = z
   .object({
-    goal: AnalyticsGoalDefinitionSchema,
+    /** Null for a condition that is not saved. */
+    goal: AnalyticsGoalDefinitionSchema.nullable(),
     summary: z
       .object({
         sessions: AnalyticsGoalMetricSchema,
@@ -668,7 +923,7 @@ const AnalyticsGoalTimeseriesPointSchema = z
   .strict();
 export const AnalyticsGoalTimeseriesDataSchema = z
   .object({
-    goal: AnalyticsGoalDefinitionSchema,
+    goal: AnalyticsGoalDefinitionSchema.nullable(),
     interval: z.enum(["minute", "hour", "day", "week", "month"]),
     timeseries: z.array(AnalyticsGoalTimeseriesPointSchema),
   })
@@ -779,20 +1034,51 @@ const AnalyticsEventSummaryTabItemSchema = z
   .strict();
 /** Exact decimal string of an integer amount in minor currency units. */
 const MinorAmountStringSchema = z.string().regex(/^-?(?:0|[1-9][0-9]*)$/);
+const revenueCurrencyFields = {
+  currency: z.string().length(3),
+  /** Digits of the minor unit: 0 for JPY, 2 for USD, 3 for KWD. */
+  exponent: z.number().int().nonnegative().nullable(),
+};
+const revenueAmountFields = {
+  grossMinor: MinorAmountStringSchema,
+  refundsMinor: MinorAmountStringSchema,
+  netMinor: MinorAmountStringSchema,
+  orders: z.number().int().nonnegative(),
+};
+const RevenueOrderLinkSchema = z.enum(["visit", "direct", "missing", "none"]);
+/** How the amounts of a revenue response relate to what was paid. */
+export const RevenueCurrencyConversionSchema = z
+  .object({
+    convertedTo: z.string().length(3).nullable(),
+    originalCurrencies: z.array(z.string().length(3)).optional(),
+    provisionalRates: z.boolean().optional(),
+  })
+  .strict();
+const ApiV1RevenueResponseMetaSchema = ApiV1AnalyticsResponseMetaSchema.extend({
+  currencyConversion: RevenueCurrencyConversionSchema,
+});
 export const AnalyticsRevenueSummaryDataSchema = z
   .object({
+    visitors: z.number().int().nonnegative().nullable(),
     currencies: z.array(
       z
         .object({
-          currency: z.string().length(3),
-          exponent: z.number().int().nonnegative().nullable(),
-          grossMinor: MinorAmountStringSchema,
-          refundsMinor: MinorAmountStringSchema,
-          netMinor: MinorAmountStringSchema,
-          orders: z.number().int().nonnegative(),
+          ...revenueCurrencyFields,
+          ...revenueAmountFields,
           refunds: z.number().int().nonnegative(),
           averageOrderValueMinor: MinorAmountStringSchema.nullable(),
-          refundRateSameWindow: z.number().nonnegative().nullable(),
+          refundRate: z.number().nonnegative().nullable(),
+          buyers: z.number().int().nonnegative(),
+          conversionRate: z.number().nonnegative().nullable(),
+          /** Orders by their link to a visitor. */
+          orderLinks: z
+            .object({
+              visit: z.number().int().nonnegative(),
+              direct: z.number().int().nonnegative(),
+              missing: z.number().int().nonnegative(),
+              none: z.number().int().nonnegative(),
+            })
+            .strict(),
         })
         .strict(),
     ),
@@ -801,12 +1087,332 @@ export const AnalyticsRevenueSummaryDataSchema = z
         unmatchedRefunds: z.number().int().nonnegative(),
         currencyMismatchedRefunds: z.number().int().nonnegative(),
         overRefundedOrders: z.number().int().nonnegative(),
+        conflictingReports: z.number().int().nonnegative(),
+        issues: z.array(
+          z
+            .object({
+              issue: z.enum([
+                "unmatched",
+                "currency_mismatch",
+                "over_refunded",
+                "conflicting_report",
+              ]),
+              eventId: z.string().nullable(),
+              conflictId: z.number().int().positive().nullable(),
+              recorded: z
+                .object({
+                  currency: z.string(),
+                  exponent: z.number().int().nonnegative().nullable(),
+                  amountMinor: z.string(),
+                })
+                .strict()
+                .nullable(),
+              orderId: z.string(),
+              currency: z.string(),
+              exponent: z.number().int().nonnegative().nullable(),
+              amountMinor: z.string(),
+              occurredAt: z.string(),
+            })
+            .strict(),
+        ),
       })
-      .strict(),
+      .strict()
+      .nullable(),
   })
   .strict();
 export const AnalyticsRevenueSummaryResponseSchema = apiV1SuccessEnvelopeSchema(
   AnalyticsRevenueSummaryDataSchema,
+  ApiV1RevenueResponseMetaSchema,
+);
+export const AnalyticsRevenueTimeseriesDataSchema = z
+  .object({
+    interval: z.enum(["minute", "hour", "day", "week", "month"]),
+    currencies: z.array(
+      z
+        .object({
+          ...revenueCurrencyFields,
+          ...revenueAmountFields,
+          points: z.array(
+            z
+              .object({
+                timestamp: z.string().datetime({ offset: true }),
+                ...revenueAmountFields,
+              })
+              .strict(),
+          ),
+        })
+        .strict(),
+    ),
+  })
+  .strict();
+export const AnalyticsRevenueTimeseriesResponseSchema =
+  apiV1SuccessEnvelopeSchema(
+    AnalyticsRevenueTimeseriesDataSchema,
+    ApiV1RevenueResponseMetaSchema,
+  );
+export const AnalyticsRevenueBreakdownDataSchema = z
+  .object({
+    dimension: z.enum(REVENUE_DIMENSIONS),
+    currencies: z.array(
+      z
+        .object({
+          ...revenueCurrencyFields,
+          items: z.array(
+            z
+              .object({
+                value: z.string(),
+                ...revenueAmountFields,
+                visitors: z.number().int().nonnegative().nullable(),
+              })
+              .strict(),
+          ),
+          /** The values beyond the limit, added up. */
+          other: z
+            .object({
+              values: z.number().int().positive(),
+              ...revenueAmountFields,
+            })
+            .strict()
+            .nullable(),
+          /** Orders and refunds without the data of this dimension. */
+          unknown: z.object(revenueAmountFields).strict().nullable(),
+        })
+        .strict(),
+    ),
+  })
+  .strict();
+export const AnalyticsRevenueBreakdownResponseSchema =
+  apiV1SuccessEnvelopeSchema(
+    AnalyticsRevenueBreakdownDataSchema,
+    ApiV1RevenueResponseMetaSchema,
+  );
+const RevenueOrderSchema = z
+  .object({
+    eventId: z.string(),
+    orderId: z.string(),
+    occurredAt: z.string().datetime({ offset: true }),
+    ...revenueCurrencyFields,
+    amountMinor: MinorAmountStringSchema,
+    refundedMinor: MinorAmountStringSchema,
+    converted: z
+      .object({
+        amountMinor: MinorAmountStringSchema,
+        refundedMinor: MinorAmountStringSchema,
+      })
+      .strict()
+      .nullable(),
+    kind: z.string().nullable(),
+    link: RevenueOrderLinkSchema,
+    sessionId: z.string().nullable(),
+    visitorId: z.string().nullable(),
+    userId: z.string().nullable(),
+    channel: z.string().nullable(),
+    referrer: z.string().nullable(),
+    campaign: z.string().nullable(),
+    pathname: z.string().nullable(),
+    country: z.string().nullable(),
+    region: z.string().nullable(),
+    device: z.string().nullable(),
+    browser: z.string().nullable(),
+    os: z.string().nullable(),
+  })
+  .strict();
+export const AnalyticsRevenueOrdersSearchDataSchema = z
+  .object({
+    items: z.array(RevenueOrderSchema),
+    pagination: AnalyticsPaginationSchema,
+  })
+  .strict();
+export const AnalyticsRevenueOrdersSearchResponseSchema =
+  apiV1SuccessEnvelopeSchema(
+    AnalyticsRevenueOrdersSearchDataSchema,
+    ApiV1RevenueResponseMetaSchema,
+  );
+const attributionAmountFields = {
+  grossMinor: MinorAmountStringSchema.optional(),
+  refundsMinor: MinorAmountStringSchema.optional(),
+  netMinor: MinorAmountStringSchema.optional(),
+};
+/** Purchases have one group for each currency, others one without amounts. */
+const attributionGroupFields = {
+  currency: z.string().length(3).optional(),
+  exponent: revenueCurrencyFields.exponent.optional(),
+  conversions: z.number().int().nonnegative(),
+  /** Conversions with at least one known session. */
+  attributed: z.number().int().nonnegative(),
+};
+const AttributionCreditSchema = z
+  .object({
+    /** The linear model divides conversions between sessions. */
+    conversions: z.number().nonnegative(),
+    ...attributionAmountFields,
+  })
+  .strict();
+/** By the models of the request. */
+const AttributionCreditsSchema = z
+  .object({
+    last_non_direct: AttributionCreditSchema.optional(),
+    last: AttributionCreditSchema.optional(),
+    first: AttributionCreditSchema.optional(),
+    linear: AttributionCreditSchema.optional(),
+  })
+  .strict();
+/** Conversions of anything but orders have no currency to tell about. */
+const ApiV1AttributionResponseMetaSchema =
+  ApiV1AnalyticsResponseMetaSchema.extend({
+    currencyConversion: RevenueCurrencyConversionSchema.optional(),
+  });
+export const AnalyticsAttributionReportDataSchema = z
+  .object({
+    visitors: z.number().int().nonnegative().nullable(),
+    groups: z.array(
+      z
+        .object({
+          ...attributionGroupFields,
+          ...attributionAmountFields,
+          convertedVisitors: z.number().int().nonnegative(),
+          conversionRate: z.number().nonnegative().nullable(),
+          averageSessions: z.number().nonnegative().nullable(),
+          /** From the first session to the conversion. */
+          averageDelayMs: z.number().nonnegative().nullable(),
+          items: z.array(
+            z
+              .object({ value: z.string(), credits: AttributionCreditsSchema })
+              .strict(),
+          ),
+          /** The values beyond the limit, added up. */
+          other: z
+            .object({
+              values: z.number().int().positive(),
+              credits: AttributionCreditsSchema,
+            })
+            .strict()
+            .nullable(),
+          /** Conversions without a known session. */
+          unattributed: z
+            .object({ credits: AttributionCreditsSchema })
+            .strict()
+            .nullable(),
+        })
+        .strict(),
+    ),
+  })
+  .strict();
+export const AnalyticsAttributionReportResponseSchema =
+  apiV1SuccessEnvelopeSchema(
+    AnalyticsAttributionReportDataSchema,
+    ApiV1AttributionResponseMetaSchema,
+  );
+const attributionPathFields = {
+  conversions: z.number().int().nonnegative(),
+  ...attributionAmountFields,
+  averageDelayMs: z.number().nonnegative().nullable(),
+};
+export const AnalyticsAttributionPathsDataSchema = z
+  .object({
+    groups: z.array(
+      z
+        .object({
+          ...attributionGroupFields,
+          paths: z.array(
+            z
+              .object({
+                /** Oldest first; empty without a known session. */
+                steps: z.array(z.string()),
+                /** There were more sessions before these. */
+                earlier: z.boolean(),
+                ...attributionPathFields,
+              })
+              .strict(),
+          ),
+          /** The paths beyond the limit, added up. */
+          other: z
+            .object({
+              paths: z.number().int().positive(),
+              ...attributionPathFields,
+            })
+            .strict()
+            .nullable(),
+          /** Conversions by their number of sessions; `to` is exclusive. */
+          sessions: z.array(
+            z
+              .object({
+                from: z.number().int().nonnegative(),
+                to: z.number().int().positive().nullable(),
+                conversions: z.number().int().nonnegative(),
+              })
+              .strict(),
+          ),
+          /** Conversions by the time from their first session. */
+          delays: z.array(
+            z
+              .object({
+                fromMs: z.number().int().nonnegative(),
+                toMs: z.number().int().positive().nullable(),
+                conversions: z.number().int().nonnegative(),
+              })
+              .strict(),
+          ),
+        })
+        .strict(),
+    ),
+  })
+  .strict();
+export const AnalyticsAttributionPathsResponseSchema =
+  apiV1SuccessEnvelopeSchema(
+    AnalyticsAttributionPathsDataSchema,
+    ApiV1AttributionResponseMetaSchema,
+  );
+/** `page:/path` or `event:<event key>`. */
+const SessionPathStepSchema = z.string();
+export const AnalyticsSessionPathsDataSchema = z
+  .object({
+    /** All sessions that the filter selects. */
+    totalSessions: z.number().int().nonnegative(),
+    /** Sessions with the start; all sessions if none is chosen. */
+    startedSessions: z.number().int().nonnegative(),
+    /** Sessions with a path; the other numbers are about these. */
+    sessions: z.number().int().nonnegative(),
+    averageSteps: z.number().nonnegative().nullable(),
+    singleStepSessions: z.number().int().nonnegative(),
+    twoStepSessions: z.number().int().nonnegative(),
+    paths: z.array(
+      z
+        .object({
+          /** In the order in which they happened. */
+          steps: z.array(SessionPathStepSchema),
+          /** The path has more steps than it shows. */
+          more: z.boolean(),
+          sessions: z.number().int().positive(),
+        })
+        .strict(),
+    ),
+    /** The paths beyond the limit, added up. */
+    other: z
+      .object({
+        paths: z.number().int().positive(),
+        sessions: z.number().int().positive(),
+      })
+      .strict()
+      .nullable(),
+    /** From one step to the next one, over all paths. */
+    flows: z.array(
+      z
+        .object({
+          step: z.number().int().positive(),
+          /** A page or event, or "other" for those a step does not name. */
+          node: SessionPathStepSchema,
+          /** Also "more" for steps left out before the last one. Null if the
+           * path is over. */
+          next: SessionPathStepSchema.nullable(),
+          sessions: z.number().int().positive(),
+        })
+        .strict(),
+    ),
+  })
+  .strict();
+export const AnalyticsSessionPathsResponseSchema = apiV1SuccessEnvelopeSchema(
+  AnalyticsSessionPathsDataSchema,
   ApiV1AnalyticsResponseMetaSchema,
 );
 export const AnalyticsEventsSummaryDataSchema = z

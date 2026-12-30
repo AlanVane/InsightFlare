@@ -1,17 +1,29 @@
 import {
+  and,
   compileD1Query,
   createD1DatabaseClient,
   eq,
   filter,
+  isNotNull,
+  join,
   limit,
+  or,
   param,
+  project,
+  scan,
+  schema,
 } from "@/lib/db";
+import { summarizeReport } from "@/lib/edge/ai/report-summary";
+import { canAccessMemberSite } from "@/lib/edge/auth/member-site-access";
 import { appNow } from "@/lib/edge/runtime/e2e-clock";
 import type {
   ScheduledTaskContext,
   ScheduledTaskOutcome,
 } from "@/lib/edge/scheduled-tasks/runner";
 import type { Env } from "@/lib/edge/types";
+import type { Locale } from "@/lib/i18n/config";
+import type { NotificationChart } from "@/lib/notifications/chart";
+import { insightMessageDraft } from "@/lib/notifications/insight-message";
 import { resolveNotificationLocale } from "@/lib/notifications/locale";
 import { buildLocalizedNotificationMessageFields } from "@/lib/notifications/localized-message";
 import type {
@@ -21,12 +33,18 @@ import type {
 import { DEFAULT_RETENTION_CONFIG } from "@/lib/retention";
 import type { ScheduledTaskRetentionConfig } from "@/lib/scheduled-tasks";
 
+import { loadNotificationChart } from "./chart-data";
 import { notificationRecipientRows } from "./database-projections";
 import { deliverNotificationMessage } from "./delivery";
 import {
   evaluateNotificationRule,
   type NotificationRuleEvaluationResult,
 } from "./evaluator";
+import {
+  readLiveInsights,
+  readLiveReceipts,
+  readToldInsights,
+} from "./insight-rule";
 import { createNotificationMessage } from "./message-store";
 import {
   createNotificationInvocationCache,
@@ -40,6 +58,8 @@ import {
   advanceNotificationRuleSchedule,
   applyNotificationRuleManualRunResult,
   listDueNotificationRules,
+  listEnabledHealthRules,
+  type NotificationRecipient,
   type NotificationRule,
   resolveNotificationRecipients,
 } from "./rule-store";
@@ -118,19 +138,121 @@ function collectDeliveryStats(
     }
   }
 }
-async function createAndDeliverMessages(input: {
+type TriggeredEvaluation = Extract<
+  NotificationRuleEvaluationResult,
+  { status: "triggered" }
+>;
+/** What each of these people hears about; not the same for everybody. */
+async function recipientDrafts(
+  env: Env,
+  rule: NotificationRule,
+  { message, insights }: TriggeredEvaluation,
+): Promise<{ user: NotificationRecipient; draft: NotificationMessageDraft }[]> {
+  const recipients = await resolveNotificationRecipients(env, rule);
+  if (!insights || recipients.length === 0)
+    return recipients.map((user) => ({ user, draft: message }));
+  const isLive = "liveUpTo" in insights;
+  const heard = isLive
+    ? { liveUpTo: insights.liveUpTo }
+    : { upTo: insights.upTo };
+  const told = await readToldInsights(
+    env,
+    rule,
+    isLive ? insights.since : undefined,
+  );
+  const toldLive = isLive ? null : insights.toldLive;
+  const receipts =
+    toldLive && toldLive.size > 0
+      ? await readLiveReceipts(env, rule, Math.floor(appNow() / 1000))
+      : null;
+  return recipients.flatMap((user) => {
+    const items = insights.items.filter(
+      ({ siteId, changeId, insightId = "" }) =>
+        canAccessMemberSite(user.siteIds ?? [], siteId) &&
+        changeId > (told.get(user.id) ?? 0) &&
+        (receipts?.get(user.id)?.get(insightId) ?? 0) <
+          (toldLive?.get(insightId) ?? Infinity),
+    );
+    const draft = insightMessageDraft(rule, items, heard);
+    return draft ? [{ user, draft }] : [];
+  });
+}
+interface TriggeredRun {
   env: Env;
   context: ScheduledTaskContext;
   rule: NotificationRule;
-  draft: NotificationMessageDraft;
+  evaluation: TriggeredEvaluation;
+  /** The moment the rule looked at, which can be before it was triggered. */
+  evaluatedAt: number;
   triggeredAt: number;
   summary: NotificationTaskSummary;
   cache: NotificationInvocationCache;
   retention: ScheduledTaskRetentionConfig;
-}): Promise<NotificationMessage[]> {
-  const { env, context, rule, draft, triggeredAt, summary, cache, retention } =
-    input;
-  const recipients = await resolveNotificationRecipients(env, rule);
+}
+/** The numbers of a message without the many of its chart. */
+function loggedData({ chart: _chart, ...data }: Record<string, unknown> = {}) {
+  return data;
+}
+/** A message is sent without a chart rather than not at all. */
+async function chartFor({
+  env,
+  context,
+  rule,
+  evaluation,
+  evaluatedAt,
+}: TriggeredRun): Promise<{ chart?: NotificationChart }> {
+  try {
+    const chart = await loadNotificationChart(
+      env,
+      rule,
+      evaluation.message,
+      evaluatedAt,
+    );
+    return chart ? { chart } : {};
+  } catch (error) {
+    await context.logger.warn(
+      "notification_chart_failed",
+      "Notification chart could not be read; sending without it",
+      {
+        ruleId: rule.id,
+        error: error instanceof Error ? error.message : String(error),
+      },
+    );
+    return {};
+  }
+}
+/** A report is sent without its summary rather than not at all. */
+async function overviewFor(
+  { env, context, rule, evaluation, cache }: TriggeredRun,
+  locale: Locale,
+): Promise<{ overview?: string[] }> {
+  if (rule.type !== "report" || rule.condition.aiSummary !== true) return {};
+  let reason: string;
+  try {
+    const result = await summarizeReport(
+      env,
+      locale,
+      evaluation.message.data ?? {},
+      cache.reportSummaryTime,
+    );
+    if (result.ok) return { overview: result.sentences };
+    ({ reason } = result);
+  } catch (error) {
+    reason = error instanceof Error ? error.message : String(error);
+  }
+  await context.logger.warn(
+    "notification_report_summary_skipped",
+    "Report is sent without an AI summary",
+    { ruleId: rule.id, locale, reason },
+  );
+  return {};
+}
+async function createAndDeliverMessages(
+  input: TriggeredRun,
+): Promise<NotificationMessage[]> {
+  const { env, context, rule, evaluation, triggeredAt, summary } = input;
+  const { cache, retention } = input;
+  const recipients = await recipientDrafts(env, rule, evaluation);
   if (recipients.length === 0) {
     summary.rulesSkipped += 1;
     await context.logger.warn(
@@ -150,12 +272,21 @@ async function createAndDeliverMessages(input: {
       ruleId: rule.id,
       batchId,
       recipientCount: recipients.length,
-      ...(draft.data ?? {}),
+      ...loggedData(
+        evaluation.insights ? evaluation.data : evaluation.message.data,
+      ),
     },
   );
 
-  for (const user of recipients) {
+  const course = await chartFor(input);
+  // Everybody who reads the same language gets the same sentences.
+  const overviews = new Map<Locale, { overview?: string[] }>();
+  for (const { user, draft: shared } of recipients) {
     const locale = resolveNotificationLocale(user.preferredLocale);
+    const overview =
+      overviews.get(locale) ?? (await overviewFor(input, locale));
+    overviews.set(locale, overview);
+    const draft = { ...shared, data: { ...shared.data, ...overview } };
     const localized = buildLocalizedNotificationMessageFields({
       draft,
       locale,
@@ -184,7 +315,8 @@ async function createAndDeliverMessages(input: {
       data: {
         ruleId: rule.id,
         batchId,
-        ...(draft.data ?? {}),
+        ...draft.data,
+        ...course,
         locale: localized.locale,
       },
       triggeredAt,
@@ -247,11 +379,15 @@ export async function runNotificationTick(
           type: rule.type,
         },
       );
+      // Every rule of a run looks at the same moment, so equal windows are
+      // read only once.
       const evaluation = await evaluateNotificationRule(
         env,
         rule,
-        checkedAt,
+        now,
         cache,
+        undefined,
+        true,
       );
       summary.rulesChecked += 1;
 
@@ -282,21 +418,37 @@ export async function runNotificationTick(
             ...(evaluation.data ?? {}),
           },
         );
-        await advanceNotificationRuleSchedule(env, { rule, checkedAt });
+        await advanceNotificationRuleSchedule(env, {
+          rule,
+          checkedAt,
+          state: evaluation.state,
+          retryAt: evaluation.retryAt,
+        });
         continue;
       }
 
       summary.rulesTriggered += 1;
-      await createAndDeliverMessages({
+      const messages = await createAndDeliverMessages({
         env,
         context,
         rule,
-        draft: evaluation.message,
+        evaluation,
+        evaluatedAt: now,
         triggeredAt: checkedAt,
         summary,
         cache,
         retention,
       });
+      if (messages.length === 0) {
+        // Nobody was told, so the rule must not remember having reported it.
+        // Insights are only for who was there to hear about them.
+        await advanceNotificationRuleSchedule(env, {
+          rule,
+          checkedAt,
+          ...(evaluation.insights ? { state: evaluation.state } : {}),
+        });
+        continue;
+      }
 
       await advanceNotificationRuleSchedule(env, {
         rule,
@@ -328,16 +480,72 @@ export async function runNotificationTick(
     summary: { ...summary },
   };
 }
+/**
+ * Sends what insight rules tell about at once. Runs right after the last hours
+ * were looked at, so nobody waits for the next check of all rules. Returns how
+ * many rules failed.
+ */
+export async function sendLiveInsights(
+  context: ScheduledTaskContext,
+): Promise<number> {
+  const { env, logger } = context;
+  const now = Math.floor(appNow() / 1000);
+  const rules = await listEnabledHealthRules(env);
+  const summary = emptySummary(Date.now());
+  let failed = 0;
+  for (const { rule, items, liveUpTo, since } of await readLiveInsights(
+    env,
+    rules,
+    now,
+  )) {
+    const message = insightMessageDraft(rule, items, { liveUpTo });
+    if (!message) continue;
+    const failedBefore = summary.emailFailed;
+    try {
+      await createAndDeliverMessages({
+        env,
+        context,
+        rule,
+        evaluation: {
+          status: "triggered",
+          message,
+          data: { insights: items.length, liveUpTo },
+          insights: { items, liveUpTo, since },
+        },
+        evaluatedAt: now,
+        triggeredAt: now,
+        summary,
+        cache: createNotificationInvocationCache(),
+        retention: context.retention ?? DEFAULT_RETENTION_CONFIG,
+      });
+      if (summary.emailFailed > failedBefore) failed += 1;
+    } catch (error) {
+      failed += 1;
+      await logger.error(
+        "live_insight_rule_failed",
+        "What an insight rule tells about at once could not be sent",
+        {
+          ruleId: rule.id,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
+    }
+  }
+  return failed;
+}
 export async function createNotificationRulePreview(
   env: Env,
   rule: NotificationRule,
 ): Promise<NotificationRuleEvaluationResult> {
-  return evaluateNotificationRule(
+  const evaluation = await evaluateNotificationRule(
     env,
     rule,
     Math.floor(appNow() / 1000),
     createNotificationInvocationCache(),
   );
+  if (evaluation.status !== "triggered") return evaluation;
+  const { insights: _insights, ...shown } = evaluation;
+  return shown;
 }
 export async function runNotificationRuleManually(input: {
   env: Env;
@@ -402,7 +610,11 @@ export async function runNotificationRuleManually(input: {
         ...(evaluation.data ?? {}),
       },
     );
-    await applyNotificationRuleManualRunResult(env, { rule, checkedAt });
+    await applyNotificationRuleManualRunResult(env, {
+      rule,
+      checkedAt,
+      state: evaluation.state,
+    });
     summary.durationMs = Date.now() - context.startedAt;
     return { evaluation, messages: [], messageCount: 0, summary };
   }
@@ -412,19 +624,29 @@ export async function runNotificationRuleManually(input: {
     env,
     context,
     rule,
-    draft: evaluation.message,
+    evaluation,
+    evaluatedAt: checkedAt,
     triggeredAt: checkedAt,
     summary,
     cache,
     retention,
   });
-  await applyNotificationRuleManualRunResult(env, {
-    rule,
-    checkedAt,
-    triggeredAt: checkedAt,
-    cooldownUntil: evaluation.cooldownUntil ?? null,
-    state: evaluation.state ?? rule.state,
-  });
+  await applyNotificationRuleManualRunResult(
+    env,
+    messages.length === 0
+      ? {
+          rule,
+          checkedAt,
+          ...(evaluation.insights ? { state: evaluation.state } : {}),
+        }
+      : {
+          rule,
+          checkedAt,
+          triggeredAt: checkedAt,
+          cooldownUntil: evaluation.cooldownUntil ?? null,
+          state: evaluation.state ?? rule.state,
+        },
+  );
   summary.durationMs = Date.now() - context.startedAt;
   return {
     evaluation,
@@ -449,8 +671,52 @@ export async function createManualTestNotification(input: {
   const retention = context.retention ?? DEFAULT_RETENTION_CONFIG;
   const now = Math.floor(appNow() / 1000);
   const users = notificationRecipientRows();
-  const matchingUser = filter(users, eq(users.columns.id, param(userId)));
-  const userQuery = limit(matchingUser, 1);
+  const userRecords = scan(schema.users);
+  const teams = scan(schema.teams);
+  const members = scan(schema.team_members);
+  const withUserRecord = join(
+    users,
+    userRecords,
+    eq(users.columns.id, userRecords.columns.id),
+  );
+  const withTeam = join(
+    withUserRecord,
+    teams,
+    eq(teams.columns.id, param(teamId)),
+  );
+  const withMembership = join(
+    withTeam,
+    members,
+    and(
+      eq(members.columns.team_id, withTeam.columns.right_id),
+      eq(members.columns.user_id, withTeam.columns.left_left_id),
+    ),
+    "left",
+  );
+  const matchingUser = filter(
+    withMembership,
+    and(
+      eq(withMembership.columns.left_left_left_id, param(userId)),
+      or(
+        eq(
+          withMembership.columns.left_right_owner_user_id,
+          withMembership.columns.left_left_left_id,
+        ),
+        isNotNull(withMembership.columns.right_user_id),
+        eq(withMembership.columns.left_left_right_system_role, param("admin")),
+      ),
+    ),
+  );
+  const userQuery = limit(
+    project(matchingUser, {
+      id: matchingUser.columns.left_left_left_id,
+      email: matchingUser.columns.left_left_left_email,
+      preferencesJson: matchingUser.columns.left_left_left_preferencesJson,
+      preferredLocale: matchingUser.columns.left_left_left_preferredLocale,
+      timeZone: matchingUser.columns.left_left_left_timeZone,
+    }),
+    1,
+  );
   const userRow = await createD1DatabaseClient(env.DB).first(
     compileD1Query(userQuery, { tag: "notifications.users.first" }),
   );

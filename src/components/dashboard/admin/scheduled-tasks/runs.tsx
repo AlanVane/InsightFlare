@@ -61,6 +61,12 @@ export function statusTone(status: ScheduledTaskStatus) {
   if (status === "running") return "text-muted-foreground";
   return "text-muted-foreground";
 }
+export function triggerLabel(
+  labels: AppMessages["managementPages"]["scheduledTasks"],
+  trigger: string,
+): string {
+  return labels.triggers[trigger as keyof typeof labels.triggers] ?? trigger;
+}
 export function StatusBadge({
   status,
   labels,
@@ -156,7 +162,9 @@ export function localizedTaskInfo(
               ? labels.taskDefinitions.database_maintenance
               : task.key === "performance_report"
                 ? labels.taskDefinitions.automatic_issue_feedback
-                : null;
+                : task.key === "site_insights"
+                  ? labels.taskDefinitions.site_insights
+                  : null;
   return {
     name: definition?.name ?? task.name,
     description: definition?.description ?? task.description ?? "",
@@ -267,7 +275,7 @@ export function ScheduledTaskRunsTable({
               {formatDateOrDash(locale, run.finishedAt, timeZone)}
             </TableCell>
             <TableCell className="text-xs text-muted-foreground">
-              {run.triggerType}
+              {triggerLabel(labels, run.triggerType)}
             </TableCell>
             <TableCell>
               <StatusBadge status={run.status} labels={labels.status} />

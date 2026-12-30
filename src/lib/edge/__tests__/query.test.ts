@@ -161,7 +161,11 @@ function createEnv(options: MockEnvOptions = {}) {
     createStatement(sql, matches, fallbackAll, statements),
   );
   const env = {
-    DB: { prepare } as unknown as D1Database,
+    DB: {
+      prepare,
+      batch: (prepared: { all: () => Promise<unknown> }[]) =>
+        Promise.all(prepared.map((statement) => statement.all())),
+    } as unknown as D1Database,
     DAILY_SALT_SECRET: "test-pagination-secret",
   } as Env;
   return { env, prepare, statements };
@@ -393,6 +397,23 @@ function commonQueryMatches(): SqlMatch[] {
       ],
     ),
     overviewMatch(),
+    // The summary and trend of a filtered period come from one statement.
+    allMatch(
+      ["AS periodVisitors"],
+      [
+        { ...trendRows[0], periodVisitors: 6 },
+        {
+          bucket: 1,
+          views: 15,
+          visitors: 5,
+          sessions: 6,
+          bounces: 1,
+          totalDuration: 14_000,
+          durationViews: 12,
+          periodVisitors: 6,
+        },
+      ],
+    ),
     allMatch(["visit_bucket_rollup AS", "session_bucket_rollup AS"], trendRows),
     allMatch(
       ["ranked_session_visits AS", "card_rows AS", "cardType"],
@@ -731,9 +752,12 @@ function commonQueryMatches(): SqlMatch[] {
         { cohortBucket: 0, visitBucket: 1, visitors: 4 },
       ],
     ),
-    allMatch(
+    ...[
+      // Acquisition values, and values of the client.
       ["tagged_rows AS", "rowType", "top_rows AS"],
-      [
+      ["tagged_rows_0 AS", "top_rows_0 AS"],
+    ].map((needles) =>
+      allMatch(needles, [
         {
           rowType: "top",
           label: "Chrome",
@@ -771,10 +795,10 @@ function commonQueryMatches(): SqlMatch[] {
           visitors: 1,
           sessions: 1,
         },
-      ],
+      ]),
     ),
     allMatch(
-      ["browser_rollup AS", "version_rollup AS", "browserRank"],
+      ["top_browsers_0 AS", "browser_versions_0 AS"],
       [
         {
           browser: "Chrome",
@@ -812,89 +836,27 @@ function commonQueryMatches(): SqlMatch[] {
       ],
     ),
     allMatch(
-      ["browserVersion != '' THEN browserVersion"],
+      ["cross_visits_0 AS", "cross_visits_1 AS"],
       [
         {
-          browser: "Chrome",
-          version: "124",
-          views: 6,
-          visitors: 4,
-          sessions: 3,
-        },
-        {
-          browser: "Chrome",
-          version: "__browser_version_unknown__",
-          views: 2,
-          visitors: 1,
-          sessions: 1,
-        },
-      ],
-    ),
-    allMatch(
-      ["top_browser_rows AS", "tagged_rows AS", "'browser' AS rowType"],
-      [
-        {
-          rowType: "browser",
-          browser: "Chrome",
+          slot: 0,
+          rowType: "primary",
+          primaryValue: "Chrome",
           views: 10,
           visitors: 6,
           sessions: 5,
         },
         {
-          rowType: "dimension",
-          dimension: "Windows",
+          slot: 0,
+          rowType: "secondary",
+          secondaryValue: "Windows",
           views: 8,
           visitors: 5,
           sessions: 4,
         },
         {
+          slot: 0,
           rowType: "pair",
-          browser: "Chrome",
-          dimension: "Windows",
-          views: 8,
-          visitors: 5,
-          sessions: 4,
-        },
-      ],
-    ),
-    allMatch(
-      [
-        "SELECT",
-        "browser,",
-        "WHERE browser != ''",
-        "GROUP BY browser",
-        "LIMIT ?",
-      ],
-      [{ browser: "Chrome", views: 10, visitors: 6, sessions: 5 }],
-    ),
-    allMatch(
-      ["dimension,", "WHERE browser != ''", "GROUP BY dimension", "LIMIT ?"],
-      [{ dimension: "Windows", views: 8, visitors: 5, sessions: 4 }],
-    ),
-    allMatch(
-      ["browserBucket AS browser", "dimensionBucket AS dimension"],
-      [
-        {
-          browser: "Chrome",
-          dimension: "Windows",
-          views: 8,
-          visitors: 5,
-          sessions: 4,
-        },
-      ],
-    ),
-    allMatch(
-      ["primaryValue,", "GROUP BY primaryValue", "LIMIT ?"],
-      [{ primaryValue: "Chrome", views: 10, visitors: 6, sessions: 5 }],
-    ),
-    allMatch(
-      ["secondaryValue,", "GROUP BY secondaryValue", "LIMIT ?"],
-      [{ secondaryValue: "Windows", views: 8, visitors: 5, sessions: 4 }],
-    ),
-    allMatch(
-      ["primaryBucket AS primaryValue", "secondaryBucket AS secondaryValue"],
-      [
-        {
           primaryValue: "Chrome",
           secondaryValue: "Windows",
           views: 8,
@@ -904,34 +866,34 @@ function commonQueryMatches(): SqlMatch[] {
       ],
     ),
     allMatch(
-      ["bsa.browser", "trafficShare"],
+      ["radar_rows_0 AS", "ORDER BY rowOrder\n  LIMIT ?"],
       [
         {
-          browser: "Chrome",
-          sessions: 8,
-          bounces: 2,
-          avgDurationMs: 1250,
-          avgDepth: 2.5,
-          visitors: 6,
-          returningVisitors: 3,
-          avgFrequency: 1.5,
-          trafficShare: 0.75,
+          label: "news.example",
+          sessions: 5,
+          bounces: 1,
+          visits: 9,
+          duration: 4_500,
+          visitors: 4,
+          returningVisitors: 1,
+          visitorSessions: 5,
+          totalVisitors: 10,
         },
       ],
     ),
     allMatch(
-      ["rsa.referrer", "trafficShare"],
+      ["radar_rows_0 AS"],
       [
         {
-          referrer: "news.example",
-          sessions: 5,
-          bounces: 1,
-          avgDurationMs: 900,
-          avgDepth: 1.8,
-          visitors: 4,
-          returningVisitors: 1,
-          avgFrequency: 1.25,
-          trafficShare: 0.4,
+          label: "Chrome",
+          sessions: 8,
+          bounces: 2,
+          visits: 20,
+          duration: 10_000,
+          visitors: 6,
+          returningVisitors: 3,
+          visitorSessions: 9,
+          totalVisitors: 8,
         },
       ],
     ),
@@ -1234,7 +1196,15 @@ describe("edge query handlers", () => {
 
   it("returns overview metrics, comparison, detail trend, and normalized filter bindings", async () => {
     const { env, statements } = createEnv({
-      matches: [...authMatches(), ...commonQueryMatches()],
+      matches: [
+        ...authMatches(),
+        // Only the previous period still reads a summary of its own.
+        allMatch(
+          ["COALESCE((SELECT count(*) FROM session_rollup"],
+          [overviewRows[1]],
+        ),
+        ...commonQueryMatches(),
+      ],
     });
 
     const response = await privateQuery(

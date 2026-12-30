@@ -1,11 +1,17 @@
+import { isRevenueCurrency } from "@insightflare/sdk-core/currencies";
+
 import { createEdgeSiteAnalyticsRuntime } from "@/lib/edge/analytics/composition";
 import {
-  hasFilters,
   parseFilterUrlForAudience,
   queryWindowToTime,
   siteQueryContext,
 } from "@/lib/edge/analytics/contract";
-import { parseWindow } from "@/lib/edge/analytics/interfaces/dashboard/protocol/parsers";
+import {
+  parseInterval,
+  parseLimit,
+  parseListSearch,
+  parseWindow,
+} from "@/lib/edge/analytics/interfaces/dashboard/protocol/parsers";
 import {
   badRequest,
   jsonResponseWith,
@@ -13,41 +19,85 @@ import {
   type ResponseContext,
 } from "@/lib/edge/analytics/interfaces/dashboard/protocol/responses";
 import type { Env } from "@/lib/edge/types";
-import { isRevenueCurrency } from "@/lib/events/currencies";
+import {
+  REVENUE_DIMENSIONS,
+  REVENUE_IDENTITIES,
+  REVENUE_REFUND_STATES,
+} from "@/lib/revenue/report";
 
-/**
- * Private dashboard revenue summary. Revenue does not support filters in this
- * version, so a filtered request is rejected instead of silently ignored.
- */
-export async function handleRevenueSummaryContract(
+/** Private dashboard revenue: totals and trend, a breakdown, or the orders. */
+export async function handleRevenueContract(
   env: Env,
   siteId: string,
+  operation: "revenue-report" | "revenue-breakdown" | "revenue-orders",
   url: URL,
   ctx?: ResponseContext,
   queryContext = siteQueryContext(siteId, "private-dashboard"),
 ): Promise<Response> {
   const window = parseWindow(url);
   if (!window) return badRequest("Invalid time window");
-  const currency = url.searchParams.get("currency");
-  if (currency !== null && !isRevenueCurrency(currency))
+  const base = {
+    context: queryContext,
+    time: queryWindowToTime(window),
+    filters: parseFilterUrlForAudience(queryContext.policy.audience, url),
+  };
+  const runtime = createEdgeSiteAnalyticsRuntime({ env, siteId });
+  // Orders of one currency, or all of them converted to one.
+  const original = url.searchParams.get("currency");
+  const target = url.searchParams.get("convert");
+  const currency = target ?? original;
+  if (
+    (currency !== null && !isRevenueCurrency(currency)) ||
+    (original !== null && target !== null)
+  )
     return badRequest("Invalid currency");
-  let filtered: boolean;
-  try {
-    filtered = hasFilters(
-      parseFilterUrlForAudience(queryContext.policy.audience, url),
-    );
-  } catch {
-    filtered = true;
+  if (operation === "revenue-report") {
+    const result = await runtime.execute(operation, {
+      ...base,
+      interval: parseInterval(url),
+      convert: target ?? (original === null ? undefined : null),
+    });
+    if (!result.ok) return queryErrorResponse(result.error);
+    return jsonResponseWith(ctx!, { ok: true, data: result.data });
   }
-  if (filtered) return badRequest("Filters are not supported for revenue");
-  const result = await createEdgeSiteAnalyticsRuntime({ env, siteId }).execute(
-    "revenue-summary",
-    {
-      context: queryContext,
-      time: queryWindowToTime(window),
-      ...(currency ? { currency } : {}),
+  if (currency === null) return badRequest("Invalid currency");
+  const convert = target !== null;
+  if (operation === "revenue-breakdown") {
+    const dimension = REVENUE_DIMENSIONS.find(
+      (item) => item === url.searchParams.get("dimension"),
+    );
+    if (!dimension) return badRequest("Invalid dimension");
+    const result = await runtime.execute(operation, {
+      ...base,
+      currency,
+      convert,
+      dimension,
+      limit: parseLimit(url, 50, 200),
+      interval: url.searchParams.has("interval")
+        ? parseInterval(url)
+        : undefined,
+    });
+    if (!result.ok) return queryErrorResponse(result.error);
+    return jsonResponseWith(ctx!, { ok: true, data: result.data });
+  }
+  const requested = url.searchParams.get("refund");
+  const refund = REVENUE_REFUND_STATES.find((item) => item === requested);
+  if (requested !== null && !refund) return badRequest("Invalid refund state");
+  const status = url.searchParams.get("link");
+  const link = REVENUE_IDENTITIES.find((item) => item === status);
+  if (status !== null && !link) return badRequest("Invalid link status");
+  const result = await runtime.execute(operation, {
+    ...base,
+    currency,
+    convert,
+    refund,
+    link,
+    search: parseListSearch(url),
+    page: {
+      limit: parseLimit(url, 50, 200),
+      cursor: url.searchParams.get("cursor"),
     },
-  );
+  });
   if (!result.ok) return queryErrorResponse(result.error);
   return jsonResponseWith(ctx!, { ok: true, data: result.data });
 }

@@ -2,6 +2,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { analyticsTooltipContract } from "@insightflare/product-ui/analytics-tooltip";
 import {
+  changeBarChartContract,
   changeQuadrantChartContract,
   donutChartContract,
   eventTrendBarChartContract,
@@ -9,6 +10,8 @@ import {
   metricAreaChartContract,
   performanceRadarChartContract,
   performanceTrendChartContract,
+  revenueTrendChartContract,
+  sankeyChartContract,
   shareTrendAreaChartContract,
   sitePulseHeatmapContract,
   siteTrafficStackChartContract,
@@ -36,6 +39,7 @@ const contracts = [
   analyticsDataTableContract,
   analyticsTableColumnSettingsContract,
   analyticsTooltipContract,
+  changeBarChartContract,
   changeQuadrantChartContract,
   detailDrawerContract,
   donutChartContract,
@@ -44,6 +48,8 @@ const contracts = [
   metricAreaChartContract,
   performanceRadarChartContract,
   performanceTrendChartContract,
+  revenueTrendChartContract,
+  sankeyChartContract,
   shareTrendAreaChartContract,
   siteScopeSelectorContract,
   sitePulseHeatmapContract,
@@ -97,6 +103,7 @@ describe("product-ui chart and utility contracts", () => {
 
   it("keeps a realistic showcase fixture for every chart contract", () => {
     for (const contract of [
+      changeBarChartContract,
       changeQuadrantChartContract,
       donutChartContract,
       eventTrendBarChartContract,
@@ -104,6 +111,8 @@ describe("product-ui chart and utility contracts", () => {
       metricAreaChartContract,
       performanceRadarChartContract,
       performanceTrendChartContract,
+      revenueTrendChartContract,
+      sankeyChartContract,
       shareTrendAreaChartContract,
       sitePulseHeatmapContract,
       siteTrafficStackChartContract,

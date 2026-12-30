@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { STORED_EVENT_SOURCES } from "@insightflare/sdk-core/registry";
 import { describe, expect, it } from "vitest";
 
 import { helpTopics } from "@/lib/agent/help/domain-guides";
@@ -20,22 +21,18 @@ import {
   UpdateGoalBodySchema,
 } from "@/lib/api-v1/contract/resources";
 import { parseFormula } from "@/lib/custom-dashboards/calc/formula";
-import { dashboardConfigSchema } from "@/lib/custom-dashboards/contract/config";
 import { DATA_DEFINITIONS } from "@/lib/custom-dashboards/contract/definitions";
 import { CARD_SIZE_SPANS } from "@/lib/custom-dashboards/contract/sizes";
-import {
-  incompleteCardIds,
-  unsupportedSizeCardIds,
-} from "@/lib/custom-dashboards/contract/visualizations";
 import { VISUALIZATIONS } from "@/lib/custom-dashboards/contract/visualizations";
+import { dimensionsFor } from "@/lib/custom-dashboards/query/category";
+import { supportsCanvasFixedCardData } from "@/lib/custom-dashboards/server/card-data-capabilities";
 import {
-  cardDataDimensions,
-  supportsCardData,
-} from "@/lib/custom-dashboards/server/card-data-capabilities";
+  buildTemplate,
+  templateInput,
+} from "@/lib/custom-dashboards/server/resource-presets";
 import { assertAnalyticsFilterAccess } from "@/lib/edge/analytics/contract/filter-access";
 import { normalizeExploreEventTarget } from "@/lib/edge/analytics/contract/operations/explore";
 import { SCHEDULED_TASKS } from "@/lib/edge/scheduled-tasks/registry";
-import { STORED_EVENT_SOURCES } from "@/lib/events/registry";
 import { FILTER_DSL_SYNTAX } from "@/lib/filter-contract/filter-dsl";
 import {
   describeMcpDiscovery,
@@ -45,6 +42,7 @@ import {
   visible,
 } from "@/lib/mcp/analytics";
 import { MCP_BATCH_POLICY, mcpQueryExecution } from "@/lib/mcp/batch-policy";
+import { isComparable, queryTypes } from "@/lib/mcp/query-registry";
 import {
   createSavedFilterSchema,
   updateSavedFilterSchema,
@@ -67,6 +65,30 @@ const principal = {
   ],
 };
 const basic = { kind: "oauth" as const, scopes: ["analytics:read"] };
+
+it("requires an authorized site context and analytics scope for the system Registry catalog", () => {
+  const input = {
+    subject: { type: "site", id: "site" },
+    search: "system:#print",
+  };
+  expect(() => describeMcpDiscovery("system_event", basic)).toThrow(
+    "invalid_input",
+  );
+  expect(() =>
+    describeMcpDiscovery("system_event", { ...basic, scopes: [] }, input),
+  ).toThrow("denied");
+  expect(describeMcpDiscovery("system_event", basic, input)).toMatchObject({
+    items: [
+      {
+        eventKey: "system:#print",
+        target: { system: true, name: "#print" },
+        siteAvailability: "unknown",
+        observation: "not_checked",
+      },
+    ],
+    hasMore: false,
+  });
+});
 function help(
   args: object,
   p: Parameters<typeof describeMcpTool>[0] = principal,
@@ -122,7 +144,6 @@ describe("agent help contracts", () => {
       expect(() => help({ topic: "index" }, p)).toThrow("invalid_topic");
       const bytes = Buffer.byteLength(
         JSON.stringify({
-          structuredContent: compact,
           content: [{ type: "text", text: JSON.stringify(compact) }],
         }),
       );
@@ -175,7 +196,6 @@ describe("agent help contracts", () => {
         const response = help({ topic: topic.id, item, detail: "full" });
         const bytes = Buffer.byteLength(
           JSON.stringify({
-            structuredContent: response,
             content: [{ type: "text", text: JSON.stringify(response) }],
           }),
           "utf8",
@@ -195,7 +215,6 @@ describe("agent help contracts", () => {
       function checkBudget(response: unknown, label: string) {
         const bytes = Buffer.byteLength(
           JSON.stringify({
-            structuredContent: response,
             content: [{ type: "text", text: JSON.stringify(response) }],
           }),
           "utf8",
@@ -229,13 +248,13 @@ describe("agent help contracts", () => {
         root.queries.items.map((entry: { id: string }) => entry.id),
       );
       expect(seen).toContain("explore");
-      expect(seen.includes("event_field_values")).toBe(
+      expect(seen.includes("events.field_values")).toBe(
         p.kind === "oauth" && p.scopes.includes("analytics_detail:read"),
       );
     }
   });
   it("covers every query with required parameter examples", () => {
-    const types = schemas.query.shape.type.options;
+    const types = queryTypes.options;
     expect(Object.keys(queryGuides).sort()).toEqual([...types].sort());
     for (const item of types) {
       const h = help({ topic: "query", item, detail: "full" });
@@ -257,25 +276,50 @@ describe("agent help contracts", () => {
       // Required input fields must be present even before business validation.
       for (const key of schema.required ?? [])
         expect(h.example.params, item).toHaveProperty(key);
+      if (!isComparable(item)) {
+        expect(h.compareExample, item).toBeUndefined();
+        expect(h.withCompareTo, item).toBeUndefined();
+        continue;
+      }
+      expect(schemas.query.safeParse(h.compareExample).success, item).toBe(
+        true,
+      );
+      expect(
+        validateQueryHelpParams(item, h.compareExample.params, true),
+        item,
+      ).toBe(true);
+      const { paramsWithCompareTo = schema } = help({
+        topic: "query",
+        item,
+        detail: "schema",
+      });
+      const compared = schemaKeys(paramsWithCompareTo);
+      const added = Object.keys(h.withCompareTo.parameters);
+      expect(compared, item).toEqual(expect.arrayContaining(added));
+      expect([...Object.keys(h.parameters), ...added], item).toEqual(
+        expect.arrayContaining(compared),
+      );
     }
   });
   it("rejects unsupported comparison breakdown metrics rather than silently losing them", () => {
-    const reference = { kind: "preset", preset: "last_7_days" };
     for (const metric of ["events", "bounceRate", "avgDurationMs"]) {
-      const params = { reference, dimension: "geo.country", metrics: [metric] };
-      expect(validateQueryHelpParams("comparison_breakdown", params)).toBe(
+      const params = { dimension: "geo.country", metrics: [metric] };
+      expect(validateQueryHelpParams("traffic.breakdown", params, true)).toBe(
         false,
       );
       expect(
-        validateQueryHelpParams("comparison", { reference, metrics: [metric] }),
+        validateQueryHelpParams("traffic.summary", { metrics: [metric] }, true),
       ).toBe(true);
     }
     expect(
-      validateQueryHelpParams("comparison_breakdown", {
-        reference,
-        dimension: "geo.country",
-        metrics: ["views", "visitors", "sessions"],
-      }),
+      validateQueryHelpParams(
+        "traffic.breakdown",
+        {
+          dimension: "geo.country",
+          metrics: ["views", "visitors", "sessions"],
+        },
+        true,
+      ),
     ).toBe(true);
   });
   it("documents Explore examples, tagged identities and operation-specific filter access", () => {
@@ -349,6 +393,11 @@ describe("agent help contracts", () => {
     ).toBeUndefined();
   });
   it("validates resource-specific examples against actual business input schemas", () => {
+    expect(
+      help({ topic: "get_resource", detail: "full" }).limitations,
+    ).toContain(
+      "For Dashboard view=data, use cardId or up to four unique cardIds. For view=both, use cardId. Omit includeConfig for either data view.",
+    );
     const schemasByType = {
       goal: [CreateGoalBodySchema, UpdateGoalBodySchema],
       funnel: [CreateFunnelBodySchema, UpdateFunnelBodySchema],
@@ -386,14 +435,19 @@ describe("agent help contracts", () => {
         (item: { id: string }) => item.id === definition.id,
       );
       for (const source of definition.sources) {
-        expect(entry.mcpDataRead[source]).toEqual(
+        expect(entry.canvasDataRead[source]).toEqual(
           definition.shapes.filter((shape) =>
-            supportsCardData(definition.id, shape, source),
+            supportsCanvasFixedCardData(definition.id, shape, source, true),
           ),
         );
         if (definition.shapes.includes("category-series"))
-          expect(entry.mcpDataReadDimensions[source]).toEqual(
-            cardDataDimensions(definition.id, source),
+          expect(entry.canvasDataReadDimensions[source]).toEqual(
+            source === "site"
+              ? dimensionsFor(definition.id, source)
+              : source === "team" &&
+                  entry.canvasDataRead.team.includes("category-series")
+                ? ["site"]
+                : [],
           );
       }
     }
@@ -420,12 +474,17 @@ describe("agent help contracts", () => {
     expect(
       help({
         topic: "dashboard",
-        item: "visualizations",
-        search: "time-series",
-        limit: 1,
-        detail: "full",
-      }).options["time-series"].style.values,
-    ).toContain("bar");
+        item: "v1",
+        detail: "schema",
+      }).slot.properties,
+    ).toHaveProperty("bindings");
+    // Every guide the directory names can be read, at every depth.
+    for (const { item } of help({ topic: "dashboard" }).items)
+      for (const detail of ["brief", "full", "schema"])
+        expect(
+          help({ topic: "dashboard", item, detail }).notes.length,
+          item,
+        ).toBeGreaterThan(0);
     expect(
       schemas.get_resource.safeParse(
         help({ topic: "dashboard", item: "data", detail: "full" }).example,
@@ -436,14 +495,8 @@ describe("agent help contracts", () => {
     expect(
       help({ topic: "dashboard", item: "layout", detail: "full" }).sizes,
     ).toEqual(CARD_SIZE_SPANS);
-    expect(
-      help({ topic: "dashboard", item: "visualizations", detail: "full" })
-        .visualizations.items,
-    ).toEqual(
-      Object.values(VISUALIZATIONS).map((entry) => ({
-        ...entry,
-        id: entry.type,
-      })),
+    expect(help({ topic: "dashboard", item: "v1" }).visualizations).toEqual(
+      Object.values(VISUALIZATIONS),
     );
   });
   it("preserves the restricted tool directory and supports search/pagination", () => {
@@ -459,7 +512,7 @@ describe("agent help contracts", () => {
       "invalid_topic",
     );
     expect(
-      help({ topic: "query", item: "event_fields" }, basic).available,
+      help({ topic: "query", item: "events.fields" }, basic).available,
     ).toBe(false);
     const first = help({ limit: 2 }).topics;
     const next = help({ limit: 2, cursor: first.cursor }).topics;
@@ -477,7 +530,7 @@ describe("agent help contracts", () => {
       group?.items.map((entry) => entry.id) ?? [];
     const performance = help({ search: "performance" });
     expect(ids(performance.matches.skills)).toContain("performance_analysis");
-    expect(ids(performance.matches.queries)).toContain("performance");
+    expect(ids(performance.matches.queries)).toContain("performance.summary");
     expect(
       performance.matches.tools.map((entry: { id: string }) => entry.id),
     ).toContain("query_system");
@@ -508,7 +561,7 @@ describe("agent help contracts", () => {
       help({ topic: "query", search: "web vitals" }).queries.items.map(
         (entry: { id: string }) => entry.id,
       ),
-    ).toContain("performance");
+    ).toContain("performance.summary");
   });
   it("says when search does not apply to the requested help", () => {
     expect(help({ topic: "system", search: "failure" }).searchIgnored).toEqual(
@@ -529,7 +582,7 @@ describe("agent help contracts", () => {
         .map((entry) => entry.id)
         .sort(),
     );
-    expect(listed).not.toContain("revenue_analysis");
+    expect(listed).toContain("revenue_analysis");
   });
   it("derives system help from the scheduled task registry", () => {
     const brief = help({ topic: "system" });
@@ -553,7 +606,13 @@ describe("agent help contracts", () => {
 describe("shared agent skills", () => {
   it("preserves every legacy recipe and maps only actual tools and queries", () => {
     const api = skillDirectory().filter((x) => x.interfaces.api);
-    expect(api.length).toBe(27);
+    expect(api.map(({ id }) => id)).toContain("scoped_visit_scalars");
+    expect(api.filter(({ id }) => id !== "scoped_visit_scalars")).toHaveLength(
+      29,
+    );
+    expect(readAgentSkill("scoped_visit_scalars", "mcp")).toMatchObject({
+      mcp: { tools: ["discover", "get_help", "query_scoped_explore"] },
+    });
     expect(new Set(agentSkills.map((x) => x.id)).size).toBe(agentSkills.length);
     expect(
       Object.keys(mcpSkillAdapters).every((id) => api.some((s) => s.id === id)),
@@ -562,15 +621,13 @@ describe("shared agent skills", () => {
       for (const tool of skill.mcp?.tools ?? [])
         expect(schemas[tool], skill.id).toBeTruthy();
       for (const query of skill.mcp?.queries ?? [])
-        expect(schemas.query.shape.type.options.includes(query), skill.id).toBe(
-          true,
-        );
+        expect(queryTypes.options.includes(query), skill.id).toBe(true);
       if (skill.api) expect(readAgentSkill(skill.id, "api")).toBeTruthy();
     }
     expect(
       help({ topic: "skills", item: "revenue_analysis", detail: "full" })
         .interfaces.mcp,
-    ).toBe(false);
+    ).toBe(true);
     expect(readAgentSkill("dashboard_creation", "api")).toBeUndefined();
   });
   it("supports progressive reading and shows connection permission limitations", () => {
@@ -613,9 +670,9 @@ describe("shared agent skills", () => {
     ).toEqual(FILTER_DSL_SYNTAX);
     const formula = help({
       topic: "dashboard",
-      item: "calculations",
+      item: "v1",
       detail: "full",
-    });
+    }).calculated;
     for (const example of Object.values(formula.presets))
       expect(parseFormula(String(example)).ok).toBe(true);
     const example = help({
@@ -624,9 +681,11 @@ describe("shared agent skills", () => {
       detail: "full",
     }).example;
     expect(schemas.save_resource.safeParse(example).success).toBe(true);
-    const config = dashboardConfigSchema.parse(example.data.config);
-    expect(incompleteCardIds(config)).toEqual([]);
-    expect(unsupportedSizeCardIds(config)).toEqual([]);
+    const config = buildTemplate(
+      templateInput.parse(example.data.template),
+      [],
+    );
+    expect(config.cards.length).toBeGreaterThan(0);
   });
 });
 
@@ -675,7 +734,7 @@ describe("runtime capability discovery", () => {
       type: string,
       input: Parameters<typeof describeMcpDiscovery>[2] = {},
     ) => catalog(type, input).items.map((entry: { id: string }) => entry.id);
-    expect(ids("metric", { queryType: "comparison_breakdown" })).toEqual([
+    expect(ids("metric", { queryType: "traffic.breakdown" })).toEqual([
       "views",
       "sessions",
       "visitors",
@@ -697,7 +756,7 @@ describe("runtime capability discovery", () => {
       ids("dimension", { queryType: "explore", source: "visit" }),
     ).not.toContain("geo.country");
     expect(
-      ids("dimension", { queryType: "performance_breakdown" }).sort(),
+      ids("dimension", { queryType: "performance.breakdown" }).sort(),
     ).toEqual(["geo.country", "page.path"]);
     expect(ids("metric", { subject: { type: "team", id: "t" } })).not.toContain(
       "lcp",
@@ -705,18 +764,27 @@ describe("runtime capability discovery", () => {
     expect(
       ids("metric", {
         subject: { type: "team", id: "t" },
-        queryType: "performance",
+        queryType: "performance.summary",
       }),
     ).toEqual([]);
-    expect(ids("metric", { queryType: "goal_summary" })).toContain(
+    expect(ids("metric", { queryType: "goal.summary" })).toContain(
       "conversionRate",
     );
-    for (const queryType of schemas.query.shape.type.options) {
-      if (queryType === "explore") continue;
+    for (const queryType of queryTypes.options) {
+      // These queries return records rather than aggregate metrics.
+      if (
+        [
+          "explore",
+          "realtime.events",
+          "realtime.sessions",
+          "realtime.visitors",
+        ].includes(queryType)
+      )
+        continue;
       expect(ids("metric", { queryType }), queryType).not.toEqual([]);
     }
     expect(
-      catalog("metric", { queryType: "event_types" }).items.find(
+      catalog("metric", { queryType: "events.types" }).items.find(
         (entry: { id: string }) => entry.id === "views",
       ),
     ).toMatchObject({
@@ -771,7 +839,7 @@ describe("runtime capability discovery", () => {
       "invalid_input",
     );
     expect(
-      catalog("metric", { queryType: "comparison" }).items.find(
+      catalog("metric", { queryType: "traffic.summary" }).items.find(
         (x: { id: string }) => x.id === "bounceRate",
       ),
     ).toMatchObject({ unit: "ratio", additive: false });
@@ -800,7 +868,7 @@ describe("runtime capability discovery", () => {
     expect(
       listed.items.find((item: { id: string }) => item.id === "explore"),
     ).not.toHaveProperty("capabilities");
-    for (const type of schemas.query.shape.type.options) {
+    for (const type of queryTypes.options) {
       expect(
         listed.items.find((item: { id: string }) => item.id === type).execution,
       ).toEqual(mcpQueryExecution(type));
@@ -831,8 +899,8 @@ describe("runtime capability discovery", () => {
       limit: 100,
     }) as Record<string, any>;
     const ids = target.items.map((x: { id: string }) => x.id);
-    expect(ids).not.toContain("team_sites");
-    expect(ids).not.toContain("event_field_values");
+    expect(ids).not.toContain("traffic.sites");
+    expect(ids).not.toContain("events.field_values");
     expect(target.queries).toBeUndefined();
     expect(target.effectiveQueries).toBeUndefined();
   });

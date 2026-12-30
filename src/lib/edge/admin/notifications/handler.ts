@@ -1,7 +1,11 @@
 import {
   canManageSite,
   canManageTeam,
+  canReadSite,
   canReadTeam,
+  isTeamMemberOrOwner,
+  readableSitesOf,
+  siteTeam,
 } from "@/lib/edge/admin/access";
 import { type Actor, requireActor } from "@/lib/edge/admin/auth";
 import {
@@ -14,6 +18,7 @@ import {
 } from "@/lib/edge/admin/response";
 import { runScheduledTask } from "@/lib/edge/scheduled-tasks/runner";
 import type { Env } from "@/lib/edge/types";
+import { notificationImageUrl } from "@/lib/notifications/edge/chart-image-endpoint";
 import { renderNotificationEmail } from "@/lib/notifications/edge/email-renderer";
 import {
   countUnreadAttentionMessages,
@@ -22,6 +27,7 @@ import {
   markAllNotificationMessagesRead,
   markNotificationMessageRead,
 } from "@/lib/notifications/edge/message-store";
+import { notificationConditionError } from "@/lib/notifications/edge/metric-filter";
 import {
   createManualTestNotification,
   createNotificationRulePreview,
@@ -30,6 +36,7 @@ import {
   type NotificationTaskSummary,
   runNotificationRuleManually,
 } from "@/lib/notifications/edge/notification-task";
+import { loadNotificationPlaces } from "@/lib/notifications/edge/places";
 import {
   getUserNotificationPreferences,
   updateUserNotificationPreferences,
@@ -42,12 +49,18 @@ import {
   updateNotificationRule,
   type UpdateNotificationRuleInput,
 } from "@/lib/notifications/edge/rule-store";
+import {
+  NO_NOTIFICATION_PLACES,
+  type NotificationPlaces,
+} from "@/lib/notifications/links";
 import { resolveNotificationLocale } from "@/lib/notifications/locale";
 import type { NotificationMessage } from "@/lib/notifications/message";
+import { isNotificationEmailPreviewType } from "@/lib/notifications/message-types";
 import {
+  NOTIFICATION_PREVIEW_PLACES,
   notificationEmailPreviewMessage,
-  type NotificationEmailPreviewType,
 } from "@/lib/notifications/preview-data";
+import { requestBaseUrl } from "@/lib/request-base-url";
 function stringParam(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
@@ -62,24 +75,20 @@ function parseLimit(url: URL): number {
   if (!Number.isFinite(raw)) return 50;
   return Math.max(1, Math.min(100, raw));
 }
-function isPreviewType(value: string): value is NotificationEmailPreviewType {
-  return (
-    value === "test" ||
-    value === "report" ||
-    value === "milestone" ||
-    value === "threshold" ||
-    value === "change" ||
-    value === "health"
-  );
-}
 async function getManageableRule(env: Env, actor: Actor, ruleId: string) {
   const rule = await getNotificationRule(env, ruleId);
   if (!rule) throw new Error("Not Found");
   if (!(await canManageTeam(env, actor, rule.teamId))) {
     throw new Error("Forbidden");
   }
-  if (rule.siteId && !(await canManageSite(env, actor, rule.siteId))) {
-    throw new Error("Forbidden");
+  if (rule.siteId) {
+    const ownerTeamId = await siteTeam(env, rule.siteId);
+    if (ownerTeamId !== rule.teamId) {
+      throw new Error("Forbidden");
+    }
+    if (!(await canManageSite(env, actor, rule.siteId))) {
+      throw new Error("Forbidden");
+    }
   }
   return rule;
 }
@@ -102,7 +111,17 @@ export async function handleNotificationRulesAdmin(
       const teamId = url.searchParams.get("teamId")?.trim() || undefined;
       const siteId = url.searchParams.get("siteId")?.trim() || undefined;
       const rules = await listNotificationRules(env, actor, { teamId, siteId });
-      return jsonResponseFor(req, { ok: true, data: rules });
+      return jsonResponseFor(req, {
+        ok: true,
+        data: rules.map((rule) => ({
+          ...rule,
+          conditionError: notificationConditionError(
+            rule.type,
+            rule.condition,
+            rule.schedule,
+          ),
+        })),
+      });
     }
 
     if (req.method === "POST") {
@@ -239,13 +258,17 @@ export async function handleNotificationEmailPreviewAdmin(
   if (!actor.isAdmin) return forb("Forbidden", undefined, req);
 
   const rawType = url.searchParams.get("type")?.trim() || "report";
-  const type = isPreviewType(rawType) ? rawType : "report";
+  const type = isNotificationEmailPreviewType(rawType) ? rawType : "report";
   const locale = resolveNotificationLocale(url.searchParams.get("locale"));
   const format = url.searchParams.get("format")?.trim() || "html";
+  const baseUrl = requestBaseUrl(req);
   const rendered = await renderNotificationEmail({
     message: notificationEmailPreviewMessage(type, locale),
     locale,
     timeZone: "Asia/Shanghai",
+    baseUrl,
+    places: NOTIFICATION_PREVIEW_PLACES,
+    imageUrl: (chart, tone) => notificationImageUrl(env, baseUrl, chart, tone),
   });
 
   if (format === "text") {
@@ -259,6 +282,39 @@ export async function handleNotificationEmailPreviewAdmin(
   return new Response(rendered.html, {
     headers: { "content-type": "text/html; charset=utf-8" },
   });
+}
+/**
+ * Links are an extra: messages stay readable without them, and also after
+ * their reader has lost access to what they are about.
+ */
+async function readablePlaces(
+  env: Env,
+  actor: Actor,
+  messages: readonly NotificationMessage[],
+): Promise<NotificationPlaces> {
+  try {
+    const { teams, sites } = await loadNotificationPlaces(env, messages);
+    const access = new Map(
+      await Promise.all(
+        Object.keys(teams).map(
+          async (id) => [id, await readableSitesOf(env, actor, id)] as const,
+        ),
+      ),
+    );
+    return {
+      teams: Object.fromEntries(
+        Object.entries(teams).filter(([id]) => access.get(id)),
+      ),
+      sites: Object.fromEntries(
+        Object.entries(sites).filter(([id, { teamId }]) =>
+          access.get(teamId)?.(id),
+        ),
+      ),
+    };
+  } catch (error) {
+    console.error("notification_places_failed", error);
+    return NO_NOTIFICATION_PLACES;
+  }
 }
 export async function handleNotifications(
   req: Request,
@@ -301,6 +357,7 @@ export async function handleNotifications(
         ok: true,
         data: {
           messages,
+          places: await readablePlaces(env, actor, messages),
           unreadAttentionCount: await countUnreadAttentionMessages(
             env,
             actor.user.id,
@@ -325,6 +382,7 @@ export async function handleNotifications(
       ok: true,
       data: {
         messages,
+        places: await readablePlaces(env, actor, messages),
         unreadAttentionCount: await countUnreadAttentionMessages(
           env,
           actor.user.id,
@@ -400,17 +458,34 @@ export async function handleNotificationTestAdmin(
   if (!(await canReadTeam(env, actor, teamId))) {
     return forb("Forbidden", undefined, req);
   }
+  const targetingOtherUser = requestedUserId !== actor.user.id;
   // Team readers may send a harmless test to themselves; sending to another
   // user requires team management permission.
-  if (
-    requestedUserId !== actor.user.id &&
-    !(await canManageTeam(env, actor, teamId))
-  ) {
+  if (targetingOtherUser && !(await canManageTeam(env, actor, teamId))) {
     return forb(
       "Only team managers can send test notifications to other users",
       undefined,
       req,
     );
+  }
+  if (
+    targetingOtherUser &&
+    !(await isTeamMemberOrOwner(env, teamId, requestedUserId))
+  ) {
+    return forb("Forbidden", undefined, req);
+  }
+  if (siteId) {
+    const ownerTeamId = await siteTeam(env, siteId);
+    if (ownerTeamId !== teamId) {
+      return forb("Forbidden", undefined, req);
+    }
+    if (
+      targetingOtherUser
+        ? !(await canManageSite(env, actor, siteId))
+        : !(await canReadSite(env, actor, siteId))
+    ) {
+      return forb("Forbidden", undefined, req);
+    }
   }
 
   const payload: {

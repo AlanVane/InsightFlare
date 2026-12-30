@@ -2,7 +2,6 @@ import { toTeamRole } from "@/lib/dashboard/permissions";
 import {
   and,
   compileD1Query,
-  createD1DatabaseClient,
   eq,
   filter,
   limit,
@@ -17,10 +16,11 @@ import {
   canAccessMemberSite,
   parseMemberSiteIdsJson,
 } from "@/lib/edge/auth/member-site-access";
+import { createAccessDatabaseClient } from "@/lib/edge/runtime/d1-overload";
 import type { Env } from "@/lib/edge/types";
 
 function database(env: Pick<Env, "DB">) {
-  return createD1DatabaseClient(env.DB);
+  return createAccessDatabaseClient(env.DB);
 }
 
 export const toSlug = (v: string) =>
@@ -85,7 +85,10 @@ export async function teamById(
   if (typeof row.id !== "string") throw new Error("team_row_missing_id");
   return { id: row.id, ownerUserId: row.ownerUserId };
 }
-async function siteTeam(env: Env, siteId: string): Promise<string | null> {
+export async function siteTeam(
+  env: Env,
+  siteId: string,
+): Promise<string | null> {
   const sites = scan(schema.sites);
   const matching = filter(sites, eq(sites.columns.id, param(siteId)));
   const query = compileD1Query(
@@ -94,6 +97,17 @@ async function siteTeam(env: Env, siteId: string): Promise<string | null> {
   );
   const row = await database(env).first(query);
   return row?.team_id ?? null;
+}
+export async function isTeamMemberOrOwner(
+  env: Env,
+  teamId: string,
+  userId: string,
+): Promise<boolean> {
+  if (!teamId || !userId) return false;
+  const team = await teamById(env, teamId);
+  if (!team) return false;
+  if (team.ownerUserId === userId) return true;
+  return Boolean(await teamMembershipAccess(env, teamId, userId));
 }
 export async function canReadTeam(
   env: Env,
@@ -130,6 +144,23 @@ export async function canAdministerTeam(
     "owner"
   );
 }
+/** Which sites of a team somebody can read; null for none of its members. */
+export async function readableSitesOf(
+  env: Env,
+  a: Actor,
+  teamId: string,
+): Promise<((siteId: string) => boolean) | null> {
+  if (a.isAdmin) return () => true;
+  const team = await teamById(env, teamId);
+  if (team?.ownerUserId === a.user.id) return () => true;
+  const membership = await teamMembershipAccess(env, teamId, a.user.id);
+  if (!membership) return null;
+  const role = toTeamRole(membership.role);
+  return (siteId) =>
+    role === "owner" ||
+    role === "admin" ||
+    canAccessMemberSite(membership.siteIds, siteId);
+}
 export async function canReadSite(
   env: Env,
   a: Actor,
@@ -138,13 +169,7 @@ export async function canReadSite(
   const teamId = await siteTeam(env, siteId);
   if (!teamId) return false;
   if (a.isAdmin) return true;
-  const team = await teamById(env, teamId);
-  if (team?.ownerUserId === a.user.id) return true;
-  const membership = await teamMembershipAccess(env, teamId, a.user.id);
-  if (!membership) return false;
-  const role = toTeamRole(membership.role);
-  if (role === "owner" || role === "admin") return true;
-  return canAccessMemberSite(membership.siteIds, siteId);
+  return (await readableSitesOf(env, a, teamId))?.(siteId) ?? false;
 }
 export async function canManageSite(
   env: Env,

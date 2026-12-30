@@ -1,5 +1,6 @@
 import "@tanstack/react-start/server-only";
 
+import { recordNotFound } from "@/lib/edge/analytics/application/errors";
 import {
   analyticsFilterRegistry,
   effectiveScopeForPagination,
@@ -97,6 +98,10 @@ async function resolveJourneyListAnalysis(
     );
     if (!goal) throw new Error("resource-not-found");
     return { type: "goal", filter: parseGoalFilter(goal) };
+  }
+  if (context.type === "path") {
+    if (entity !== "session") throw new Error("analysis_entity_scope_mismatch");
+    return context;
   }
 
   const funnel = await queryFunnelDefinition(
@@ -423,7 +428,7 @@ async function assertJourneyTargetInWindow(
       input.window,
     ))
   ) {
-    throw new Error("resource-not-found");
+    throw recordNotFound(target.type);
   }
 }
 

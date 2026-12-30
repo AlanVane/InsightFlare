@@ -1,0 +1,184 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  acceptsCanvasCardBatchStream,
+  CANVAS_CARD_BATCH_LIMIT,
+  CANVAS_CARD_BATCH_STREAM_TYPE,
+  type CanvasCardBatchStreamLine,
+  canvasSavedCardBatchRequest,
+  canvasSavedCardRequest,
+  createCanvasCardBatchStreamDecoder,
+  encodeCanvasCardBatchStreamLine,
+  parseCanvasCardBatchIds,
+} from "@/lib/custom-dashboards/contract/canvas-http";
+import { parseCanvasCardSelection } from "@/lib/custom-dashboards/contract/resource-v2";
+import { previousComparisonWindow } from "@/lib/dashboard/comparison-query";
+
+describe("authorized Canvas comparison wire", () => {
+  it("accepts only bounded distinct saved-card IDs, with one canonical read selection", () => {
+    const selection = {
+      comparison: "off",
+      filterDsl: 'page.path eq "/ref?kind=a&source=dashboard"',
+      interval: "day",
+    } as const;
+    const path = canvasSavedCardBatchRequest(
+      "a/b",
+      ["left", "right"],
+      selection,
+    );
+    const parsed = new URL(path, "https://app.test");
+    expect(parsed.pathname).toBe("/api/private/dashboards/a%2Fb");
+    expect(parseCanvasCardBatchIds(parsed.searchParams)).toEqual([
+      "left",
+      "right",
+    ]);
+    expect(parseCanvasCardSelection(parsed.searchParams)).toEqual(selection);
+    for (const search of [
+      "configVersion=2&view=data-batch",
+      "configVersion=2&view=data-batch&cardId=./a",
+      "configVersion=2&view=data-batch&cardId=a&cardId=a",
+      "configVersion=2&view=data",
+      "configVersion=1&view=data-batch&cardId=a",
+      parsed.search + "&configVersion=2",
+      parsed.search + "&view=data-batch",
+      parsed.search +
+        Array.from(
+          { length: CANVAS_CARD_BATCH_LIMIT },
+          (_, i) => "&cardId=next-" + i,
+        ).join(""),
+    ]) {
+      expect(parseCanvasCardBatchIds(new URLSearchParams(search))).toBeNull();
+    }
+  });
+
+  it("keeps an unset header reference out of the prefetch identity", () => {
+    expect(
+      canvasSavedCardRequest("a/b", "card", {
+        comparison: "previous",
+        filterDsl: "",
+      }),
+    ).toEqual({
+      path: "/api/private/dashboards/a%2Fb",
+      params: {
+        configVersion: "2",
+        view: "data",
+        cardId: "card",
+        comparison: "previous",
+        filterDsl: "",
+      },
+    });
+  });
+
+  it("preserves the canonical alternate filter as distinct request identity without client reference timestamps", () => {
+    const base = {
+      comparison: "off",
+      filterDsl: 'geo.country eq "US"',
+    } as const;
+    const filterDsl = 'page.path eq "/ref?kind=a&source=dashboard"';
+    const withReference = canvasSavedCardRequest("abc", "card", {
+      ...base,
+      reference: { mode: "same", filterDsl },
+    });
+    expect(JSON.parse(withReference.params.reference!)).toEqual({
+      mode: "same",
+      filterDsl,
+    });
+    expect(withReference.params.filterDsl).toBe(base.filterDsl);
+    expect(
+      canvasSavedCardRequest("abc", "card", {
+        ...base,
+        reference: { mode: "previous" },
+      }).params.reference,
+    ).toBe('{"mode":"previous"}');
+  });
+
+  it("carries the selected grain in the saved read identity and rejects malformed or duplicate values", () => {
+    const minute = canvasSavedCardRequest("abc", "card", {
+      interval: "minute",
+    });
+    const hour = canvasSavedCardRequest("abc", "card", { interval: "hour" });
+    expect(minute.params).not.toEqual(hour.params);
+    expect(
+      parseCanvasCardSelection(new URLSearchParams(minute.params))?.interval,
+    ).toBe("minute");
+    expect(
+      parseCanvasCardSelection(
+        new URLSearchParams("interval=day&interval=month"),
+      ),
+    ).toBeNull();
+    expect(
+      parseCanvasCardSelection(new URLSearchParams("interval=decade")),
+    ).toBeNull();
+  });
+
+  it("uses the half-open explicit previous-window boundary", () => {
+    expect(
+      previousComparisonWindow({
+        preset: "custom",
+        from: 10_000,
+        to: 11_000,
+        interval: "minute",
+        timeZone: "UTC",
+      }),
+    ).toEqual({
+      preset: "custom",
+      from: 9_000,
+      to: 10_000,
+      interval: "minute",
+      timeZone: "UTC",
+    });
+  });
+});
+
+describe("progressive Canvas card batch wire", () => {
+  it("negotiates the NDJSON media type only when explicitly listed", () => {
+    expect(CANVAS_CARD_BATCH_STREAM_TYPE).toBe("application/x-ndjson");
+    expect(acceptsCanvasCardBatchStream(null)).toBe(false);
+    expect(acceptsCanvasCardBatchStream("*/*")).toBe(false);
+    expect(acceptsCanvasCardBatchStream("application/json")).toBe(false);
+    expect(
+      acceptsCanvasCardBatchStream(
+        "application/json;q=0.9, Application/X-NDJSON ; q=1",
+      ),
+    ).toBe(true);
+    expect(
+      acceptsCanvasCardBatchStream("application/x-ndjson; charset=utf-8"),
+    ).toBe(true);
+  });
+
+  it("round-trips items and terminal lines across arbitrary chunk boundaries", () => {
+    const lines: CanvasCardBatchStreamLine<{ value: string }>[] = [
+      { cardId: "fast", data: { value: "\u5feb \n multi-line" } },
+      { cardId: "gone", error: { status: 404, code: "dashboard_not_found" } },
+      { done: true },
+    ];
+    const wire = lines.map(encodeCanvasCardBatchStreamLine).join("");
+    expect(wire.split("\n")).toHaveLength(4);
+    for (let size = 1; size <= wire.length; size += 7) {
+      const decoder = createCanvasCardBatchStreamDecoder<{ value: string }>();
+      const decoded: unknown[] = [];
+      for (let at = 0; at < wire.length; at += size)
+        decoded.push(...decoder.push(wire.slice(at, at + size)));
+      decoded.push(...decoder.end());
+      expect(decoded).toEqual(lines);
+    }
+    const failed = createCanvasCardBatchStreamDecoder();
+    expect(failed.push('\n  \n{"done":true,"error"')).toEqual([]);
+    expect(failed.push(':{"status":500,"code":"request_failed"}}\r\n')).toEqual(
+      [{ done: true, error: { status: 500, code: "request_failed" } }],
+    );
+    // A final line without a newline is still delivered at the end.
+    expect(failed.push('{"done":true}')).toEqual([]);
+    expect(failed.end()).toEqual([{ done: true }]);
+    expect(failed.end()).toEqual([]);
+  });
+
+  it.each(['{"cardId":', "5", "null", "[]", '{"done":false}', '{"cardId":1}'])(
+    "rejects a malformed stream line (%s)",
+    (line) => {
+      expect(() =>
+        createCanvasCardBatchStreamDecoder().push(line + "\n"),
+      ).toThrow(SyntaxError);
+    },
+  );
+});

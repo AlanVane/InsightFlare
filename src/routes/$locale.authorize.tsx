@@ -132,7 +132,11 @@ function Page() {
     }
   }
   return (
-    <main className="grid min-h-svh place-items-center p-4">
+    <main
+      id="main-content"
+      tabIndex={-1}
+      className="grid min-h-svh place-items-center p-4 outline-none"
+    >
       <AutoResizer className="w-full max-w-lg" initial={false} duration={0.24}>
         <Card className="w-full">
           <CardHeader className="space-y-2">
@@ -140,9 +144,14 @@ function Page() {
               {messages.appName}
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <CardTitle className="inline-flex items-center gap-2 text-xl">
-                <RiShieldCheckLine className="size-5" />
-                {t.consentTitle}
+              <CardTitle
+                asChild
+                className="inline-flex items-center gap-2 text-xl"
+              >
+                <h1>
+                  <RiShieldCheckLine aria-hidden="true" className="size-5" />
+                  {t.consentTitle}
+                </h1>
               </CardTitle>
               <AuthPageActions
                 locale={locale}

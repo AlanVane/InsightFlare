@@ -21,6 +21,7 @@ interface TabbedScrollMaskCardProps<T extends string = string> {
   tabsListClassName?: string;
   tabTriggerClassName?: string;
   viewportClassName?: string;
+  scrollAxis?: "vertical" | "both";
 }
 export function TabbedScrollMaskCard<T extends string = string>({
   value,
@@ -34,6 +35,7 @@ export function TabbedScrollMaskCard<T extends string = string>({
   tabsListClassName,
   tabTriggerClassName,
   viewportClassName,
+  scrollAxis,
 }: TabbedScrollMaskCardProps<T>) {
   return (
     <Card className={cn("gap-0 py-0 overflow-hidden", className)}>
@@ -49,6 +51,8 @@ export function TabbedScrollMaskCard<T extends string = string>({
                 axis="horizontal"
                 className="min-w-0 flex-1"
                 contentClassName="w-max min-w-full"
+                showEdgeMasks
+                maskClassName="from-card via-card/80 to-transparent"
                 syncKey={value}
               >
                 <TabsList
@@ -81,8 +85,14 @@ export function TabbedScrollMaskCard<T extends string = string>({
       )}
 
       <VerticalScrollMask
-        className={cn("max-h-[60vh]", viewportClassName)}
-        contentClassName="pt-1.5"
+        axis={scrollAxis}
+        // A pinned header needs the gap outside the scroller, or it first moves by it.
+        className={cn(
+          "max-h-[60vh]",
+          scrollAxis === "both" && "mt-1.5",
+          viewportClassName,
+        )}
+        contentClassName={scrollAxis === "both" ? undefined : "pt-1.5"}
         syncKey={syncKey}
         maskClassName="from-card via-card/80 to-transparent"
       >

@@ -15,11 +15,11 @@ import {
   buildDemoComparisonRows,
   resolveDemoComparison,
 } from "@/lib/demo/realtime/comparison";
-import { demoBadRequest } from "@/lib/demo/realtime/envelope";
 import { demoEventIdentityRows } from "@/lib/demo/realtime/events-context";
 import {
   createDemoSiteEventFacts,
   type DemoCustomEventFact,
+  demoEventLinked,
 } from "@/lib/demo/realtime/events-facts";
 import {
   collectDemoEventFields,
@@ -68,7 +68,7 @@ import {
   eventTargetIsSystem,
   eventTargetName,
 } from "@/lib/edge/analytics/contract/event-identity";
-import { currencyExponent, isRevenueCurrency } from "@/lib/events/currencies";
+import { buildEventOrder } from "@/lib/revenue/order";
 export function generateDemoEventsSummary(
   siteId: string,
   params: Record<string, string | number>,
@@ -90,6 +90,7 @@ export function generateDemoEventsSummary(
       (event) => eventIdentity(event.eventName, Boolean(event.system)).eventKey,
     ),
   );
+  const eventCount = Math.round(events.length * dataset.viewWeight);
   const sessionCount = Math.max(
     0,
     Math.round(weightedSessionCount(dataset, sessions)),
@@ -98,14 +99,14 @@ export function generateDemoEventsSummary(
   return {
     ok: true,
     summary: {
-      events: events.length,
+      events: eventCount,
       eventTypes: eventNames.size,
       sessions: sessionCount,
       visitors: Math.max(
         0,
         Math.round(weightedVisitorCount(dataset, visitors)),
       ),
-      avgEventsPerSession: sessionCount > 0 ? events.length / sessionCount : 0,
+      avgEventsPerSession: sessionCount > 0 ? eventCount / sessionCount : 0,
     },
     cards: demoEventSummaryCards(dataset, events, 100),
   };
@@ -247,7 +248,7 @@ export function generateDemoEventsTrend(
       key: DEMO_SHARE_TREND_OTHER_KEY,
       eventName: DEMO_SHARE_TREND_OTHER_LABEL,
       label: DEMO_SHARE_TREND_OTHER_LABEL,
-      events: otherEvents.length,
+      events: Math.round(otherEvents.length * dataset.viewWeight),
       sessions: Math.max(
         0,
         Math.round(weightedSessionCount(dataset, otherSessions)),
@@ -278,7 +279,15 @@ export function generateDemoEventsTrend(
     const point = data[bucket];
     if (!point) continue;
     point.eventsBySeries[key] = Number(point.eventsBySeries[key] ?? 0) + 1;
-    point.totalEvents += 1;
+  }
+  // Use the same visit weights as the event totals, preserving the sum of
+  // the displayed series within each bucket.
+  for (const point of data) {
+    for (const [key, count] of Object.entries(point.eventsBySeries)) {
+      const events = Math.round(count * dataset.viewWeight);
+      point.eventsBySeries[key] = events;
+      point.totalEvents += events;
+    }
   }
 
   return {
@@ -386,6 +395,7 @@ export function generateDemoEventTypeDetail(
     bucket.events += dataset.viewWeight;
     bucket.visitors.add(event.visit.visitorId);
   }
+  const eventCount = Math.round(events.length * dataset.viewWeight);
   const sessionCount = Math.max(
     0,
     Math.round(weightedSessionCount(dataset, sessions)),
@@ -395,14 +405,14 @@ export function generateDemoEventTypeDetail(
     ok: true,
     eventName,
     summary: {
-      events: events.length,
+      events: eventCount,
       eventTypes: eventName ? 1 : 0,
       sessions: sessionCount,
       visitors: Math.max(
         0,
         Math.round(weightedVisitorCount(dataset, visitors)),
       ),
-      avgEventsPerSession: sessionCount > 0 ? events.length / sessionCount : 0,
+      avgEventsPerSession: sessionCount > 0 ? eventCount / sessionCount : 0,
       shareOfAllEvents:
         allEvents.length > 0 ? events.length / allEvents.length : 0,
     },
@@ -601,6 +611,18 @@ export function generateDemoEventTypeFieldValues(
     data: demoPage(rows, params, binding, 25, 100),
   };
 }
+/** The context of an event whose visit is unknown. */
+const withoutDemoVisit = (context: Record<string, unknown>) => ({
+  ...Object.fromEntries(
+    Object.entries(context).map(([key, value]) => [
+      key,
+      typeof value === "string" ? "" : null,
+    ]),
+  ),
+  isEU: undefined,
+  performance: { ttfb: null, fcp: null, lcp: null, cls: null, inp: null },
+});
+
 export function generateDemoEventRecordDetail(
   siteId: string,
   params: Record<string, string | number>,
@@ -613,6 +635,20 @@ export function generateDemoEventRecordDetail(
     (item) => item.eventId === eventId,
   );
   if (!event) return { ok: true, data: null };
+  const order = event.system
+    ? buildEventOrder(
+        String(event.properties?.orderId),
+        createDemoSiteEventFacts(siteId, [event.visit], -Infinity, Infinity)
+          .filter((item) => item.system)
+          .map((item) => ({
+            eventId: item.eventId,
+            fact: item.eventName === "@refund" ? "refund" : "purchase",
+            occurredAt: item.occurredAt,
+            receivedAt: item.receivedAt,
+            properties: item.properties ?? {},
+          })),
+      )
+    : undefined;
   const record = demoEventRecordFromFact(event);
   const queryString =
     [
@@ -639,90 +675,92 @@ export function generateDemoEventRecordDetail(
     cls: Number((0.02 + (event.visit.durationMs % 17) / 1000).toFixed(3)),
     inp: Math.max(35, Math.round(110 + event.visit.durationMs * 0.01)),
   };
+  const context = {
+    visitId: record.visitId,
+    sessionId: record.sessionId,
+    visitorId: record.visitorId,
+    userId: event.visit.userId ?? "",
+    userName: event.visit.userName ?? "",
+    pathname: record.pathname,
+    queryString,
+    hash: "",
+    title: record.title,
+    hostname: record.hostname,
+    referrerUrl: event.visit.referrerUrl,
+    referrerHost: record.referrerHost,
+    utmSource: event.visit.utmSource ?? "",
+    utmMedium: event.visit.utmMedium ?? "",
+    utmCampaign: event.visit.utmCampaign ?? "",
+    utmTerm: "",
+    utmContent: "",
+    isEU: new Set([
+      "AT",
+      "BE",
+      "BG",
+      "HR",
+      "CY",
+      "CZ",
+      "DE",
+      "DK",
+      "EE",
+      "ES",
+      "FI",
+      "FR",
+      "GR",
+      "HU",
+      "IE",
+      "IT",
+      "LT",
+      "LU",
+      "LV",
+      "MT",
+      "NL",
+      "PL",
+      "PT",
+      "RO",
+      "SE",
+      "SI",
+      "SK",
+    ]).has(event.visit.country.trim().toUpperCase()),
+    country: record.country,
+    region: record.region,
+    regionCode: event.visit.regionCode,
+    city: event.visit.city,
+    continent: event.visit.continent,
+    latitude: event.visit.latitude,
+    longitude: event.visit.longitude,
+    postalCode: `${event.visit.country}-${event.visit.regionCode || "global"}`,
+    metroCode: `${event.visit.country}-${event.visit.regionCode || "global"}`,
+    timezone: event.visit.timezone,
+    organization: event.visit.organization,
+    browser: record.browser,
+    browserVersion: record.browserVersion,
+    os: record.os,
+    osVersion: record.osVersion,
+    deviceType: record.deviceType,
+    userAgent: `Mozilla/5.0 (${record.os}; ${record.deviceType}) AppleWebKit/537.36 ${record.browser}/${record.browserVersion}`,
+    language: event.visit.language,
+    screenWidth: Number.isFinite(screenWidth) ? screenWidth : null,
+    screenHeight: Number.isFinite(screenHeight) ? screenHeight : null,
+    status: "completed",
+    startedAt: event.visit.startedAt,
+    previousVisitId: "",
+    previousVisitStartedAt: null,
+    lastActivityAt: event.visit.startedAt + event.visit.durationMs,
+    endedAt: event.visit.startedAt + event.visit.durationMs,
+    finalizedAt: endedAt + 80,
+    durationMs: event.visit.durationMs,
+    durationSource: "mock",
+    exitReason: "navigation",
+    performance,
+  };
   return {
     ok: true,
     data: {
       event: { ...record, eventKind: "custom_event" },
-      context: {
-        visitId: record.visitId,
-        sessionId: record.sessionId,
-        visitorId: record.visitorId,
-        userId: event.visit.userId ?? "",
-        userName: event.visit.userName ?? "",
-        pathname: record.pathname,
-        queryString,
-        hash: "",
-        title: record.title,
-        hostname: record.hostname,
-        referrerUrl: event.visit.referrerUrl,
-        referrerHost: record.referrerHost,
-        utmSource: event.visit.utmSource ?? "",
-        utmMedium: event.visit.utmMedium ?? "",
-        utmCampaign: event.visit.utmCampaign ?? "",
-        utmTerm: "",
-        utmContent: "",
-        isEU: new Set([
-          "AT",
-          "BE",
-          "BG",
-          "HR",
-          "CY",
-          "CZ",
-          "DE",
-          "DK",
-          "EE",
-          "ES",
-          "FI",
-          "FR",
-          "GR",
-          "HU",
-          "IE",
-          "IT",
-          "LT",
-          "LU",
-          "LV",
-          "MT",
-          "NL",
-          "PL",
-          "PT",
-          "RO",
-          "SE",
-          "SI",
-          "SK",
-        ]).has(event.visit.country.trim().toUpperCase()),
-        country: record.country,
-        region: record.region,
-        regionCode: event.visit.regionCode,
-        city: event.visit.city,
-        continent: event.visit.continent,
-        latitude: event.visit.latitude,
-        longitude: event.visit.longitude,
-        postalCode: `${event.visit.country}-${event.visit.regionCode || "global"}`,
-        metroCode: `${event.visit.country}-${event.visit.regionCode || "global"}`,
-        timezone: event.visit.timezone,
-        organization: event.visit.organization,
-        browser: record.browser,
-        browserVersion: record.browserVersion,
-        os: record.os,
-        osVersion: record.osVersion,
-        deviceType: record.deviceType,
-        userAgent: `Mozilla/5.0 (${record.os}; ${record.deviceType}) AppleWebKit/537.36 ${record.browser}/${record.browserVersion}`,
-        language: event.visit.language,
-        screenWidth: Number.isFinite(screenWidth) ? screenWidth : null,
-        screenHeight: Number.isFinite(screenHeight) ? screenHeight : null,
-        status: "completed",
-        startedAt: event.visit.startedAt,
-        previousVisitId: "",
-        previousVisitStartedAt: null,
-        lastActivityAt: event.visit.startedAt + event.visit.durationMs,
-        endedAt: event.visit.startedAt + event.visit.durationMs,
-        finalizedAt: endedAt + 80,
-        durationMs: event.visit.durationMs,
-        durationSource: "mock",
-        exitReason: "navigation",
-        performance,
-      },
+      context: demoEventLinked(event) ? context : withoutDemoVisit(context),
       eventData: demoEventRecordPayload(event),
+      ...(order ? { order } : {}),
     },
   };
 }
@@ -786,80 +824,5 @@ export function generateDemoEventTypes(
       20,
       200,
     ),
-  };
-}
-
-export function generateDemoRevenueSummary(
-  siteId: string,
-  params: Record<string, string | number>,
-) {
-  const now = Date.now();
-  const from = Number(params.from ?? now - 86400000),
-    to = Number(params.to ?? now);
-  if (!Number.isFinite(from) || !Number.isFinite(to) || from < 0 || to <= from)
-    return demoBadRequest("Invalid time window");
-  const currency = params.currency;
-  if (currency !== undefined && !isRevenueCurrency(currency))
-    return demoBadRequest("Invalid currency");
-  if (parseDemoFilters(params).filterDocument?.root)
-    return demoBadRequest("Filters are not supported for revenue");
-  const dataset = buildDemoFactDataset(siteId, from, to);
-  const facts = createDemoSiteEventFacts(
-    siteId,
-    dataset.visits,
-    from,
-    to,
-  ).filter((event) => event.system);
-  const rows = new Map<
-    string,
-    { gross: bigint; refunds: bigint; orders: number; refundCount: number }
-  >();
-  for (const event of facts) {
-    const code = String(event.properties?.currency);
-    if (currency !== undefined && code !== currency) continue;
-    const amount = BigInt(Number(event.properties?.amountMinor));
-    const row = rows.get(code) ?? {
-      gross: 0n,
-      refunds: 0n,
-      orders: 0,
-      refundCount: 0,
-    };
-    if (event.eventName === "@purchase") {
-      row.gross += amount;
-      row.orders++;
-    } else {
-      row.refunds += amount;
-      row.refundCount++;
-    }
-    rows.set(code, row);
-  }
-  return {
-    ok: true,
-    data: {
-      currencies: [...rows]
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([code, row]) => ({
-          currency: code,
-          exponent: currencyExponent(code),
-          grossMinor: row.gross.toString(),
-          refundsMinor: row.refunds.toString(),
-          netMinor: (row.gross - row.refunds).toString(),
-          orders: row.orders,
-          refunds: row.refundCount,
-          averageOrderValueMinor: row.orders
-            ? (
-                (row.gross * 2n + BigInt(row.orders)) /
-                (2n * BigInt(row.orders))
-              ).toString()
-            : null,
-          refundRateSameWindow:
-            row.gross > 0n ? Number(row.refunds) / Number(row.gross) : null,
-        })),
-      diagnostics: {
-        unmatchedRefunds: 0,
-        currencyMismatchedRefunds: 0,
-        overRefundedOrders: 0,
-      },
-    },
   };
 }

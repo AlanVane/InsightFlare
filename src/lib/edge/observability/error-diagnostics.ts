@@ -79,27 +79,83 @@ const MESSAGE_RULES = [
     "Database constraint violation",
     /constraint failed|unique constraint|not null constraint/i,
   ],
+  // A statement that D1 never accepts, unlike the limits on load below.
+  ["Too many terms in compound SELECT", /too many terms in compound select/i],
+  ["Too many SQL variables", /too many sql variables/i],
+  [
+    "SQL statement too large or complex",
+    /expression tree is too large|parser stack overflow|pattern too complex|statement too long|too many columns|too many terms in|tables in a join|too many arguments on function/i,
+  ],
+  ["Database overloaded", /d1 db is overloaded/i],
+  ["Database CPU limit exceeded", /exceeded its cpu time limit/i],
+  ["Database memory limit exceeded", /exceeded its memory limit/i],
   ["Operation timed out", /timed?\s*out|timeout|deadline exceeded/i],
   [
     "Resource limit exceeded",
-    /resource limit|too many sql variables|too many terms in compound select|too many requests|quota exceeded|database is full/i,
+    /resource limit|too many requests|quota exceeded|database is full|exceeded d1's|exceeded maximum db size|maximum response size/i,
   ],
+  ["Database reset", /d1 db reset|caused object to be reset/i],
   [
     "Database busy or locked",
     /database is (?:busy|locked)|sqlite_busy|sqlite_locked/i,
   ],
   [
     "Connection or network failure",
-    /network error|fetch failed|connection (?:reset|refused)|socket disconnected/i,
+    /network error|fetch failed|connection (?:reset|refused)|socket disconnected|network connection lost|replica disconnected|cannot resolve d1 db|client disconnected/i,
   ],
   [
     "Invalid property access",
     /cannot read properties of|cannot set properties of/i,
   ],
+  ["Malformed JSON in SQL", /malformed json|bad json path/i],
+  ["Integer overflow", /integer overflow/i],
+  ["Database value too large", /string or blob too big/i],
+  ["Database type mismatch", /datatype mismatch|d1_type_error/i],
+  ["Ambiguous database column", /ambiguous column name/i],
+  [
+    "Invalid SQL function call",
+    /no such function|misuse of (?:aggregate|window)|wrong number of arguments/i,
+  ],
+  [
+    "Database storage failure",
+    /disk i\/o error|database disk image is malformed/i,
+  ],
   ["Operation aborted", /abort(?:ed|error)/i],
   ["SQL syntax error", /sql syntax|syntax error|parse error/i],
 ] as const;
-const MESSAGES = MESSAGE_RULES.map(([message]) => message);
+// Primary result codes of SQLite, for messages that no rule knows.
+const SQLITE_CODES = [
+  "SQLITE_ERROR",
+  "SQLITE_INTERNAL",
+  "SQLITE_PERM",
+  "SQLITE_ABORT",
+  "SQLITE_BUSY",
+  "SQLITE_LOCKED",
+  "SQLITE_NOMEM",
+  "SQLITE_READONLY",
+  "SQLITE_INTERRUPT",
+  "SQLITE_IOERR",
+  "SQLITE_CORRUPT",
+  "SQLITE_NOTFOUND",
+  "SQLITE_FULL",
+  "SQLITE_CANTOPEN",
+  "SQLITE_PROTOCOL",
+  "SQLITE_SCHEMA",
+  "SQLITE_TOOBIG",
+  "SQLITE_CONSTRAINT",
+  "SQLITE_MISMATCH",
+  "SQLITE_MISUSE",
+  "SQLITE_NOLFS",
+  "SQLITE_AUTH",
+  "SQLITE_RANGE",
+  "SQLITE_NOTADB",
+] as const;
+const UNRECOGNIZED_DATABASE_ERROR = "Unrecognized database error";
+const MESSAGES = [
+  ...MESSAGE_RULES.map(([message]) => message),
+  ...SQLITE_CODES,
+  UNRECOGNIZED_DATABASE_ERROR,
+] as const;
 
 // Fixed code-owned paths. No arbitrary function name, URL or path prefix.
 const FILES = [
@@ -163,6 +219,20 @@ const READER_CODES = [
   "reader_decryption_failed",
   "invalid_query_result",
 ] as const;
+
+/** Every word that a diagnostic can contain, to check that receivers accept it. */
+export const ERROR_DIAGNOSTIC_VOCABULARY = {
+  names: NAMES,
+  codes: CODES,
+  operations: OPERATIONS,
+  categories: CATEGORIES,
+  messages: MESSAGES,
+  files: FILES,
+  views: VIEWS,
+  statements: STATEMENTS,
+  reasons: REASONS,
+  readerCodes: READER_CODES,
+} as const;
 
 function allowed<T extends string>(
   values: readonly T[],
@@ -262,7 +332,9 @@ function messageTemplate(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const bounded = value.slice(0, 4096);
   return (
-    MESSAGE_RULES.find(([, pattern]) => pattern.test(bounded))?.[0] ?? null
+    MESSAGE_RULES.find(([, pattern]) => pattern.test(bounded))?.[0] ??
+    // Extended codes such as SQLITE_IOERR_READ count as their primary code.
+    allowed(SQLITE_CODES, /\bSQLITE_[A-Z]+/.exec(bounded)?.[0])
   );
 }
 function parseStack(value: unknown): SafeErrorFrame[] {
@@ -319,17 +391,22 @@ export function captureErrorDiagnostic(
   data: Record<string, unknown> = {},
 ): SafeErrorDiagnostic {
   const code = allowed(CODES, signal?.code) ?? "unclassified_logged_error";
+  const causes = [data.errorCause, data.errorCause2, data.errorCause3]
+    .map(messageTemplate)
+    .filter((item): item is string => item !== null);
   const error = {
     category: allowed(CATEGORIES, signal?.category) ?? "unknown",
     code,
     operation: allowed(OPERATIONS, signal?.operation),
     name: allowed(NAMES, data.errorName) ?? "Unknown",
-    message: messageTemplate(data.errorMessage),
+    message:
+      messageTemplate(data.errorMessage) ??
+      (code === "d1_operation_failed" && !causes.length
+        ? UNRECOGNIZED_DATABASE_ERROR
+        : null),
     messageRedacted: true as const,
     stack: parseStack(data.errorStack),
-    causes: [data.errorCause, data.errorCause2, data.errorCause3]
-      .map(messageTemplate)
-      .filter((item): item is string => item !== null),
+    causes,
     context: safeContext(code, data),
   };
   return { ...error, fingerprint: fingerprint(error), count: 1 };

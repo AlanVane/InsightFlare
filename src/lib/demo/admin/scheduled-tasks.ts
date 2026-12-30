@@ -1,6 +1,9 @@
 import { fnv1a, mulberry32, sInt } from "@/lib/demo/generators/utils";
 import { demoPage } from "@/lib/demo/realtime/pagination";
-import { SCHEDULED_TASKS } from "@/lib/edge/scheduled-tasks/registry";
+import {
+  getScheduledTaskDefinition,
+  SCHEDULED_TASKS,
+} from "@/lib/edge/scheduled-tasks/registry";
 import {
   DEFAULT_RETENTION_CONFIG,
   normalizeRetentionConfig,
@@ -12,6 +15,7 @@ import {
   resolveTaskSchedule,
 } from "@/lib/scheduled-task-schedule";
 import {
+  type ScheduledTaskDefinitionInfo,
   type ScheduledTaskRun,
   type ScheduledTaskRunGroup,
   type ScheduledTaskRunLog,
@@ -21,10 +25,42 @@ import {
 } from "@/lib/scheduled-tasks";
 
 import { DAY_MS } from "./users";
-const DEMO_SCHEDULED_TASK_DEFINITIONS = SCHEDULED_TASKS;
+const DEMO_SCHEDULED_TASK_DEFINITIONS: readonly ScheduledTaskDefinitionInfo[] =
+  SCHEDULED_TASKS;
 let demoScheduledTaskRetention = { ...DEFAULT_RETENTION_CONFIG };
 const demoScheduledTaskEnabled = new Map<string, boolean>();
 const demoDailyTimes = new Map<string, string>();
+const DEMO_MANUAL_RUN_MS = 6_000;
+/** Newest last. */
+const demoManualRuns: Array<{
+  taskKey: string;
+  startedAt: number;
+  stoppedAt?: number;
+}> = [];
+/** Null when the task does not support the action or is in the wrong state. */
+export function controlDemoScheduledTask(
+  taskKey: unknown,
+  action: unknown,
+): true | null {
+  const task = getScheduledTaskDefinition(String(taskKey));
+  if (!task) return null;
+  const now = Date.now();
+  const active = demoManualRuns.find(
+    (run) =>
+      run.taskKey === task.key &&
+      run.stoppedAt === undefined &&
+      now < run.startedAt + DEMO_MANUAL_RUN_MS,
+  );
+  if (action === "run" && task.manualRun && !active) {
+    demoManualRuns.push({ taskKey: task.key, startedAt: now });
+    return true;
+  }
+  if (action === "stop" && task.stoppable && active) {
+    active.stoppedAt = now;
+    return true;
+  }
+  return null;
+}
 export function updateDemoScheduledTasks(input: {
   taskKey?: unknown;
   enabled?: unknown;
@@ -133,6 +169,36 @@ function demoScheduledRuns(now: number): ScheduledTaskRun[] {
     });
   };
 
+  for (const [index, manual] of demoManualRuns.entries()) {
+    const finishedAt =
+      manual.stoppedAt ?? manual.startedAt + DEMO_MANUAL_RUN_MS;
+    const running = now < finishedAt;
+    runs.push({
+      id: `demo-manual-run-${index}`,
+      invocationId: `demo-manual-invocation-${index}`,
+      taskKey: manual.taskKey,
+      taskName: getScheduledTaskDefinition(manual.taskKey)!.name,
+      triggerType: "manual",
+      status: running
+        ? "running"
+        : manual.stoppedAt === undefined
+          ? "success"
+          : "partial",
+      scheduledAt: null,
+      startedAt: manual.startedAt,
+      finishedAt: running ? null : finishedAt,
+      durationMs: running ? null : finishedAt - manual.startedAt,
+      scopeType: "system",
+      scopeId: null,
+      summary: manual.stoppedAt === undefined ? {} : { stopped: "requested" },
+      errorName: null,
+      errorMessage: null,
+      workerVersion: "demo",
+      createdAt: manual.startedAt,
+      expiresAt: manual.startedAt + retentionMs,
+    });
+  }
+
   for (let index = 0; index < DEMO_SCHEDULED_TICKS; index += 1) {
     const scheduledAt = latestTick - index * DEMO_SCHEDULED_TICK_MS;
     const tickOffset = sInt(
@@ -187,6 +253,29 @@ function demoScheduledRuns(now: number): ScheduledTaskRun[] {
         durationMs: eventDuration,
         maxCallMs: steps ? Math.ceil(eventDuration / steps) : 0,
         budgetExhausted: Number(steps === 8),
+      },
+    });
+    const insights = DEMO_SCHEDULED_TASK_DEFINITIONS.find(
+      (task) => task.key === "site_insights",
+    )!;
+    const insightRng = mulberry32(fnv1a(`insight-run:${index}`));
+    // Sites are analyzed in the early morning.
+    const analyzed =
+      new Date(scheduledAt).getUTCHours() < 6 ? sInt(insightRng, 0, 3) : 0;
+    pushRun({
+      definition: insights,
+      index,
+      scheduledAt,
+      startedAt: scheduledAt + tickOffset + 1_000,
+      status: analyzed ? "success" : "skipped",
+      durationMs: analyzed ? analyzed * sInt(insightRng, 400, 900) : 3,
+      summary: {
+        sitesProcessed: analyzed,
+        days: analyzed,
+        changes: analyzed ? sInt(insightRng, 0, 2) : 0,
+        failed: 0,
+        waiting: 0,
+        historyRows: 0,
       },
     });
     const notification = DEMO_SCHEDULED_TASK_DEFINITIONS.find(
@@ -291,7 +380,7 @@ function demoScheduledRuns(now: number): ScheduledTaskRun[] {
       });
     }
   }
-  return runs;
+  return runs.sort((left, right) => right.startedAt - left.startedAt);
 }
 function demoScheduledLogs(run: ScheduledTaskRun): ScheduledTaskRunLog[] {
   if (run.status === "skipped") return [];
@@ -336,7 +425,9 @@ function demoScheduledLogs(run: ScheduledTaskRun): ScheduledTaskRunLog[] {
             ? "database_maintenance_finish"
             : run.taskKey === "event_hourly_rollup"
               ? "event_aggregation_completed"
-              : "aggregation_candidates",
+              : run.taskKey === "site_insights"
+                ? "sites_analyzed"
+                : "aggregation_candidates",
       message:
         run.taskKey === "notification_tick"
           ? "Loaded due notification rules"
@@ -344,7 +435,9 @@ function demoScheduledLogs(run: ScheduledTaskRun): ScheduledTaskRunLog[] {
             ? "Database maintenance finished"
             : run.taskKey === "event_hourly_rollup"
               ? "Event hourly aggregation completed"
-              : "Aggregation candidates loaded",
+              : run.taskKey === "site_insights"
+                ? "Sites analyzed"
+                : "Aggregation candidates loaded",
       data:
         run.taskKey === "notification_tick"
           ? { count: summary.rulesScanned ?? 0 }
@@ -354,7 +447,8 @@ function demoScheduledLogs(run: ScheduledTaskRun): ScheduledTaskRunLog[] {
                 runsDeleted: summary.runsDeleted,
                 notificationsDeleted: summary.notificationsDeleted,
               }
-            : run.taskKey === "event_hourly_rollup"
+            : run.taskKey === "event_hourly_rollup" ||
+                run.taskKey === "site_insights"
               ? run.summary
               : {
                   candidateSites: summary.candidateSites ?? 0,
@@ -364,7 +458,11 @@ function demoScheduledLogs(run: ScheduledTaskRun): ScheduledTaskRunLog[] {
       createdAt: base + 120,
     },
   ];
-  if (run.status === "partial" || run.status === "failed") {
+  if (run.finishedAt === null) return rows.slice(0, 1);
+  if (
+    run.status === "failed" ||
+    (run.status === "partial" && run.summary.stopped === undefined)
+  ) {
     rows.push({
       id: `${run.id}-log-extra`,
       runId: run.id,
@@ -515,6 +613,9 @@ function demoTaskSummary(
     scheduleConfig: demoTaskSchedule(definition),
     defaultSchedule: resolveDefaultTaskSchedule(definition.internalSchedule, 0),
     enabled,
+    active: taskRuns.some((run) => run.status === "running"),
+    manualRun: definition.manualRun === true,
+    stoppable: definition.stoppable === true,
     lastRun: taskRuns[0] ?? null,
     runs30d: taskRuns.length,
     success30d,

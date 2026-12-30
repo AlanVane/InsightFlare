@@ -7,10 +7,9 @@ import {
   resolveDeviceTypeMeta,
 } from "@/components/dashboard/journeys/journey-display";
 import { useDashboardQueryReady } from "@/components/dashboard/shell/dashboard-query-provider";
-import { fetchBrowserCrossBreakdown } from "@/lib/dashboard/client/data/index";
+import { browserCrossBreakdownQueryOptions } from "@/lib/dashboard/client/data/browser";
 import type { PrivateReadTransport } from "@/lib/dashboard/client/data/types";
 import type { DashboardComparisonQuery } from "@/lib/dashboard/comparison-query";
-import { filterQueryKey } from "@/lib/dashboard/filter-query-key";
 import type { TimeWindow } from "@/lib/dashboard/query-state";
 import type {
   BrowserCrossBreakdownData,
@@ -126,12 +125,6 @@ function buildCrossDisplayDimension(
     })),
   };
 }
-function emptyBreakdownUnlessAborted(
-  error: unknown,
-): BrowserCrossBreakdownData {
-  if (error instanceof Error && error.name === "AbortError") throw error;
-  return emptyBrowserCrossBreakdown();
-}
 export const BrowserCrossBreakdownGrid = memo(
   function BrowserCrossBreakdownGrid({
     locale,
@@ -143,50 +136,14 @@ export const BrowserCrossBreakdownGrid = memo(
     comparisonQuery,
   }: BrowserCrossBreakdownGridProps) {
     const queryReady = useDashboardQueryReady();
-    const filtersKey = useMemo(() => filterQueryKey(filters), [filters]);
-    const comparisonFiltersKey = useMemo(
-      () =>
-        comparisonQuery ? filterQueryKey(comparisonQuery.filters) : "none",
-      [comparisonQuery],
-    );
     const { data, isFetching, isPending } = useQuery({
-      queryKey: [
-        "dashboard",
-        "browser-cross-breakdown",
+      ...browserCrossBreakdownQueryOptions({
         siteId,
-        window.from,
-        window.to,
-        window.interval,
-        window.timeZone,
-        filtersKey,
-        comparisonQuery?.mode ?? "none",
-        comparisonQuery?.window.from ?? "none",
-        comparisonQuery?.window.to ?? "none",
-        comparisonQuery?.window.interval ?? "none",
-        comparisonQuery?.window.timeZone ?? "none",
-        comparisonFiltersKey,
-      ],
-      queryFn: async ({ signal }) => {
-        const fetchBreakdown = (
-          requestedWindow: TimeWindow,
-          requestedFilters: FilterDocument,
-        ) =>
-          fetchBrowserCrossBreakdown(
-            siteId,
-            requestedWindow,
-            requestedFilters,
-            { signal, ...(transport ? { transport } : {}) },
-          ).catch(emptyBreakdownUnlessAborted);
-
-        const [current, comparison] = await Promise.all([
-          fetchBreakdown(window, filters),
-          comparisonQuery
-            ? fetchBreakdown(comparisonQuery.window, comparisonQuery.filters)
-            : Promise.resolve(null),
-        ]);
-
-        return { current, comparison };
-      },
+        window,
+        filters,
+        transport,
+        comparisonQuery,
+      }),
       enabled: queryReady,
     });
     const currentData = data?.current;

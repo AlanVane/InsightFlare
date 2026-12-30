@@ -1,7 +1,13 @@
 import { createDatabaseRuntime } from "@/lib/db";
+import { aiLedger } from "@/lib/edge/ai/workers-ai";
 import { cleanupOAuth } from "@/lib/oauth/maintenance";
 
-import type { ScheduledTaskContext, ScheduledTaskOutcome } from "./runner";
+import { loadRetentionConfig } from "./retention-config";
+import type {
+  ScheduledTaskContext,
+  ScheduledTaskOutcome,
+  ScheduledTaskStopReason,
+} from "./runner";
 
 const DELETE_BATCH_SIZE = 100;
 const MAX_DELETE_BATCHES_PER_TABLE = 1000;
@@ -14,6 +20,7 @@ async function deleteExpiredInBatches(
 ): Promise<number> {
   let deleted = 0;
   for (let batch = 0; batch < MAX_DELETE_BATCHES_PER_TABLE; batch += 1) {
+    if (context.shouldStop?.()) break;
     const result = await createDatabaseRuntime(context.env.DB).run({
       sql: `
         DELETE FROM ${table}
@@ -33,6 +40,79 @@ async function deleteExpiredInBatches(
     if (changes < DELETE_BATCH_SIZE) break;
   }
   return deleted;
+}
+
+/** Null when there is no ledger or it could not be reached. */
+async function deleteOldAiUsage({
+  env,
+  logger,
+}: ScheduledTaskContext): Promise<number | null> {
+  if (!env.AI_LEDGER_DO) return null;
+  try {
+    // Not the retention of the context: it holds defaults after a failed read.
+    const { aiUsageDays } = await loadRetentionConfig(env);
+    return await aiLedger({ AI_LEDGER_DO: env.AI_LEDGER_DO }).prune(
+      aiUsageDays,
+    );
+  } catch {
+    // The next daily run deletes the same days.
+    await logger.warn("ai_usage_cleanup_failed", "AI usage cleanup failed");
+    return null;
+  }
+}
+
+/**
+ * The analysis looks back at insights of the last 63 days, from up to 30 days
+ * ago. Without them it would count days as usual that were marked as normal.
+ */
+const LEAST_INSIGHT_DAYS = 100;
+
+/** Null when the settings could not be read. */
+async function deleteOldInsights({
+  env,
+  logger,
+  shouldStop,
+}: ScheduledTaskContext): Promise<number | null> {
+  try {
+    const { insightDays } = await loadRetentionConfig(env);
+    const firstKept =
+      Math.floor(Date.now() / 86_400_000) -
+      Math.max(insightDays, LEAST_INSIGHT_DAYS);
+    let deleted = 0;
+    for (let batch = 0; batch < MAX_DELETE_BATCHES_PER_TABLE; batch += 1) {
+      if (shouldStop?.()) break;
+      // What happened to them goes with them.
+      const { meta } = await createDatabaseRuntime(env.DB).run({
+        sql: `DELETE FROM site_insights WHERE id IN (
+            SELECT id FROM site_insights
+            WHERE status <> 'open' AND last_day < ? LIMIT ?
+          )`,
+        bindings: [firstKept, DELETE_BATCH_SIZE],
+        tag: "scheduled_tasks.maintenance.delete_insights",
+      });
+      // Deleted rows of other tables may be counted as well.
+      const changes = Number(meta?.changes ?? 0);
+      deleted += changes;
+      if (changes === 0) break;
+    }
+    return deleted;
+  } catch {
+    await logger.warn("insight_cleanup_failed", "Insight cleanup failed");
+    return null;
+  }
+}
+
+async function stoppedOutcome(
+  { logger }: ScheduledTaskContext,
+  summary: Record<string, number>,
+  stopped: ScheduledTaskStopReason,
+): Promise<ScheduledTaskOutcome> {
+  await logger.info(
+    "database_maintenance_stopped",
+    "Database maintenance stopped before it was complete",
+    { ...summary, reason: stopped },
+  );
+  return { status: "success", summary, stopped };
 }
 
 export async function runDatabaseMaintenance(
@@ -56,6 +136,10 @@ export async function runDatabaseMaintenance(
     context,
     "notification_messages",
   );
+
+  const deleted = { logsDeleted, runsDeleted, notificationsDeleted };
+  let stopped = context.shouldStop?.();
+  if (stopped) return stoppedOutcome(context, deleted, stopped);
 
   const now = Date.now();
   const staleResult = await createDatabaseRuntime(env.DB).run({
@@ -84,14 +168,29 @@ export async function runDatabaseMaintenance(
     sql: "PRAGMA optimize",
     tag: "scheduled_tasks.maintenance.optimize",
   });
-  const oauthDeleted = await cleanupOAuth(createDatabaseRuntime(env.DB));
+  const oauthDeleted = await cleanupOAuth(
+    createDatabaseRuntime(env.DB),
+    undefined,
+    context.shouldStop,
+  );
+  stopped = context.shouldStop?.();
+  if (stopped)
+    return stoppedOutcome(
+      context,
+      { ...deleted, staleRunsMarkedFailed, oauthDeleted },
+      stopped,
+    );
+  const aiUsageDaysDeleted = await deleteOldAiUsage(context);
+  const insightsDeleted = await deleteOldInsights(context);
   const summary = {
     oauthDeleted,
-    logsDeleted,
-    runsDeleted,
-    notificationsDeleted,
+    ...(aiUsageDaysDeleted === null ? {} : { aiUsageDaysDeleted }),
+    ...(insightsDeleted === null ? {} : { insightsDeleted }),
+    ...deleted,
     staleRunsMarkedFailed,
   };
+  stopped = context.shouldStop?.();
+  if (stopped) return stoppedOutcome(context, summary, stopped);
   await logger.info(
     "database_maintenance_finish",
     "Database maintenance finished",

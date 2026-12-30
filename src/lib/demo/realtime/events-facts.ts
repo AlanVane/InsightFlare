@@ -1,7 +1,10 @@
+import type { StoredEventSource } from "@insightflare/sdk-core/registry";
+
+import { DEMO_REVENUE_PROFILES } from "@/lib/demo/data/revenue-profiles";
 import { fnv1a } from "@/lib/demo/generators/utils";
 import type { DemoVisitFact } from "@/lib/demo/realtime/types";
 import { eventKey } from "@/lib/edge/analytics/contract/event-identity";
-import type { StoredEventSource } from "@/lib/events/registry";
+import type { RevenueIdentity } from "@/lib/revenue/report";
 
 export interface DemoCustomEventFact {
   eventId: string;
@@ -61,7 +64,17 @@ export function createDemoCustomEventFacts(
     );
 }
 
-/** Trusted business facts for the e-commerce demo. These are separate events
+/** A few orders arrive without a usable visit ID, as on a real site. */
+export function demoOrderIdentity(orderId: string): RevenueIdentity {
+  const score = fnv1a(`identity:${orderId}`) % 40;
+  return score === 0 ? "none" : score === 1 ? "missing" : "visit";
+}
+
+/** Whether the visit of the event is known. */
+export const demoEventLinked = ({ system, properties }: DemoCustomEventFact) =>
+  !system || demoOrderIdentity(String(properties?.orderId)) === "visit";
+
+/** Trusted business facts of what a demo site sells. These are separate events
  * associated with existing visits, never additional page views. The ordinary
  * browser purchase remains an ordinary event. */
 export function createDemoSiteEventFacts(
@@ -72,20 +85,32 @@ export function createDemoSiteEventFacts(
   includeSystem = true,
 ): DemoCustomEventFact[] {
   const events = createDemoCustomEventFacts(visits);
-  if (siteId !== "demo-site-002" || !includeSystem) return events;
+  const profile = DEMO_REVENUE_PROFILES[siteId];
+  if (!profile || !includeSystem) return events;
   for (const purchase of [...events]) {
-    if (purchase.eventName !== "purchase") continue;
+    if (purchase.eventName !== profile.eventName) continue;
     const score = fnv1a(purchase.eventId);
-    const currency = ["USD", "EUR", "JPY"][score % 3]!;
-    const amountMinor =
-      currency === "JPY" ? 3000 + (score % 27000) : 2000 + (score % 18000);
+    if (Math.floor(score / 65_536) % profile.every !== 0) continue;
+    const { currency, min, span } =
+      profile.prices[score % profile.prices.length]!;
+    const amountMinor = min + (score % span);
     const orderId = "order-" + purchase.visit.visitId;
+    const kind = profile.kinds[Math.floor(score / 256) % profile.kinds.length];
     const fact = {
       ...purchase,
       eventId: purchase.eventId + ":system:purchase",
       eventName: "@purchase",
       system: true,
-      properties: { orderId, currency, amountMinor },
+      properties: {
+        orderId,
+        currency,
+        amountMinor,
+        ...(kind ? { kind } : {}),
+        // Extra properties of the site itself.
+        productId: `sku_${score % 97}`,
+        paymentMethod: ["card", "paypal", "apple_pay"][score % 3],
+        ...(score % 4 === 0 ? { coupon: "WELCOME10" } : {}),
+      },
     };
     if (fact.occurredAt >= from && fact.occurredAt < to) events.push(fact);
     if (score % 7 === 0) {
@@ -101,13 +126,48 @@ export function createDemoSiteEventFacts(
           properties: {
             orderId,
             currency,
-            amountMinor: Math.floor(amountMinor / 2),
+            amountMinor:
+              score % 14 === 0 ? amountMinor : Math.floor(amountMinor / 2),
             refundId: "refund-" + purchase.visit.visitId,
           },
         });
     }
+    // A few refunds do not add up, so that the data checks have something.
+    const extra =
+      score % 70 === 0
+        ? { orderId, refundId: "refund-again-" + purchase.visit.visitId }
+        : score % 53 === 7
+          ? {
+              orderId: orderId + "-unknown",
+              refundId: "refund-unknown-" + purchase.visit.visitId,
+            }
+          : null;
+    const extraAt = fact.occurredAt + 240;
+    if (extra && extraAt >= from && extraAt < to)
+      events.push({
+        ...fact,
+        eventId: purchase.eventId + ":system:refund-check",
+        eventName: "@refund",
+        occurredAt: extraAt,
+        receivedAt: extraAt + 120,
+        sequence: fact.sequence + 2,
+        properties: {
+          ...extra,
+          currency,
+          amountMinor: Math.floor(amountMinor / 2),
+        },
+      });
   }
   return events.sort(
     (a, b) => b.occurredAt - a.occurredAt || b.eventId.localeCompare(a.eventId),
   );
 }
+
+/** The orders and refunds that a site links to these visits. */
+export const createDemoLinkedOrderFacts = (
+  siteId: string,
+  visits: DemoVisitFact[],
+): DemoCustomEventFact[] =>
+  createDemoSiteEventFacts(siteId, visits, -Infinity, Infinity).filter(
+    (event) => event.system && demoEventLinked(event),
+  );

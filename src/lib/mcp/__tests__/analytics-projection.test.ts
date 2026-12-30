@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import { createQueryTime } from "@/lib/edge/analytics/contract";
-import { options } from "@/lib/mcp/contract";
+import { compareOptions, options } from "@/lib/mcp/contract";
 import {
   projectComparisonTrendBounds,
+  projectQueryMeta,
   projectRetentionObservation,
 } from "@/lib/mcp/query-result";
 
@@ -15,6 +16,29 @@ const time = createQueryTime(
 );
 
 describe("MCP analytics contract", () => {
+  it("leaves out only the time details that a query result states elsewhere", () => {
+    const meta = {
+      source: "raw",
+      approximateVisitors: false,
+      filterScope: { requested: "auto", resolved: "event" },
+    } as const;
+    const kept = {
+      source: "raw",
+      approximateVisitors: false,
+      capturedAtMs: time.capturedAtMs,
+    };
+    expect(projectQueryMeta({ ...meta, time })).toEqual(kept);
+    // A time condition in the filter can evaluate or read another range.
+    const coverage = {
+      filterRangeEmpty: true,
+      readRange: time.range,
+      fullHistory: true,
+    };
+    expect(
+      projectQueryMeta({ ...meta, time: { ...time, ...coverage } }),
+    ).toEqual({ ...kept, ...coverage });
+  });
+
   it("reports effective comparison bucket bounds without changing calendar edges", () => {
     const plan = createQueryTime(
       Date.parse("2026-12-11T00:00:00Z"),
@@ -80,32 +104,31 @@ describe("MCP analytics contract", () => {
   });
 
   it("uses the canonical sort options and exposes page path performance", () => {
-    const reference = { kind: "preset", preset: "yesterday" };
-    const query = { dimension: "geo.country", reference };
-    expect(options.comparison_breakdown.parse(query).sort).toEqual({
+    const query = { dimension: "geo.country" };
+    expect(compareOptions["traffic.breakdown"].parse(query).sort).toEqual({
       by: "current.views",
       direction: "desc",
     });
     expect(
-      options.comparison_breakdown.parse({
+      compareOptions["traffic.breakdown"].parse({
         ...query,
         sort: { by: "change.visitors.relative", direction: "asc" },
       }).sort.direction,
     ).toBe("asc");
     expect(
-      options.comparison_breakdown.safeParse({
+      compareOptions["traffic.breakdown"].safeParse({
         ...query,
         sort: { by: "change.bounceRate.relative" },
       }).success,
     ).toBe(false);
     expect(
-      options.performance_breakdown.parse({
+      options["performance.breakdown"].parse({
         dimension: "page.path",
         metric: "lcp",
       }).dimension,
     ).toBe("page.path");
     expect(
-      options.performance_breakdown.safeParse({
+      options["performance.breakdown"].safeParse({
         dimension: "client.browser",
         metric: "lcp",
       }).success,

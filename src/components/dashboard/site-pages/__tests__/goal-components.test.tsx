@@ -1,7 +1,7 @@
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/dashboard/client/data", () => ({
   fetchGoalDefinition: vi.fn(),
   fetchGoalSummary: vi.fn(),
@@ -62,6 +62,7 @@ import {
 } from "@/components/dashboard/site-pages/goals/goal-detail";
 import { GoalEditor } from "@/components/dashboard/site-pages/goals/goal-editor";
 import { goalDefinitionQueryKey } from "@/components/dashboard/site-pages/goals/goals-client-page";
+import { getBrowserQueryClient } from "@/components/query-client-provider";
 import { TimeZoneProvider } from "@/components/time-zone-provider";
 import {
   fetchGoalSummary,
@@ -151,9 +152,6 @@ function renderWithQueryClient(
   return { client, container, root };
 }
 describe("Goal dashboard components", () => {
-  let intersectionCallback:
-    ((entries: IntersectionObserverEntry[]) => void) | undefined;
-
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(fetchGoalSummary).mockResolvedValue(summary);
@@ -182,23 +180,68 @@ describe("Goal dashboard components", () => {
         },
       },
     });
-    vi.stubGlobal(
-      "IntersectionObserver",
-      class {
-        constructor(callback: IntersectionObserverCallback) {
-          intersectionCallback = (entries) => callback(entries, this as never);
-        }
-        observe() {}
-        disconnect() {}
-      },
+  });
+
+  it("reuses recent conversion results and honors explicit invalidation", async () => {
+    const client = getBrowserQueryClient();
+    for (const operation of [
+      "goal-summary",
+      "goal-timeseries",
+      "funnel-detail",
+    ]) {
+      const queryKey = [
+        "dashboard",
+        operation,
+        "site-1",
+        "example",
+        "version-1",
+      ];
+      const queryFn = vi.fn(async () => "refreshed");
+      try {
+        expect(client.getQueryDefaults(queryKey).retry).toBe(false);
+        client.setQueryData(queryKey, "recent", {
+          updatedAt: Date.now() - 30_000,
+        });
+        expect(await client.fetchQuery({ queryKey, queryFn })).toBe("recent");
+        await client.invalidateQueries({ queryKey });
+        expect(await client.fetchQuery({ queryKey, queryFn })).toBe(
+          "refreshed",
+        );
+        expect(queryFn).toHaveBeenCalledTimes(1);
+      } finally {
+        client.removeQueries({ queryKey });
+      }
+    }
+  });
+
+  it("does not read its analysis before its turn", async () => {
+    const { container, root } = renderWithQueryClient(
+      createElement(GoalCard, {
+        goal,
+        siteId: "site-1",
+        locale: "en",
+        labels,
+        messages,
+        window,
+        filters,
+        filterKey: "empty",
+        active: false,
+        canManage: false,
+        onOpen: vi.fn(),
+        onEdit: vi.fn(),
+        onDelete: vi.fn(),
+      }),
     );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(fetchGoalSummary).not.toHaveBeenCalled();
+    act(() => root.unmount());
+    container.remove();
   });
 
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  it("loads card summary near the viewport and never loads timeseries from a card", async () => {
+  it("offers to read a failed card again without opening it", async () => {
+    vi.mocked(fetchGoalSummary).mockRejectedValue(new Error("failed"));
     const onOpen = vi.fn();
     const { container, root } = renderWithQueryClient(
       createElement(GoalCard, {
@@ -210,6 +253,40 @@ describe("Goal dashboard components", () => {
         window,
         filters,
         filterKey: "empty",
+        active: true,
+        canManage: false,
+        onOpen,
+        onEdit: vi.fn(),
+        onDelete: vi.fn(),
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(container.textContent).toContain(labels.detailLoadError),
+    );
+    const calls = vi.mocked(fetchGoalSummary).mock.calls.length;
+    const retry = Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent === labels.retry,
+    );
+    await act(async () => retry?.click());
+    expect(fetchGoalSummary).toHaveBeenCalledTimes(calls + 1);
+    expect(onOpen).not.toHaveBeenCalled();
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it("loads the card summary and never loads timeseries from a card", async () => {
+    const onOpen = vi.fn();
+    const { container, root } = renderWithQueryClient(
+      createElement(GoalCard, {
+        goal,
+        siteId: "site-1",
+        locale: "en",
+        labels,
+        messages,
+        window,
+        filters,
+        filterKey: "empty",
+        active: true,
         canManage: false,
         onOpen,
         onEdit: vi.fn(),
@@ -217,12 +294,7 @@ describe("Goal dashboard components", () => {
       }),
     );
 
-    expect(fetchGoalSummary).not.toHaveBeenCalled();
-    expect(fetchGoalTimeseries).not.toHaveBeenCalled();
     await act(async () => {
-      intersectionCallback?.([
-        { isIntersecting: true } as IntersectionObserverEntry,
-      ]);
       await Promise.resolve();
     });
     expect(fetchGoalSummary).toHaveBeenCalledWith(

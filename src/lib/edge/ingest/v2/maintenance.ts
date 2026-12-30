@@ -10,7 +10,7 @@ import {
 } from "./dependency-consumer";
 import type { PreparedEffects } from "./effects";
 import type { CoreInput, LogDoStorageEngine } from "./engine-storage";
-import type { CoreLine } from "./lines";
+import type { CoreLine, EventRecordV4 } from "./lines";
 import type { ReducerEffect } from "./reducer";
 import { planRetention } from "./retention";
 import {
@@ -19,6 +19,7 @@ import {
   nextLogAlarmAt,
   recoverD1RetryState,
 } from "./scheduler";
+import { DELETED_STREAM_EPOCH, StreamEpochFencedError } from "./stream-receipt";
 import { readWalRange, type WalStorage } from "./wal";
 
 const LIFECYCLE_BUDGET = 128;
@@ -32,6 +33,35 @@ const UNOBSERVED_D1_FLUSH_INTERVAL_MS = 180_000;
 const CONTROL_RETIRE_MIN_LINES = 32;
 const LIFECYCLE_COALESCE_MS = 60_000;
 const MAX_DEPENDENCY_EFFECT_KEYS = 4_096;
+const MAX_LAST_ERROR_LENGTH = 512;
+
+function sanitizeLastError(value: string | undefined): string | null {
+  if (typeof value !== "string") return null;
+  let out = "";
+  let last = 0;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      out += value.slice(last, i) + " ";
+      last = i + 1;
+    }
+  }
+  const normalized = (last === 0 ? value : out + value.slice(last)).trim();
+  return normalized ? normalized.slice(0, MAX_LAST_ERROR_LENGTH) : null;
+}
+
+export interface LogDoDiagnosticSchedule {
+  failures: number;
+  retryAt: number | null;
+  lastError: string | null;
+  d1At: number | null;
+  dependencyAt: number | null;
+  retentionAt: number | null;
+  checkpointAt: number | null;
+  gcAt: number | null;
+  nextAlarmAt: number | null;
+  running: boolean;
+}
 
 // Round only future local deadlines up. An already due task stays due,
 // including a bounded batch with more work left. Never execute early.
@@ -55,6 +85,8 @@ interface MaintenanceHost {
   storage: WalStorage & AlarmStorage;
   engine: LogDoStorageEngine;
   resolveDatabase: () => Promise<{ db: DatabaseRuntime; sitePk: number }>;
+  /** Removes everything the object stores, for a deleted site. */
+  discard?: () => Promise<void>;
   now: () => number;
   jitterMs: () => number;
   /** Omitted by standalone maintenance hosts: preserve the 60s contract. */
@@ -70,6 +102,9 @@ interface MaintenanceHost {
   effects?: (
     line: CoreLine,
     effects: readonly ReducerEffect[],
+  ) => Promise<void>;
+  committedStandaloneAnalytics?: (
+    events: readonly EventRecordV4[],
   ) => Promise<void>;
   prepareDependencyEffects?: (
     events: readonly ResolvedDependencyEvent[],
@@ -92,6 +127,7 @@ export class LogDoMaintenance {
   private recoveringDeadline = false;
   private retryAt: number | null = null;
   private failures = 0;
+  private lastError: string | null = null;
   private dependencyAt: number | null = null;
   private retentionAt: number | null = null;
   private localResumeAt = 0;
@@ -108,6 +144,9 @@ export class LogDoMaintenance {
   // The D1 owner retains its single-flight receipt/cursor lock, but network
   // waits must not monopolize local lifecycle deadlines.
   private awaitingD1 = false;
+  // Non-alarm manual flushes lack Cloudflare alarm retry and must arm a
+  // coarse fallback alarm if no physical alarm is scheduled before awaiting D1.
+  private awaitingD1Manual = false;
   private readonly dependencyEffectKeys = new Set<string>();
   private alarmQueue: Promise<unknown> = Promise.resolve();
   private effectQueue: Promise<void> = Promise.resolve();
@@ -123,6 +162,7 @@ export class LogDoMaintenance {
     if (retry) {
       this.failures = retry.failures;
       this.retryAt = retry.retryAt;
+      this.lastError = sanitizeLastError(retry.lastError);
     }
     // A future durable physical alarm is evidence of an existing wakeup.
     // On the first reconciliation only, preserve that bound if the
@@ -194,6 +234,9 @@ export class LogDoMaintenance {
   private recordFailure(now: number, error: unknown) {
     this.failures++;
     this.retryAt = d1RetryAt(now, this.failures, this.host.jitterMs());
+    const lastError =
+      error instanceof Error ? sanitizeLastError(error.message) : null;
+    this.lastError = lastError;
     try {
       this.host.storage.sql
         .exec(
@@ -201,8 +244,7 @@ export class LogDoMaintenance {
           JSON.stringify({
             failures: this.failures,
             retryAt: this.retryAt,
-            lastError:
-              error instanceof Error ? error.message.slice(0, 512) : undefined,
+            lastError: lastError ?? undefined,
           }),
         )
         .toArray();
@@ -213,7 +255,8 @@ export class LogDoMaintenance {
   }
 
   private clearFailure() {
-    if (this.failures === 0 && this.retryAt === null) return;
+    if (this.failures === 0 && this.retryAt === null && this.lastError === null)
+      return;
     try {
       this.host.storage.sql.exec("DELETE FROM meta WHERE k = 2").toArray();
     } catch (error) {
@@ -222,6 +265,7 @@ export class LogDoMaintenance {
     }
     this.failures = 0;
     this.retryAt = null;
+    this.lastError = null;
   }
 
   private refreshRetention() {
@@ -250,13 +294,24 @@ export class LogDoMaintenance {
     if (
       this.d1At === null &&
       (engine.state.dirtyWatermark.size > 0 ||
-        (changed && (line.k === "ev" || line.k === "id" || line.k === "leave")))
+        (changed &&
+          (line.k === "ev" ||
+            line.k === "id" ||
+            line.k === "leave" ||
+            (line.k === "vis" && line.submitPending))))
     )
       this.d1At =
         now() +
         (this.host.hasRealtimeViewer?.() === false
           ? UNOBSERVED_D1_FLUSH_INTERVAL_MS
           : D1_FLUSH_INTERVAL_MS);
+    if ((line.k === "vis" || line.k === "leave") && line.submitPending) {
+      const expiresAt = engine.state.pendingSubmitVisits.get(
+        line.r.visitId,
+      )?.expiresAt;
+      if (expiresAt !== undefined)
+        this.retentionAt = Math.min(this.retentionAt ?? Infinity, expiresAt);
+    }
     if (this.softAt === null) this.softAt = now() + SOFT_DELAY_MS;
   }
 
@@ -326,10 +381,11 @@ export class LogDoMaintenance {
     this.coldDone = false;
   }
 
-  diagnostics() {
+  diagnostics(): LogDoDiagnosticSchedule {
     return {
       failures: this.failures,
       retryAt: this.retryAt,
+      lastError: this.lastError,
       d1At: this.d1At,
       dependencyAt: this.dependencyAt,
       retentionAt: this.retentionAt,
@@ -417,7 +473,13 @@ export class LogDoMaintenance {
         const now = this.host.now();
         const next =
           target === null
-            ? null
+            ? this.awaitingD1
+              ? current !== null
+                ? current
+                : this.awaitingD1Manual
+                  ? now + D1_FLUSH_INTERVAL_MS
+                  : null
+              : null
             : current !== null &&
                 ((target <= now && current <= now) ||
                   (this.running && current > now && current <= target))
@@ -482,6 +544,11 @@ export class LogDoMaintenance {
       this.host.report("effect", error);
     }
   }
+
+  private publishCommittedStandaloneAnalytics = (
+    events: readonly EventRecordV4[],
+  ): Promise<void> =>
+    this.deliver(async () => this.host.committedStandaloneAnalytics?.(events));
 
   /**
    * Dependency effects are best effort and must not wait for D1. Keep only a
@@ -593,6 +660,12 @@ export class LogDoMaintenance {
     if (appended.length) await this.deliverConfirmed(appended);
   }
 
+  /** Another owner took the stream over, or its site was deleted. */
+  private async abandon(error: StreamEpochFencedError) {
+    if (error.remoteEpoch === DELETED_STREAM_EPOCH) await this.host.discard?.();
+    this.host.report("fatal", error);
+  }
+
   /** E2E only: host excludes ingress and waits for existing maintenance.
    * Drain the fixed input set, visiting each waiting dependency once even
    * if it was in backoff. A missing parent is not a failure or a spin loop. */
@@ -601,6 +674,7 @@ export class LogDoMaintenance {
       throw new Error("LogDO force flush requires exclusive maintenance");
     this.recoveringDeadline = false;
     this.running = true;
+    let fenced = false;
     const { engine, now, storage } = this.host;
     try {
       await this.lifecycle(now());
@@ -617,6 +691,8 @@ export class LogDoMaintenance {
             now,
             confirmEpoch: this.confirmEpoch,
             dependencies: false,
+            onCommittedStandaloneAnalytics:
+              this.publishCommittedStandaloneAnalytics,
           });
           if (engine.state.cursor <= before && hasPendingD1Work(engine.state))
             throw new Error("LogDO force flush made no progress");
@@ -655,6 +731,11 @@ export class LogDoMaintenance {
       // threshold. Use the same coalesced collection path as normal D1.
       this.requestGC(now(), true);
     } catch (error) {
+      if (error instanceof StreamEpochFencedError) {
+        fenced = true;
+        await this.abandon(error);
+        throw error;
+      }
       this.recordFailure(now(), error);
       if (hasPendingD1Work(engine.state)) this.d1At = now();
       this.refreshDependency();
@@ -662,7 +743,7 @@ export class LogDoMaintenance {
       throw error;
     } finally {
       this.running = false;
-      await this.confirm();
+      if (!fenced) await this.confirm();
     }
     // E2E must not report a fully successful flush when a historical
     // payload remains isolated for manual recovery.
@@ -671,7 +752,8 @@ export class LogDoMaintenance {
   }
 
   /** One bounded maintenance invocation; D1 failures only defer D1 work. */
-  async run(): Promise<void> {
+  async run(options?: { manual?: boolean }): Promise<void> {
+    const manual = Boolean(options?.manual);
     // Even an overlapping callback consumes the physical alarm. Invalidate
     // before the single-flight guard so the current owner can re-arm it.
     this.recoveringDeadline = false;
@@ -679,6 +761,7 @@ export class LogDoMaintenance {
     this.alarmGeneration++;
     if (this.running) {
       if (this.awaitingD1) {
+        if (manual) this.awaitingD1Manual = true;
         // Synchronous local append/reduce is safe alongside a fixed D1
         // horizon; a later revision remains dirty after the older ACK.
         // Never enter the consumer, demote, checkpoint or collect here.
@@ -690,6 +773,7 @@ export class LogDoMaintenance {
       return;
     }
     this.running = true;
+    let fenced = false;
     try {
       const { engine, now } = this.host;
       // Do local maintenance before potentially slow network calls.
@@ -726,8 +810,9 @@ export class LogDoMaintenance {
         (this.retryAt === null || this.retryAt <= at)
       ) {
         this.awaitingD1 = true;
-        // Persist the next local lifecycle alarm BEFORE potentially
-        // unbounded D1 I/O. No ingress is required to rearm it.
+        this.awaitingD1Manual = manual;
+        // Persist the next local lifecycle alarm (or preserve/fallback alarm)
+        // BEFORE potentially unbounded D1 I/O. No ingress is required to rearm it.
         await this.confirm();
         try {
           const { db, sitePk } = await this.host.resolveDatabase();
@@ -741,6 +826,8 @@ export class LogDoMaintenance {
             main: mainDue,
             dependencies: true,
             retireControlTail: retire,
+            onCommittedStandaloneAnalytics:
+              this.publishCommittedStandaloneAnalytics,
             onDependencyReady: (events) => this.queueDependencyEffects(events),
             onDependencyResolved: (ids) =>
               this.releaseDependencyEffectKeys(ids),
@@ -756,10 +843,16 @@ export class LogDoMaintenance {
                 : null;
           this.requestGC(now());
         } catch (error) {
+          if (error instanceof StreamEpochFencedError) {
+            fenced = true;
+            await this.abandon(error);
+            throw error;
+          }
           this.recordFailure(now(), error);
           this.host.report("d1", error);
         } finally {
           this.awaitingD1 = false;
+          this.awaitingD1Manual = false;
         }
       }
       const maintenanceAt = now();
@@ -835,8 +928,9 @@ export class LogDoMaintenance {
     } finally {
       this.localResumeAt = this.host.now() + CONTINUE_MS;
       this.awaitingD1 = false;
+      this.awaitingD1Manual = false;
       this.running = false;
-      await this.confirm();
+      if (!fenced) await this.confirm();
     }
   }
 }

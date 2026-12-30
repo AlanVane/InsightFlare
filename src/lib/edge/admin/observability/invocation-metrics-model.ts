@@ -1,6 +1,15 @@
 import {
+  CONVERSION_BATCH_OUTCOMES,
+  type ConversionBatchSummary,
+  D1_REGIONS,
+  type D1Region,
+  type D1ServedSummary,
   DIMENSION_BATCH_OUTCOMES,
   type DimensionBatchSummary,
+  type FunnelStepSummary,
+  SITE_META_OUTCOMES,
+  type SiteMetaOutcome,
+  type SiteMetaSummary,
 } from "@/lib/edge/analytics-engine/hotspot-collector";
 import { isInvocationRouteKey } from "@/lib/edge/analytics-engine/invocation-schema";
 import {
@@ -128,6 +137,7 @@ export type InvocationSafePhase =
   | "dashboard.bootstrap"
   | "dashboard.profile"
   | "dashboard.team_snapshot"
+  | "dashboard.ssr.analytics"
   | "do.fetch.handler"
   | "do.schema_ready"
   | "do.maintenance"
@@ -150,6 +160,10 @@ export interface InvocationSafeDetails {
   version: 2;
   errorDiagnostics?: ErrorDiagnostics;
   dimensionBatch?: DimensionBatchSummary;
+  conversionBatch?: ConversionBatchSummary;
+  funnelSteps?: FunnelStepSummary;
+  siteMeta?: SiteMetaSummary;
+  d1Served?: D1ServedSummary[];
   phases: Array<{ id: InvocationSafePhase; count: number; wallMs: number }>;
   queries: Array<{
     id: string;
@@ -251,6 +265,7 @@ const SAFE_PHASES = new Set<InvocationSafePhase>([
   "dashboard.bootstrap",
   "dashboard.profile",
   "dashboard.team_snapshot",
+  "dashboard.ssr.analytics",
   "do.fetch.handler",
   "do.schema_ready",
   "do.maintenance",
@@ -493,12 +508,16 @@ function safeCoverage(value: unknown): V2Coverage | null {
     ? value
     : null;
 }
-function safeDimensionBatch(value: unknown): DimensionBatchSummary | undefined {
+function safeBatchSummary<Outcome extends string>(
+  value: unknown,
+  outcomes: readonly Outcome[],
+): Partial<Record<Outcome, { events: number; items: number }>> | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value))
     return undefined;
   const input = value as Record<string, unknown>;
-  const output: DimensionBatchSummary = {};
-  for (const outcome of DIMENSION_BATCH_OUTCOMES) {
+  const output: Partial<Record<Outcome, { events: number; items: number }>> =
+    {};
+  for (const outcome of outcomes) {
     const counter = input[outcome];
     if (
       typeof counter !== "object" ||
@@ -527,15 +546,81 @@ function safeDimensionBatch(value: unknown): DimensionBatchSummary | undefined {
             ? 4
             : undefined;
     if (size !== undefined && items !== events * size) continue;
+    if (/(?:Fallback|Failure)$/.test(outcome) && items < events * 2) continue;
+    // A whole group or one read of it can be cancelled.
     if (
-      outcome.endsWith("Fallback")
-        ? items < events * 2
-        : size === undefined && items !== events
+      size === undefined &&
+      !/^cancelled$|(?:Fallback|Failure)$/.test(outcome) &&
+      items !== events
     )
       continue;
     output[outcome] = { events, items };
   }
   return Object.keys(output).length ? output : undefined;
+}
+function safeFunnelSteps(value: unknown): FunnelStepSummary | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return undefined;
+  const { funnels, steps, maxSteps } = value as Record<string, unknown>;
+  if (
+    typeof funnels !== "number" ||
+    typeof steps !== "number" ||
+    typeof maxSteps !== "number" ||
+    ![funnels, steps, maxSteps].every(Number.isSafeInteger) ||
+    funnels < 1 ||
+    maxSteps < 1 ||
+    steps < maxSteps + funnels - 1 ||
+    steps > maxSteps * funnels ||
+    steps > 1_000_000_000
+  )
+    return undefined;
+  return { funnels, steps, maxSteps };
+}
+function safeSiteMeta(value: unknown): SiteMetaSummary | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return undefined;
+  const { outcome, cached } = value as Record<string, unknown>;
+  if (
+    !SITE_META_OUTCOMES.includes(outcome as SiteMetaOutcome) ||
+    typeof cached !== "boolean"
+  )
+    return undefined;
+  return { outcome: outcome as SiteMetaOutcome, cached };
+}
+function safeD1Served(value: unknown): D1ServedSummary[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const output = value
+    .slice(0, D1_REGIONS.length * 2)
+    .flatMap((item: unknown): D1ServedSummary[] => {
+      const { region, replica, calls, statements, apiWallMs, sqlEngineMs } =
+        (item ?? {}) as Record<string, unknown>;
+      if (
+        !D1_REGIONS.includes(region as D1Region) ||
+        typeof replica !== "boolean" ||
+        typeof calls !== "number" ||
+        typeof statements !== "number" ||
+        typeof apiWallMs !== "number" ||
+        typeof sqlEngineMs !== "number" ||
+        ![calls, statements].every(Number.isSafeInteger) ||
+        ![apiWallMs, sqlEngineMs].every(
+          (ms) => Number.isFinite(ms) && ms >= 0,
+        ) ||
+        calls < 1 ||
+        statements < calls
+      )
+        return [];
+      return [
+        {
+          region: region as D1Region,
+          replica,
+          calls,
+          statements,
+          apiWallMs,
+          sqlEngineMs,
+        },
+      ];
+    });
+  return output.length ? output : undefined;
 }
 function safeDetails(value: unknown): InvocationSafeDetails | null {
   if (
@@ -668,11 +753,25 @@ function safeDetails(value: unknown): InvocationSafeDetails | null {
       /* omit malformed detail */
     }
   }
-  const dimensionBatch = safeDimensionBatch(input.dimensionBatch);
+  const dimensionBatch = safeBatchSummary(
+    input.dimensionBatch,
+    DIMENSION_BATCH_OUTCOMES,
+  );
+  const conversionBatch = safeBatchSummary(
+    input.conversionBatch,
+    CONVERSION_BATCH_OUTCOMES,
+  );
+  const funnelSteps = safeFunnelSteps(input.funnelSteps);
+  const siteMeta = safeSiteMeta(input.siteMeta);
+  const d1Served = safeD1Served(input.d1Served);
   const output: InvocationSafeDetails = {
     version: 2,
     ...(errorDiagnostics ? { errorDiagnostics } : {}),
     ...(dimensionBatch ? { dimensionBatch } : {}),
+    ...(conversionBatch ? { conversionBatch } : {}),
+    ...(funnelSteps ? { funnelSteps } : {}),
+    ...(siteMeta ? { siteMeta } : {}),
+    ...(d1Served ? { d1Served } : {}),
     phases,
     queries,
     coverage,

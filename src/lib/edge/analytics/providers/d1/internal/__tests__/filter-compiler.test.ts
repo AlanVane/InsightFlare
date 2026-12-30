@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 
 import { compileFilterDocument } from "@/lib/edge/analytics/providers/d1/internal/filter-compiler";
+import { sqlTrimExpression } from "@/lib/edge/analytics/providers/d1/internal/filter-sql-scalar-compare";
 import {
   analyticsFilterRegistry,
   normalizeFilterDocument,
@@ -396,7 +397,7 @@ describe("filter SQL compiler", () => {
     );
 
     expect(result.clause).toContain(
-      "TRIM(COALESCE(vs.pathname, '')) IN (?, ?)",
+      `${sqlTrimExpression("vs.pathname")} IN (?, ?)`,
     );
     expect(result.clause).toContain("FROM json_each(?) AS filter_or_like_0");
     expect(result.bindings).toHaveLength(3);
@@ -424,9 +425,53 @@ describe("filter SQL compiler", () => {
     );
 
     expect(result.clause).toContain("SUBSTR(");
-    expect(result.clause).toContain("LENGTH(TRIM(filter_or_like_0.value))");
+    expect(result.clause).toContain(
+      `LENGTH(${sqlTrimExpression("filter_or_like_0.value")})`,
+    );
     expect(result.clause).not.toContain("LIKE");
     expect(result.bindings).toHaveLength(1);
+  });
+
+  it("compares short text lists inline with the result of the JSON form", () => {
+    const leaf = (operator: "contains" | "startsWith", value: string) => ({
+      kind: "condition" as const,
+      target: { kind: "field" as const, field: "page.path" },
+      operator,
+      value,
+    });
+    const db = new DatabaseSync(":memory:");
+    try {
+      db.exec(
+        "CREATE TABLE visit_source(pathname TEXT); INSERT INTO visit_source VALUES ('/docs/a'), (' /Guide'), ('/x/docs'), ('/other'), (''), (NULL)",
+      );
+      for (const operator of ["contains", "startsWith"] as const)
+        for (const negated of [false, true]) {
+          const or = {
+            kind: "or" as const,
+            children: ["/docs", "/guide "].map((value) =>
+              leaf(operator, value),
+            ),
+          };
+          const filter = document(negated ? { kind: "not", child: or } : or);
+          const rows = (inlineTextLists: boolean) => {
+            const { clause, bindings } = compileFilterDocument(filter, {
+              inlineTextLists,
+            });
+            expect(clause.includes("json_each")).toBe(!inlineTextLists);
+            expect(bindings).toHaveLength(inlineTextLists ? 2 : 1);
+            return db
+              .prepare(
+                `SELECT rowid AS id FROM visit_source ${clause} ORDER BY rowid`,
+              )
+              .all(...bindings);
+          };
+          expect(rows(true)).toEqual(rows(false));
+          // A row without the column matches the negated list only.
+          expect(rows(true).some((row) => row.id === 6)).toBe(negated);
+        }
+    } finally {
+      db.close();
+    }
   });
 
   it("falls back per leaf when an OR group contains non-vector conditions", () => {
@@ -491,10 +536,10 @@ describe("filter SQL compiler", () => {
 
     expect(result.clause).toContain("WHERE (");
     expect(result.clause).toContain(
-      "LOWER(TRIM(COALESCE(vs.country, ''))) = ?",
+      `LOWER(${sqlTrimExpression("vs.country")}) = ?`,
     );
     expect(result.clause).toContain(
-      "INSTR(TRIM(COALESCE(vs.title, '')), ?) > 0",
+      `INSTR(${sqlTrimExpression("vs.title")}, ?) > 0`,
     );
     expect(result.clause).not.toContain("LIKE");
     expect(result.clause).toContain("NOT (");
@@ -557,7 +602,7 @@ describe("filter SQL compiler", () => {
     );
 
     expect(result.clause).toContain(
-      "TRIM(COALESCE(vs.pathname, '')) IN (SELECT value FROM json_each(?))",
+      `${sqlTrimExpression("vs.pathname")} IN (SELECT value FROM json_each(?))`,
     );
     expect(result.clause).not.toContain("pathname IN (?,");
     expect(result.bindings).toEqual([JSON.stringify(values)]);
@@ -806,7 +851,7 @@ describe("filter SQL compiler", () => {
       { alias: "vs" },
     );
     expect(result.clause).toContain(
-      "LOWER(TRIM(COALESCE(vs.referrer_host, ''))) = ''",
+      `LOWER(${sqlTrimExpression("vs.referrer_host")}) = ''`,
     );
     expect(result.bindings).toEqual([]);
   });

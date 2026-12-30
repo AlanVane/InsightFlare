@@ -1,25 +1,50 @@
 import { typedQueryProviderFor } from "@/lib/edge/analytics/application/provider-registry";
-import type { OverviewReader } from "@/lib/edge/analytics/contract";
+import type {
+  FilterDocument,
+  OverviewReader,
+  QueryTime,
+} from "@/lib/edge/analytics/contract";
 import { EMPTY_FILTER_DOCUMENT } from "@/lib/edge/analytics/contract";
 
-export function overviewProvider(reader: OverviewReader) {
+export function overviewProvider(
+  reader: OverviewReader,
+  countEvents: (time: QueryTime, filters: FilterDocument) => Promise<number>,
+) {
   return typedQueryProviderFor("overview", async (query) => {
     const filters = query.filters ?? EMPTY_FILTER_DOCUMENT;
-    const current = await reader.readOverview({
+    const detailInterval = query.detailInterval;
+    const readPrevious = async () =>
+      query.previousTime
+        ? reader.readOverview({ time: query.previousTime, filters })
+        : undefined;
+    const readEvents = async () =>
+      query.includeEvents ? countEvents(query.time, filters) : undefined;
+    const read = {
       time: query.time,
       filters,
       viewsBaselineTailFromMs: query.viewsBaselineTailFromMs,
-      ...(query.viewsBaselineTailFromMs !== undefined && query.detailInterval
-        ? { detailInterval: query.detailInterval }
-        : {}),
-    });
-    const previous = query.previousTime
-      ? await reader.readOverview({
-          time: query.previousTime,
-          filters,
-        })
-      : undefined;
-    const detailInterval = query.detailInterval;
+      ...(detailInterval ? { detailInterval } : {}),
+    };
+    // Without a filter these are short reads that mostly wait for the network.
+    const readEach = () =>
+      Promise.all([reader.readOverview(read), readPrevious(), readEvents()]);
+    // With one, all scan raw records and D1 would only queue the others. Both
+    // periods go in one request, so that D1 cannot refuse the previous one
+    // after it has read the current one for nothing.
+    const readFiltered = async () => {
+      const { previousTime } = query;
+      const both = await reader.readOverview({
+        ...read,
+        ...(previousTime ? { previousTime } : {}),
+      });
+      const previous = both.previous
+        ? { ...both, value: both.previous }
+        : await readPrevious();
+      return [both, previous, await readEvents()] as const;
+    };
+    const [current, previous, events] = await (filters.root
+      ? readFiltered()
+      : readEach());
     const jointDetail =
       detailInterval && current.detail?.interval === detailInterval
         ? current.detail
@@ -41,6 +66,7 @@ export function overviewProvider(reader: OverviewReader) {
     return {
       value: {
         current: current.value,
+        ...(events === undefined ? {} : { events }),
         ...(current.viewsBaseline
           ? { viewsBaseline: current.viewsBaseline }
           : {}),

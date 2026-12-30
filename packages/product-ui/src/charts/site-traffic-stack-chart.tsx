@@ -21,6 +21,12 @@ import { Spinner } from "@insightflare/ui/spinner";
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 
 import { cn } from "../utils/cn";
+import {
+  CHART_GRID,
+  CHART_MIN_TICK_GAP,
+  CHART_TICK,
+  chartPlotMargin,
+} from "./chart-chrome";
 import { displayCategoryColor } from "./chart-colors";
 import { intlLocale, numberFormat } from "./chart-format";
 import { formatI18nTemplate } from "./chart-format";
@@ -91,8 +97,12 @@ function createZeroValueChartData(
   series: readonly SiteTrafficSeriesItem[],
 ): SiteTrafficChartRow[] {
   const start = startOfZonedInterval(from, interval, timeZone);
-  const end = startOfZonedInterval(to, interval, timeZone);
-  if (!Number.isFinite(start) || !Number.isFinite(end) || start > end) {
+  if (
+    !Number.isFinite(start) ||
+    !Number.isFinite(to) ||
+    from >= to ||
+    start >= to
+  ) {
     return [];
   }
 
@@ -100,7 +110,7 @@ function createZeroValueChartData(
   let timestampMs = start;
   for (
     let index = 0;
-    index < MAX_INITIAL_CHART_POINTS && timestampMs <= end;
+    index < MAX_INITIAL_CHART_POINTS && timestampMs < to;
     index += 1
   ) {
     const row: SiteTrafficChartRow = { timestampMs };
@@ -613,7 +623,7 @@ const SiteTrafficStackPlot = memo(function SiteTrafficStackPlot({
       >
         <BarChart
           data={chartData}
-          margin={{ left: 0, right: 8 }}
+          margin={chartPlotMargin(true, 8)}
           barCategoryGap="12%"
           barGap={2}
           onMouseMove={(state) => {
@@ -633,7 +643,7 @@ const SiteTrafficStackPlot = memo(function SiteTrafficStackPlot({
             onHoverPoint(null);
           }}
         >
-          <CartesianGrid vertical={false} />
+          <CartesianGrid {...CHART_GRID} />
           <XAxis
             dataKey="timestampMs"
             tickFormatter={(value) =>
@@ -641,8 +651,9 @@ const SiteTrafficStackPlot = memo(function SiteTrafficStackPlot({
             }
             tickLine={false}
             axisLine={false}
+            tick={CHART_TICK}
             tickMargin={8}
-            minTickGap={14}
+            minTickGap={CHART_MIN_TICK_GAP}
           />
           <YAxis
             width={yAxisWidth}
@@ -652,6 +663,7 @@ const SiteTrafficStackPlot = memo(function SiteTrafficStackPlot({
             allowDecimals={false}
             tickLine={false}
             axisLine={false}
+            tick={CHART_TICK}
             tickMargin={4}
           />
           <ChartTooltip

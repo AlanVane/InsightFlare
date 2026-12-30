@@ -10,13 +10,19 @@ import { experimental_readRawConfig } from "wrangler";
 
 import { canonicalOrigin } from "../src/lib/instance-origin";
 import {
+  assertGeneratedArtifactMatchesSourceConfig,
   type CommonOptions,
   createRuntime,
   localCli,
   parseCommonOptions,
+  readGeneratedArtifactProvenance,
   readOption,
+  resolveConfigPath,
+  type ResolvedEffectiveEnv,
   type StageResult,
   targetEnv,
+  validateEffectiveWranglerEnv,
+  validateTaskRunnerBinding,
 } from "./shared/deploy-runtime";
 import { ROOT_DIR } from "./shared/paths";
 import {
@@ -171,17 +177,18 @@ export async function deployWorker(
       (arg) => arg === "--" + name || arg.startsWith("--" + name + "="),
     );
     const value = readOption(argv, name);
-    if (
-      flags.length > 1 ||
-      (flags.length && (!value?.trim() || value.startsWith("--")))
-    )
+    const invalidValue =
+      name === "env"
+        ? value === undefined || value.startsWith("--")
+        : !value?.trim() || value.startsWith("--");
+    if (flags.length > 1 || (flags.length && invalidValue))
       throw Error("Expected a single value for --" + name);
   }
   if (argv.some((arg) => arg.startsWith("--dry-run=")))
     throw Error("Use --dry-run without a value");
+  if (argv.some((arg) => arg.startsWith("--allow-remote=")))
+    throw Error("Use --allow-remote without a value");
   const options = parseCommonOptions(argv);
-  // Wrangler also accepts CLOUDFLARE_ENV. Pin it on both child commands.
-  options.envName ||= process.env.CLOUDFLARE_ENV;
   if (options.target === "local")
     throw Error(
       "deploy does not support target=local; use publish for releases.",
@@ -189,10 +196,66 @@ export async function deployWorker(
   const generated = path.join(root, "dist", "server", "wrangler.json");
   const explicitConfig =
     readOption(argv, "config") ?? process.env.INSIGHTFLARE_WRANGLER_CONFIG;
-  let configPath =
-    explicitConfig === undefined && fs.existsSync(generated)
-      ? generated
-      : path.resolve(root, options.config);
+  let configPath: string;
+  let resolvedEnv: ResolvedEffectiveEnv;
+  if (explicitConfig === undefined) {
+    if (fs.existsSync(generated)) {
+      configPath = generated;
+      resolvedEnv = validateEffectiveWranglerEnv(configPath, options.envName);
+      if (
+        resolvedEnv.isFlattenedArtifact &&
+        readGeneratedArtifactProvenance(generated) !== null
+      ) {
+        assertGeneratedArtifactMatchesSourceConfig({
+          artifactPath: generated,
+          envName: options.envName,
+          requireProvenance: true,
+          sourceConfigPath: resolveConfigPath(options.config, root),
+          target: options.target,
+        });
+      }
+    } else {
+      configPath = resolveConfigPath(options.config, root);
+      resolvedEnv = validateEffectiveWranglerEnv(configPath, options.envName);
+    }
+  } else {
+    const resolvedExplicit = resolveConfigPath(explicitConfig, root);
+    const explicitResolvedEnv = validateEffectiveWranglerEnv(
+      resolvedExplicit,
+      options.envName,
+    );
+    if (
+      fs.existsSync(resolvedExplicit) &&
+      !explicitResolvedEnv.isFlattenedArtifact &&
+      fs.existsSync(generated)
+    ) {
+      const generatedResolvedEnv = validateEffectiveWranglerEnv(
+        generated,
+        options.envName,
+      );
+      if (generatedResolvedEnv.isFlattenedArtifact) {
+        assertGeneratedArtifactMatchesSourceConfig({
+          artifactPath: generated,
+          envName: options.envName,
+          requireProvenance: true,
+          sourceConfigPath: resolvedExplicit,
+          target: options.target,
+        });
+        configPath = generated;
+        resolvedEnv = generatedResolvedEnv;
+      } else {
+        configPath = resolvedExplicit;
+        resolvedEnv = explicitResolvedEnv;
+      }
+    } else {
+      configPath = resolvedExplicit;
+      resolvedEnv = explicitResolvedEnv;
+    }
+  }
+  const effectiveOptions: CommonOptions = {
+    ...options,
+    envName: resolvedEnv.effectiveEnvName,
+  };
   const origin = readOption(argv, "public-origin");
   if (origin !== undefined && !canonicalOrigin(origin))
     throw Error(
@@ -201,22 +264,31 @@ export async function deployWorker(
   const requestedDatabase =
     readOption(argv, "database") ?? process.env.INSIGHTFLARE_D1_DATABASE;
   const resolveSeed = () =>
-    seedTarget(configPath, options, origin, requestedDatabase);
+    seedTarget(configPath, effectiveOptions, origin, requestedDatabase);
   const seed = resolveSeed();
+  validateTaskRunnerBinding(configPath, {
+    envName: options.envName,
+    target: options.target,
+  });
   const assertUnchanged = () => {
     if (seed && JSON.stringify(resolveSeed()) !== JSON.stringify(seed))
       throw Error(
         "Worker DB or origin changed during deployment. Refusing instance initialization.",
       );
   };
-  const run = (args: string[]) =>
-    runtime.runCommand(
+  const run = (args: string[]) => {
+    const childEnv = targetEnv(effectiveOptions.target, {
+      envName: effectiveOptions.envName,
+      syncEnv: true,
+    });
+    return runtime.runCommand(
       process.execPath,
       [localCli(ROOT_DIR, "wrangler", "bin/wrangler.js"), ...args],
-      targetEnv(options.target),
+      childEnv,
     );
+  };
   try {
-    await run(deployArgs(options, configPath));
+    await run(deployArgs(effectiveOptions, configPath));
   } catch (error) {
     if (!isAnalyticsEngineNotEnabledError(deployLogText(runtime, error)))
       throw error;
@@ -226,13 +298,13 @@ export async function deployWorker(
     configPath = writeAnalyticsEngineDisabledConfig(
       runtime,
       configPath,
-      options.envName,
+      effectiveOptions.envName,
     );
     assertUnchanged();
-    await run(deployArgs(options, configPath));
+    await run(deployArgs(effectiveOptions, configPath));
   }
   if (!seed) {
-    if (!options.dryRun && options.target === "cf")
+    if (!effectiveOptions.dryRun && effectiveOptions.target === "cf")
       runtime.rlog.info(
         "No unique custom domain detected. For an unconfigured instance, confirm the public address once in System Settings as an administrator.",
       );
@@ -257,7 +329,7 @@ export async function deployWorker(
     "DB",
     "--config",
     configPath,
-    ...(options.envName ? ["--env", options.envName] : []),
+    ...(effectiveOptions.envName ? ["--env", effectiveOptions.envName] : []),
     "--remote",
     "--command",
     sql,

@@ -1,0 +1,73 @@
+import { describe, expect, it } from "vitest";
+
+import { DEFAULT_CMP } from "@insightflare/sdk-config/settings";
+import { assembleTracker } from "../src/assemble";
+import type { TrackerFeature } from "@insightflare/sdk-config/plugins";
+import { TRACKER_FRAGMENTS } from "../src/fragments.generated";
+import { defaultConfig, load } from "./harness";
+
+const STORED = "__insightflare_visitor_site_test__";
+describe("sites only get the code they use", () => {
+  const assemble = (features: TrackerFeature[], config = {}) =>
+    assembleTracker(TRACKER_FRAGMENTS, features, {
+      ...defaultConfig(features),
+      ...config,
+    });
+
+  it("ships the consent-aware vitals only with the consent adapter", () => {
+    expect(assemble(["vitals"])).toContain(TRACKER_FRAGMENTS.vitals);
+    const consent = assemble(["vitals", "cmp"], { cmp: DEFAULT_CMP });
+    expect(consent).toContain(TRACKER_FRAGMENTS.vitalsCmp);
+    expect(consent).not.toContain(TRACKER_FRAGMENTS.vitals);
+    expect(assemble(["vitals", "debug"])).toContain(
+      TRACKER_FRAGMENTS.vitalsDebug,
+    );
+    expect(
+      assemble(["vitals", "cmp", "debug"], { cmp: DEFAULT_CMP }),
+    ).toContain(TRACKER_FRAGMENTS.vitalsCmpDebug);
+  });
+});
+
+it("forgets a visitor id stored by an earlier page when consent is denied", () => {
+  const visit = (value?: string) => {
+    const t = load(["cmp", "visitor", "pageview"], {
+      config: { cmp: DEFAULT_CMP },
+      storage: { [STORED]: "earlier" },
+    });
+    if (value) t.api().setAnalyticsConsent(DEFAULT_CMP.category, value);
+    const kept = t.store.has(STORED);
+    t.win.close();
+    return kept;
+  };
+  // Undecided is not a withdrawal.
+  expect(visit()).toBe(true);
+  expect(visit("unknown")).toBe(true);
+  expect(visit("denied")).toBe(false);
+});
+
+it("reports a PWA launch once consent is granted, and only once", async () => {
+  const t = load(["cmp", "pwa"], {
+    config: { cmp: DEFAULT_CMP },
+    before(w) {
+      Object.defineProperty(w.navigator, "standalone", { value: true });
+    },
+  });
+  try {
+    expect(await t.records()).toEqual([]);
+    for (const value of ["granted", "denied", "granted"])
+      t.api().setAnalyticsConsent(DEFAULT_CMP.category, value);
+    expect((await t.records()).map((r) => r.name)).toEqual(["#pwa_launch"]);
+  } finally {
+    t.win.close();
+  }
+});
+
+it("rejects a missing site search result without throwing into the page", () => {
+  const t = load(["siteSearch"]);
+  try {
+    expect(t.api().reportSiteSearch(undefined)).toBe(false);
+    expect(t.api().reportSiteSearch(null)).toBe(false);
+  } finally {
+    t.win.close();
+  }
+});

@@ -1,5 +1,7 @@
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 
+import { assertD1Bindings, assertD1PreparedSql } from "./d1-limits";
+
 export interface SqliteD1Trace {
   readonly preparedSql: string[];
   readonly bindings: SQLInputValue[][];
@@ -14,10 +16,12 @@ export function createSqliteD1Database(
   return {
     prepare(sql: string) {
       trace?.preparedSql.push(sql);
+      assertD1PreparedSql(sql);
       const statement = database.prepare(sql);
       let bindings: SQLInputValue[] = [];
       const prepared = {
         bind(...values: SQLInputValue[]) {
+          assertD1Bindings(values);
           bindings = values;
           trace?.bindings.push(values);
           return prepared;

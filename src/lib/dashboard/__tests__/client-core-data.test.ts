@@ -51,7 +51,8 @@ vi.mock("@/lib/dashboard/client/request", () => ({
   fetchPrivateJson: vi.fn(),
   fetchPrivateJsonMutate: vi.fn(),
 }));
-vi.mock("@/lib/dashboard/client/utils", () => ({
+vi.mock("@/lib/dashboard/client/utils", async (original) => ({
+  ...(await original<object>()),
   normalizePaginatedCollection: vi.fn((value: unknown) => {
     if (!value || typeof value !== "object" || Array.isArray(value)) {
       throw new Error("pagination_contract_violation");
@@ -611,6 +612,37 @@ describe("fetchEventTypeFieldValues", () => {
       { signal: undefined },
     );
   });
+
+  it.each(["#element_click", "#element_impression"])(
+    "uses the exact system identity for %s ranking with filters",
+    async (name) => {
+      fetchPrivateJsonMock.mockResolvedValueOnce(
+        emptyEventFieldValues("/elementKey", "string"),
+      );
+      await fetchEventTypeFieldValues(
+        "site-1",
+        window,
+        "system:" + name,
+        "/elementKey",
+        "string",
+        dashboardFilterDocumentFromPresentation({ path: "/docs" }),
+        { limit: 10, resolvedScope: "visitor" },
+      );
+      expect(fetchPrivateJsonMock).toHaveBeenCalledWith(
+        "/api/private/event-type-field-values",
+        expect.objectContaining({
+          eventKey: "system:" + name,
+          fieldPath: "/elementKey",
+          scope: "visitor",
+          limit: 10,
+        }),
+        { signal: undefined },
+      );
+      expect(fetchPrivateJsonMock.mock.calls[0][1]).not.toHaveProperty(
+        "eventName",
+      );
+    },
+  );
 
   it("passes the resolved scope with event payload value filters", async () => {
     fetchPrivateJsonMock.mockResolvedValueOnce(

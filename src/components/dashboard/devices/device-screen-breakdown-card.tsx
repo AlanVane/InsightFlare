@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   DonutChart,
   type DonutChartDataPoint,
+  useHeldHighlight,
 } from "@insightflare/product-ui/charts";
 import { AsyncContent as ContentSwitch } from "@insightflare/ui/async-content";
 import { Button } from "@insightflare/ui/button";
@@ -36,7 +37,7 @@ import {
   createComparisonTableColumns,
 } from "@/components/dashboard/comparison/comparison-table";
 import { useDashboardQueryReady } from "@/components/dashboard/shell/dashboard-query-provider";
-import { fetchClientDimensionTrend } from "@/lib/dashboard/client/data/index";
+import { deviceScreenBreakdownQueryOptions } from "@/lib/dashboard/client/data/devices";
 import type { PrivateReadTransport } from "@/lib/dashboard/client/data/types";
 import type { DashboardComparisonQuery } from "@/lib/dashboard/comparison-query";
 import {
@@ -260,7 +261,7 @@ function ScreenCategoryPieCard({
 
     return { current, comparison };
   }, [bucketSummary, comparisonBucketSummary, messages]);
-  const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
+  const [highlightedKey, setHighlightedKey] = useHeldHighlight();
   const hasComparison = donutData.comparison !== undefined;
   const chartData = donutData.current;
 
@@ -301,7 +302,7 @@ function ScreenCategoryPieCard({
               {percentFormat(locale, item.share)}
             </span>
             {comparisonItem ? (
-              <span className="font-mono tabular-nums text-chart-secondary">
+              <span className="font-mono tabular-nums text-chart-secondary-3">
                 {percentFormat(locale, comparisonItem.share)}
               </span>
             ) : null}
@@ -449,6 +450,7 @@ function ScreenValueListCard({
       ),
       getSearchText: (item: ScreenListItem) => item.label,
       getExportLabel: (item: ScreenListItem) => item.label,
+      getDisplayLabel: (item: ScreenListItem) => item.displayLabel,
       getClassName: () => "hover:brightness-95",
     }),
     [],
@@ -484,6 +486,7 @@ function ScreenValueListCard({
       }
       loadingLabel={messages.common.loading}
       emptyLabel={messages.common.noData}
+      export={{ labels: messages.common.tableExport }}
       headerHidden={!comparisonQuery}
       className="h-full"
       search={false}
@@ -703,46 +706,13 @@ export const DeviceScreenBreakdownCard = memo(
     const [comparisonMetric, setComparisonMetric] =
       useState<ComparisonTableMetric>("visitors");
     const screenTrendQuery = useQuery({
-      queryKey: [
-        "dashboard",
-        "device-screen-breakdown",
+      ...deviceScreenBreakdownQueryOptions({
         siteId,
-        window.from,
-        window.to,
-        window.timeZone,
-        window.interval,
+        window,
         filters,
-        comparisonQuery?.mode ?? "none",
-        comparisonQuery?.window.from ?? "none",
-        comparisonQuery?.window.to ?? "none",
-        comparisonQuery?.window.timeZone ?? "none",
-        comparisonQuery?.filters ?? null,
-      ],
-      queryFn: async ({ signal }) => {
-        try {
-          const [current, comparison] = await Promise.all([
-            fetchClientDimensionTrend(siteId, window, "screenSize", filters, {
-              limit: 10,
-              signal,
-              ...(transport ? { transport } : {}),
-            }),
-            comparisonQuery
-              ? fetchClientDimensionTrend(
-                  siteId,
-                  comparisonQuery.window,
-                  "screenSize",
-                  comparisonQuery.filters,
-                  { limit: 10, signal, ...(transport ? { transport } : {}) },
-                )
-              : Promise.resolve(null),
-          ]);
-          return { current, comparison };
-        } catch (error) {
-          if (error instanceof Error && error.name === "AbortError")
-            throw error;
-          return { current: EMPTY_TREND, comparison: null };
-        }
-      },
+        transport,
+        comparisonQuery,
+      }),
       enabled: queryReady,
     });
     const screenTrendData = screenTrendQuery.data ?? {

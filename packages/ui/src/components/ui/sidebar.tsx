@@ -18,6 +18,7 @@ import {
 } from "./sheet";
 import { Skeleton } from "./skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./tooltip";
+import { useUiLabels } from "./ui-labels";
 
 const SIDEBAR_COOKIE_NAME = "sidebar_state";
 const SIDEBAR_COOKIE_MAX_AGE = 60 * 60 * 24 * 7;
@@ -152,18 +153,24 @@ function Sidebar({
   className,
   children,
   dir,
+  "aria-label": ariaLabel,
   ...props
-}: React.ComponentProps<"div"> & {
+}: React.ComponentProps<"aside"> & {
   side?: "left" | "right";
   variant?: "sidebar" | "floating" | "inset";
   collapsible?: "offcanvas" | "icon" | "none";
 }) {
   const { isMobile, state, openMobile, setOpenMobile } = useSidebar();
+  const labels = useUiLabels();
+  const resolvedAriaLabel =
+    ariaLabel ??
+    (props["aria-labelledby"] ? undefined : labels.sidebarTitle || "Sidebar");
 
   if (collapsible === "none") {
     return (
-      <div
+      <aside
         data-slot="sidebar"
+        aria-label={resolvedAriaLabel}
         className={cn(
           "flex h-full w-(--sidebar-width) flex-col bg-sidebar text-sidebar-foreground",
           className,
@@ -171,7 +178,7 @@ function Sidebar({
         {...props}
       >
         {children}
-      </div>
+      </aside>
     );
   }
 
@@ -192,8 +199,10 @@ function Sidebar({
           side={side}
         >
           <SheetHeader className="sr-only">
-            <SheetTitle>Sidebar</SheetTitle>
-            <SheetDescription>Displays the mobile sidebar.</SheetDescription>
+            <SheetTitle>{labels.sidebarTitle}</SheetTitle>
+            <SheetDescription>
+              {labels.sidebarMobileDescription}
+            </SheetDescription>
           </SheetHeader>
           <div className="flex h-full w-full flex-col">{children}</div>
         </SheetContent>
@@ -222,9 +231,10 @@ function Sidebar({
             : "group-data-[collapsible=icon]:w-(--sidebar-width-icon)",
         )}
       />
-      <div
+      <aside
         data-slot="sidebar-container"
         data-side={side}
+        aria-label={resolvedAriaLabel}
         className={cn(
           "fixed inset-y-0 z-10 hidden h-svh w-(--sidebar-width) transition-[left,right,width] data-[side=left]:left-0 data-[side=left]:group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)] data-[side=right]:right-0 data-[side=right]:group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)] md:flex",
           SIDEBAR_TRANSITION_CLASS,
@@ -243,7 +253,7 @@ function Sidebar({
         >
           {children}
         </div>
-      </div>
+      </aside>
     </div>
   );
 }
@@ -251,9 +261,12 @@ function Sidebar({
 function SidebarTrigger({
   className,
   onClick,
+  "aria-label": ariaLabel,
   ...props
 }: Omit<React.ComponentProps<typeof Button>, "title">) {
   const { toggleSidebar } = useSidebar();
+  const labels = useUiLabels();
+  const label = ariaLabel ?? labels.toggleSidebar;
 
   return (
     <Tooltip>
@@ -263,6 +276,7 @@ function SidebarTrigger({
           data-slot="sidebar-trigger"
           variant="ghost"
           size="icon-sm"
+          aria-label={ariaLabel}
           className={cn(className)}
           onClick={(event) => {
             onClick?.(event);
@@ -271,25 +285,27 @@ function SidebarTrigger({
           {...props}
         >
           <RiSideBarLine />
-          <span className="sr-only">Toggle Sidebar</span>
+          <span className="sr-only">{label}</span>
         </Button>
       </TooltipTrigger>
-      <TooltipContent>Toggle Sidebar</TooltipContent>
+      <TooltipContent>{label}</TooltipContent>
     </Tooltip>
   );
 }
 
 function SidebarRail({
   className,
+  "aria-label": ariaLabel,
   ...props
 }: Omit<React.ComponentProps<"button">, "title">) {
   const { toggleSidebar } = useSidebar();
+  const labels = useUiLabels();
 
   return (
     <button
       data-sidebar="rail"
       data-slot="sidebar-rail"
-      aria-label="Toggle Sidebar"
+      aria-label={ariaLabel ?? labels.toggleSidebar}
       tabIndex={-1}
       onClick={toggleSidebar}
       className={cn(
@@ -308,31 +324,41 @@ function SidebarRail({
 }
 
 function SidebarInset({
+  as = "main",
   className,
   ...props
-}: React.ComponentProps<typeof motion.main>) {
+}: React.ComponentProps<typeof motion.main> & {
+  as?: "main" | "div";
+}) {
   const { state, isMobile } = useSidebar();
   const reduceMotion = useReducedMotion();
+  const sharedProps = {
+    layout: isMobile ? false : ("position" as const),
+    initial: false as const,
+    transition: {
+      layout: {
+        duration: reduceMotion ? 0 : 0.38,
+        ease: [0.4, 0, 0.2, 1] as const,
+      },
+    },
+    "data-slot": "sidebar-inset",
+    "data-sidebar-state": state,
+    className: cn(
+      "relative flex min-w-0 flex-1 flex-col bg-background md:peer-data-[variant=inset]:ml-0 md:peer-data-[variant=inset]:rounded-none md:peer-data-[variant=inset]:shadow-sm md:peer-data-[variant=inset]:peer-data-[state=collapsed]:ml-2",
+      className,
+    ),
+  };
 
-  return (
-    <motion.main
-      layout={isMobile ? false : "position"}
-      initial={false}
-      transition={{
-        layout: {
-          duration: reduceMotion ? 0 : 0.38,
-          ease: [0.4, 0, 0.2, 1],
-        },
-      }}
-      data-slot="sidebar-inset"
-      data-sidebar-state={state}
-      className={cn(
-        "relative flex min-w-0 flex-1 flex-col bg-background md:peer-data-[variant=inset]:ml-0 md:peer-data-[variant=inset]:rounded-none md:peer-data-[variant=inset]:shadow-sm md:peer-data-[variant=inset]:peer-data-[state=collapsed]:ml-2",
-        className,
-      )}
-      {...props}
-    />
-  );
+  if (as === "div") {
+    return (
+      <motion.div
+        {...sharedProps}
+        {...(props as React.ComponentProps<typeof motion.div>)}
+      />
+    );
+  }
+
+  return <motion.main {...sharedProps} {...props} />;
 }
 
 function SidebarInput({

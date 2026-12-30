@@ -10,7 +10,6 @@ import {
   createLogDoRuntime,
   instrumentLogDoStorage,
 } from "@/lib/edge/ingest/v2/runtime-host";
-import { wantsLogDo } from "@/lib/edge/ingest/v2/selection";
 import {
   initializeWalMeta,
   initializeWalSchema,
@@ -418,7 +417,11 @@ describe("LogDO host engine", () => {
           hotVisits: 0,
           coldVisits: 1,
           flushAttemptsScope: "stream",
-          schedule: { failures: 1, retryAt: now + 90_000 },
+          schedule: {
+            failures: 1,
+            retryAt: now + 90_000,
+            lastError: "offline",
+          },
         },
       });
       expect(f.storage.counters.rowsRead - reads).toBe(0);
@@ -428,7 +431,7 @@ describe("LogDO host engine", () => {
     }
   });
 
-  it("retains D1 retry deadline across reconstruction and clears it after success", async () => {
+  it("retains D1 retry deadline and lastError across reconstruction and clears them after success", async () => {
     const f = fixture();
     try {
       await f.engine.ingest(request(pv("one")));
@@ -438,6 +441,7 @@ describe("LogDO host engine", () => {
       await f.engine.alarm();
       const retry = f.engine.maintenance.diagnostics().retryAt;
       expect(retry).toBe(now + 90_000);
+      expect(f.engine.maintenance.diagnostics().lastError).toBe("offline");
       const recovered = new LogDoEngine({
         ...f.host,
         storage: f.storage.restart(),
@@ -445,6 +449,16 @@ describe("LogDO host engine", () => {
       expect(recovered.maintenance.diagnostics()).toMatchObject({
         failures: 1,
         retryAt: retry,
+        lastError: "offline",
+      });
+      expect(await (await recovered.diagnostic()).json()).toMatchObject({
+        logdo: {
+          schedule: {
+            failures: 1,
+            retryAt: retry,
+            lastError: "offline",
+          },
+        },
       });
       f.setTime(now + 61_000);
       await recovered.alarm();
@@ -455,6 +469,16 @@ describe("LogDO host engine", () => {
       expect(recovered.maintenance.diagnostics()).toMatchObject({
         failures: 0,
         retryAt: null,
+        lastError: null,
+      });
+      expect(await (await recovered.diagnostic()).json()).toMatchObject({
+        logdo: {
+          schedule: {
+            failures: 0,
+            retryAt: null,
+            lastError: null,
+          },
+        },
       });
       expect(
         f.storage.db.prepare("SELECT v FROM meta WHERE k=2").get(),
@@ -462,6 +486,112 @@ describe("LogDO host engine", () => {
       expect(f.d1.db.prepare("SELECT visit_id FROM visits").all()).toEqual([
         { visit_id: "one" },
       ]);
+    } finally {
+      f.close();
+    }
+  });
+
+  it("sanitizes, truncates, overwrites, and recovers persisted D1 lastError edge cases", async () => {
+    const f = fixture();
+    try {
+      await f.engine.ingest(request(pv("one")));
+
+      // 1. Control-character sanitization, whitespace trimming, and 512-char truncation
+      const rawMessage = ` \t\r\nD1\u0000err\u001b\u007f${"x".repeat(600)}\n `;
+      const expectedSanitized = `D1 err  ${"x".repeat(600)}`.slice(0, 512);
+      f.resolveDatabase.mockRejectedValueOnce(new Error(rawMessage));
+      f.setTime(now + 60_000);
+      f.storage.alarmAt = null;
+      await f.engine.alarm();
+
+      expect(f.engine.maintenance.diagnostics().lastError).toBe(
+        expectedSanitized,
+      );
+      expect(f.engine.maintenance.diagnostics().lastError).toHaveLength(512);
+      const persistedAfterFirst = JSON.parse(
+        String(
+          (
+            f.storage.db.prepare("SELECT v FROM meta WHERE k=2").get() as {
+              v: string;
+            }
+          ).v,
+        ),
+      ) as Record<string, unknown>;
+      expect(persistedAfterFirst.lastError).toBe(expectedSanitized);
+
+      // 2. Non-Error failure overwrites stale lastError with null and omits key from meta(k=2)
+      const secondRetryAt = f.engine.maintenance.diagnostics().retryAt!;
+      f.resolveDatabase.mockRejectedValueOnce("non-error string failure");
+      f.setTime(secondRetryAt);
+      f.storage.alarmAt = null;
+      await f.engine.alarm();
+
+      expect(f.engine.maintenance.diagnostics()).toMatchObject({
+        failures: 2,
+        lastError: null,
+      });
+      const persistedAfterNonError = JSON.parse(
+        String(
+          (
+            f.storage.db.prepare("SELECT v FROM meta WHERE k=2").get() as {
+              v: string;
+            }
+          ).v,
+        ),
+      ) as Record<string, unknown>;
+      expect("lastError" in persistedAfterNonError).toBe(false);
+
+      // 3. Control-char-only Error message also normalizes to null and omits key
+      const thirdRetryAt = f.engine.maintenance.diagnostics().retryAt!;
+      f.resolveDatabase.mockRejectedValueOnce(
+        new Error(" \n\r\t\u0000\u007f "),
+      );
+      f.setTime(thirdRetryAt);
+      f.storage.alarmAt = null;
+      await f.engine.alarm();
+      expect(f.engine.maintenance.diagnostics().lastError).toBeNull();
+      const persistedAfterBlank = JSON.parse(
+        String(
+          (
+            f.storage.db.prepare("SELECT v FROM meta WHERE k=2").get() as {
+              v: string;
+            }
+          ).v,
+        ),
+      ) as Record<string, unknown>;
+      expect("lastError" in persistedAfterBlank).toBe(false);
+
+      // 4. Persisted unsanitized meta(k=2) is sanitized and truncated on constructor recovery
+      f.storage.db.prepare("UPDATE meta SET v=? WHERE k=2").run(
+        JSON.stringify({
+          failures: 3,
+          retryAt: thirdRetryAt + 120_000,
+          lastError: `\nlegacy\t\u0007error ${"y".repeat(600)}`,
+        }),
+      );
+      const recoveredLegacy = new LogDoEngine({
+        ...f.host,
+        storage: f.storage.restart(),
+      });
+      expect(recoveredLegacy.maintenance.diagnostics().lastError).toBe(
+        `legacy  error ${"y".repeat(600)}`.slice(0, 512),
+      );
+      expect(recoveredLegacy.maintenance.diagnostics().lastError).toHaveLength(
+        512,
+      );
+
+      // 5. Malformed meta(k=2) rebuilds with lastError: null
+      f.storage.db
+        .prepare("UPDATE meta SET v=? WHERE k=2")
+        .run("{malformed-json");
+      const recoveredMalformed = new LogDoEngine({
+        ...f.host,
+        storage: f.storage.restart(),
+      });
+      expect(recoveredMalformed.maintenance.diagnostics()).toMatchObject({
+        failures: 1,
+        lastError: null,
+      });
     } finally {
       f.close();
     }
@@ -568,7 +698,7 @@ describe("LogDO formal Durable Object routing", () => {
       INSIGHTFLARE_E2E: "1",
     } as Env;
     const open = (
-      overrides: Partial<Env> = {},
+      overrides: Partial<Env> & Record<string, unknown> = {},
       name: string | null = "site",
     ) => {
       const state = {
@@ -619,53 +749,28 @@ describe("LogDO formal Durable Object routing", () => {
     };
   }
 
-  it("defaults to V2 and honors explicit V1 and the deployment allowlist", async () => {
+  function seedLegacyVisit(f: ReturnType<typeof fixture>) {
+    f.open({}, null);
+    f.storage.db
+      .prepare(
+        `INSERT INTO buffered_visits
+       (visit_id, site_id, visitor_id, session_id, status, started_at,
+        last_activity_at, pathname, hostname, created_at, updated_at)
+       VALUES ('old', 'site', 'visitor', 'old-session', 'open',
+        ?, ?, '/', 'example.com', ?, ?)`,
+      )
+      .run(now, now, now, now);
+  }
+
+  it("never routes an unidentifiable opaque namespace to the legacy writer", async () => {
     const f = fixture();
     try {
-      expect(wantsLogDo({}, "site")).toBe(true);
-      expect(wantsLogDo({}, "")).toBe(false);
-      expect(wantsLogDo({ INGEST_ENGINE: "v1" }, "site")).toBe(false);
-      expect(wantsLogDo({ INGEST_ENGINE_V2_SITES: "site" }, "site")).toBe(true);
-      expect(wantsLogDo({ INGEST_ENGINE_V2_SITES: "other" }, "site")).toBe(
-        false,
-      );
-      expect(wantsLogDo({ INGEST_ENGINE_V2_SITES: "" }, "site")).toBe(false);
-      expect(wantsLogDo({ INGEST_ENGINE_V2_SITES: "*" }, "site")).toBe(true);
+      const opaque = f.open({}, null);
+      expect((await opaque.fetch(request(pv("new")))).status).toBe(503);
       expect(
-        wantsLogDo(
-          { INGEST_ENGINE: "invalid" as Env["INGEST_ENGINE"] },
-          "site",
-        ),
-      ).toBe(false);
-      expect(wantsLogDo({ INGEST_ENGINE: "v2" }, "site")).toBe(true);
-      expect(
-        wantsLogDo(
-          { INGEST_ENGINE: "v2", INGEST_ENGINE_V2_SITES: " other, site " },
-          "site",
-        ),
-      ).toBe(true);
-      expect(
-        wantsLogDo({ INGEST_ENGINE: "v2", INGEST_ENGINE_V2_SITES: "" }, "site"),
-      ).toBe(false);
-      expect(
-        wantsLogDo(
-          { INGEST_ENGINE: "v1", INGEST_ENGINE_V2_SITES: "*" },
-          "site",
-        ),
-      ).toBe(false);
-      const v1 = f.open({
-        INGEST_ENGINE: "v2",
-        INGEST_ENGINE_V2_SITES: "other",
-      });
-      expect((await v1.fetch(request(pv("old")))).status).toBe(202);
+        f.storage.db.prepare("SELECT visit_id FROM buffered_visits").all(),
+      ).toEqual([]);
       expect(readMigrationMarker(f.storage)).toBeNull();
-      expect(await (await f.get(v1, "/active")).json()).toEqual({
-        ok: true,
-        activeNow: 1,
-      });
-      expect(await (await f.get(v1, "/diagnostic")).json()).not.toHaveProperty(
-        "logdo",
-      );
     } finally {
       f.close();
     }
@@ -674,8 +779,7 @@ describe("LogDO formal Durable Object routing", () => {
   it("activates an unnamed legacy instance from its verified persisted site", async () => {
     const f = fixture();
     try {
-      const old = f.open({ INGEST_ENGINE: "v1" });
-      await old.fetch(request(pv("old")));
+      seedLegacyVisit(f);
       const upgraded = f.open({}, null);
       expect(await (await f.get(upgraded, "/diagnostic")).json()).toMatchObject(
         { visits: { total: 1, dirty: { total: 1 } }, logdo: { engine: "v2" } },
@@ -693,11 +797,10 @@ describe("LogDO formal Durable Object routing", () => {
     }
   });
 
-  it("routes actual V1 -> V2 -> V1 -> V2 requests, forces D1, and reconstructs from the durable marker", async () => {
+  it("routes actual V1 -> V2 and ignores obsolete rollback requests, forces D1, and reconstructs from the durable marker", async () => {
     const f = fixture();
     try {
-      const v1 = f.open({ INGEST_ENGINE: "v1" });
-      await v1.fetch(request(pv("old")));
+      seedLegacyVisit(f);
       const v2 = f.open({
         INGEST_ENGINE: "v2",
         INGEST_ENGINE_V2_SITES: "site",
@@ -736,24 +839,17 @@ describe("LogDO formal Durable Object routing", () => {
       f.clock.mockReturnValue(now + 60_000);
       f.storage.alarmAt = null;
       await reconstructed.alarm();
-      const rollback = f.open({ INGEST_ENGINE: "v1" });
-      expect(
-        await (await f.get(rollback, "/diagnostic")).json(),
-      ).not.toHaveProperty("logdo");
-      expect(readMigrationMarker(f.storage)?.phase).toBe("v1");
-      await rollback.fetch(request(pv("after"), now + 60_000));
-      const second = f.open({ INGEST_ENGINE: "v2" });
-      expect(await (await f.post(second, "/flush?force=1")).json()).toEqual({
-        ok: true,
+      const withOldConfig = f.open({
+        INGEST_ENGINE: "v1",
+        INGEST_ENGINE_V2_SITES: "",
       });
       expect(
-        f.d1.db.prepare("SELECT visit_id FROM visits ORDER BY visit_id").all(),
-      ).toEqual([
-        { visit_id: "after" },
-        { visit_id: "new" },
-        { visit_id: "old" },
-      ]);
+        await (await f.get(withOldConfig, "/diagnostic")).json(),
+      ).toHaveProperty("logdo");
       expect(readMigrationMarker(f.storage)?.phase).toBe("v2");
+      expect(
+        f.d1.db.prepare("SELECT visit_id FROM visits ORDER BY visit_id").all(),
+      ).toEqual([{ visit_id: "new" }, { visit_id: "old" }]);
     } finally {
       f.close();
     }
@@ -767,39 +863,26 @@ describe("LogDO formal Durable Object routing", () => {
         const prepare = vi.spyOn(f.d1, "prepare").mockImplementation(() => {
           throw new Error("D1 unavailable");
         });
-        const deferred = f.open({ INGEST_ENGINE: "v2" });
-        expect(
-          await (await f.get(deferred, "/diagnostic")).json(),
-        ).not.toHaveProperty("logdo");
+        seedLegacyVisit(f);
+        const deferred = f.open();
+        await expect(deferred.fetch(request(pv("new")))).rejects.toThrow(
+          "D1 unavailable",
+        );
         expect(readMigrationMarker(f.storage)).toBeNull();
-        // V1 itself needs D1 for first-time session lookup. Restore D1
-        // before asserting that the selected V1 engine accepts a pageview.
-        prepare.mockRestore();
-        expect((await deferred.fetch(request(pv("old")))).status).toBe(202);
         expect(
-          await (await f.get(deferred, "/diagnostic")).json(),
-        ).not.toHaveProperty("logdo");
+          f.storage.db.prepare("SELECT visit_id FROM buffered_visits").all(),
+        ).toEqual([{ visit_id: "old" }]);
+        prepare.mockRestore();
         f.clock.mockReturnValue(now + 60_000);
         expect(
-          await (await f.get(deferred, "/diagnostic")).json(),
-        ).toHaveProperty("logdo");
-        const offline = vi.spyOn(f.d1, "prepare").mockImplementation(() => {
-          throw new Error("D1 unavailable");
-        });
-        const rollback = f.open({ INGEST_ENGINE: "v1" });
+          (await deferred.fetch(request(pv("new"), now + 60_000))).status,
+        ).toBe(202);
+        expect(await (await f.post(deferred, "/flush?force=1")).json()).toEqual(
+          { ok: true },
+        );
         expect(
-          await (await f.get(rollback, "/diagnostic")).json(),
-        ).toHaveProperty("logdo");
-        expect((await rollback.fetch(request(pv("new")))).status).toBe(202);
-        expect(readMigrationMarker(f.storage)?.phase).toBe("v2");
-        offline.mockRestore();
-        f.clock.mockReturnValue(now + 120_000);
-        expect(
-          await (await f.get(rollback, "/diagnostic")).json(),
-        ).not.toHaveProperty("logdo");
-        expect(
-          f.storage.db
-            .prepare("SELECT visit_id FROM buffered_visits ORDER BY visit_id")
+          f.d1.db
+            .prepare("SELECT visit_id FROM visits ORDER BY visit_id")
             .all(),
         ).toEqual([{ visit_id: "new" }, { visit_id: "old" }]);
       } finally {
@@ -2038,6 +2121,14 @@ describe("LogDO redundant lifecycle admission", () => {
       await skip(visibility("missing", "hidden", now));
       await skip(leave("missing", now));
       await f.engine.ingest(request(pv("visit")));
+      const effectsBeforeVisible = f.writeDataPoint.mock.calls.length;
+      expect(
+        await (
+          await f.engine.ingest(visibility("visit", "visible", now))
+        ).text(),
+      ).toBe("ok");
+      expect(core.state.visits.get("visit")?.visibilityAt).toBe(now);
+      expect(f.writeDataPoint.mock.calls.length).toBe(effectsBeforeVisible);
       await skip(visibility("visit", "visible", now));
       f.setTime(now + 2000);
       await f.engine.ingest(visibility("visit", "hidden", now + 2000));

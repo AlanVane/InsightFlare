@@ -2,6 +2,17 @@ import {
   parseAccountPreferencesPatch,
   readAccountPreferences,
 } from "@/lib/account-preferences";
+import { AI_CHART_FEATURE } from "@/lib/ai/chart-explanation";
+import {
+  AI_BACKGROUND_USER_ID,
+  AI_MODELS,
+  AI_REPORT_FEATURE,
+  type AiConfig,
+  defaultAiConfig,
+  parseAiConfigUpdate,
+  type PublicAiConfig,
+} from "@/lib/ai/config";
+import { AI_RULE_FEATURE } from "@/lib/ai/rule-description";
 import {
   defaultAnalyticsEngineConfig,
   redactAnalyticsEngineConfig,
@@ -10,11 +21,13 @@ import { generateDemoDoDiagnosticScoped } from "@/lib/demo/admin/do-diagnostic-v
 import { generateDemoInvocationMetrics } from "@/lib/demo/admin/invocation-metrics-v2";
 import {
   createDemoNotificationRule,
+  demoNotificationPlaces,
   generateDemoNotificationMessages,
   generateDemoNotificationRules,
   generateDemoNotificationTest,
 } from "@/lib/demo/admin/notifications";
 import {
+  controlDemoScheduledTask,
   generateDemoScheduledTasks,
   updateDemoScheduledTasks,
 } from "@/lib/demo/admin/scheduled-tasks";
@@ -28,6 +41,7 @@ import {
   getDemoTeams,
   getDemoUser,
   getDemoUsers,
+  updateDemoSiteConfig,
 } from "@/lib/demo/admin/users";
 import {
   generateDemoNotificationRulePreview,
@@ -65,6 +79,50 @@ import {
   demoLoginTurnstileConfig,
   demoNotificationPreferences,
 } from "./shared";
+/** Kept until the page reloads, as each save sends only what was edited. */
+let demoAiChanges: Partial<AiConfig> = {};
+
+function demoAiConfig(): PublicAiConfig {
+  const config = { ...defaultAiConfig(), ...demoAiChanges };
+  const [today, neuronsPerRequest] = [25, 11.4];
+  const entries = [
+    [AI_CHART_FEATURE, today - 5, getDemoUser().id] as const,
+    [AI_REPORT_FEATURE, 3, AI_BACKGROUND_USER_ID] as const,
+    [AI_RULE_FEATURE, 2, getDemoUser().id] as const,
+  ].map(([feature, requests, userId]) => ({
+    userId,
+    feature,
+    model: AI_MODELS[0].id,
+    neurons: requests * neuronsPerRequest,
+    requests,
+  }));
+  return {
+    ...config,
+    bindingAvailable: true,
+    models: AI_MODELS.map(({ id, label }) => ({ id, label, available: true })),
+    usage: {
+      day: new Date().toISOString().slice(0, 10),
+      usedNeurons: today * neuronsPerRequest,
+      reservedNeurons: 0,
+      providerExhausted: false,
+      entries,
+    },
+    trend: {
+      days: 30,
+      today: new Date().toISOString().slice(0, 10),
+      points: Array.from({ length: 30 }, (_, index) => {
+        const requests = index === 29 ? today : 9 + ((index * 7) % 23);
+        return {
+          day: new Date(Date.now() - (29 - index) * 86_400_000)
+            .toISOString()
+            .slice(0, 10),
+          requests,
+          neurons: requests * neuronsPerRequest,
+        };
+      }),
+    },
+  };
+}
 export function handleDemoAdminRoutes(
   context: DemoRuntimeContext,
 ): unknown | undefined {
@@ -90,6 +148,11 @@ export function handleDemoAdminRoutes(
     method === "DELETE"
   ) {
     if (path.includes("/admin/scheduled-tasks")) {
+      if (
+        bodyRecord.action !== undefined &&
+        !controlDemoScheduledTask(bodyRecord.taskKey, bodyRecord.action)
+      )
+        return demoBadRequest("The task cannot do this now");
       const retentionPatch =
         bodyRecord.retention &&
         typeof bodyRecord.retention === "object" &&
@@ -108,6 +171,16 @@ export function handleDemoAdminRoutes(
         retentionDays: bodyRecord.retentionDays,
       });
       return { ok: true, data: generateDemoScheduledTasks(params) };
+    }
+    if (path.includes("/admin/ai-config")) {
+      const update = parseAiConfigUpdate(bodyRecord);
+      if (!update.ok) return demoBadRequest(update.message);
+      demoAiChanges = {
+        ...demoAiChanges,
+        ...update.input,
+        updatedAt: Date.now(),
+      };
+      return { ok: true, data: demoAiConfig() };
     }
     if (path.includes("/admin/analytics-engine-config")) {
       const body = bodyRecord as {
@@ -197,10 +270,11 @@ export function handleDemoAdminRoutes(
           : {};
       return {
         ok: true,
-        data: {
-          ...getDemoSiteConfig(),
-          ...config,
-        },
+        data: updateDemoSiteConfig(
+          siteId || String(bodyRecord.siteId ?? ""),
+          config,
+          bodyRecord.blockingPatch,
+        ),
       };
     }
     if (path.includes("/admin/notification-email/test")) {
@@ -424,6 +498,7 @@ export function handleDemoAdminRoutes(
           fromName: String(emailBody.fromName || "InsightFlare"),
           fromEmail: String(emailBody.fromEmail || ""),
           replyTo: String(emailBody.replyTo || ""),
+          baseUrl: "https://demo.insightflare.net",
           resend: {
             configured,
             apiKeyHint: configured ? "••••demo" : "",
@@ -573,7 +648,7 @@ export function handleDemoAdminRoutes(
     return { ok: true, data: getDemoMembers(tid) };
   }
   if (path.includes("/admin/site-config")) {
-    return { ok: true, data: getDemoSiteConfig() };
+    return { ok: true, data: getDemoSiteConfig(siteId) };
   }
   if (path.includes("/admin/script-snippet")) {
     return { ok: true, data: getDemoScriptSnippet(siteId) };
@@ -581,6 +656,9 @@ export function handleDemoAdminRoutes(
   if (path.includes("/admin/api-keys")) {
     const tid = teamId || getDemoTeams()[0].id;
     return { ok: true, data: generateDemoApiKeys(tid) };
+  }
+  if (path.includes("/admin/ai-config")) {
+    return { ok: true, data: demoAiConfig() };
   }
   if (path.includes("/admin/analytics-engine-config")) {
     const config = defaultAnalyticsEngineConfig();
@@ -607,6 +685,7 @@ export function handleDemoAdminRoutes(
         messages: ruleId
           ? messages.filter((message) => message.ruleId === ruleId)
           : messages,
+        places: demoNotificationPlaces(teamId),
         unreadAttentionCount: messages.filter(
           (message) => message.requiresAttention && message.readAt === null,
         ).length,

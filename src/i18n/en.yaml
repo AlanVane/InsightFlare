@@ -1,4 +1,13 @@
 appName: InsightFlare
+appDescription: InsightFlare analytics dashboard
+uiPrimitives:
+  sidebarTitle: Sidebar
+  sidebarMobileDescription: Displays the mobile sidebar.
+  toggleSidebar: Toggle Sidebar
+  close: Close
+  loading: Loading
+  breadcrumb: breadcrumb
+  more: More
 uiGallery:
   searchLabel: Search UI components
   searchPlaceholder: Search components
@@ -31,15 +40,21 @@ uiGallery:
   expandCode: Expand code
   collapseCode: Collapse code
 navigation:
+  primary: Primary navigation
   overview: Overview
+  insights: Insights
   realtime: Real-time
   pages: Pages
   referrers: Referrers
   sessions: Sessions
+  paths: Paths
   events: Events
   funnels: Funnels
   goals: Goals
+  revenue: Revenue
   campaigns: Campaigns
+  attribution: Attribution
+  patterns: Patterns
   visitors: Visitors
   retention: Retention
   geo: Location
@@ -47,6 +62,10 @@ navigation:
   browsers: Browsers
   performance: Performance
   settings: Settings
+  traffic: Traffic
+  audience: Visitors
+  visitorList: All visitors
+  conversions: Conversions
 common:
   deviceLabels:
     desktop: Desktop
@@ -129,6 +148,7 @@ common:
     fileNameLabel: File name
     download: Export CSV
     empty: No rows available to export.
+    budgetExceeded: Export limit reached. Narrow the time range or add filters and try again.
   tableColumns:
     action: Columns
     title: Configure columns
@@ -183,6 +203,7 @@ dashboardHeader:
   compareCustomFilterDescription: Set separate filter conditions for the comparison.
   compareApply: Apply comparison
   compareCancel: Cancel
+  compareClose: "Turn off comparison"
   compareDisabled: Comparison is unavailable on this page.
   filterButton: Filter
   filterButtonEvent: Filter (Event)
@@ -198,8 +219,8 @@ dashboardHeader:
   rangeGroupAdvanced: Advanced
   intervalDisabledMinute: Minute interval is only available within 1 hour.
   intervalDisabledHour: Hour interval is only available within 7 days.
-  intervalDisabledDay: Day interval is only available within the last 90 days.
-  intervalDisabledWeek: Week interval is only available within the last 12 months.
+  intervalDisabledDay: Day interval is only available for ranges up to 90 days.
+  intervalDisabledWeek: Week interval is only available for ranges up to 12 months.
   filterTitle: Filters
   filterSubtitle: Create and save filters, or use your personal and team saved filters.
   filterDisabledRealtime: Filtering is unavailable on the real-time page.
@@ -956,6 +977,18 @@ filterBuilder:
     purchaseWithoutRefund:
       name: "Purchase without a refund record"
       description: "Select visitors matching: Purchase without a refund record. Example template: adapt paths, event names, payload properties, and thresholds to your site."
+    confirmedOrders:
+      name: "Confirmed orders"
+      description: "Select orders that your server reported as @purchase."
+    confirmedRenewals:
+      name: "Confirmed renewals"
+      description: "Select subscription renewals that your server reported as @purchase."
+    confirmedRepeatBuyers:
+      name: "Confirmed repeat buyers"
+      description: "Select visitors with at least two orders reported by your server."
+    confirmedSpend:
+      name: "Confirmed spend of at least 100 USD"
+      description: "Select visitors whose orders reported by your server add up to at least 100 USD. Adapt the currency and the amount in minor units to your site."
     pageAndEventSession:
       name: "Sessions with both pages and events"
       description: "Select sessions matching: Sessions with both pages and events."
@@ -1255,10 +1288,11 @@ overview:
   sourceLinkColumn: Source Link
   channelTab: Channel
   channelColumn: Channel
-  direct: Direct
+  direct: No referrer
   channelLabels:
     direct: Direct
     organic_search: Organic search
+    ai_assistant: AI assistants
     social: Social
     paid_search: Paid search
     paid_social: Paid social
@@ -1304,9 +1338,9 @@ referrers:
   radarLoyalty: Loyalty
   radarFrequency: Frequency
   radarTraffic: Traffic
-  directSourceNote: This traffic arrived without an external referring website.
+  directSourceNote: These visits have no referrer. They can be direct visits, or come from apps and links that do not pass on a source.
   breakdownTitle: Source Breakdown
-  directViews: Direct Views
+  directViews: Views without a referrer
   uniqueDomains: Unique Domains
   uniqueLinks: Unique Links
   topSource: Primary External Source
@@ -1408,23 +1442,6 @@ sessionDetail:
   performanceTitle: Current session performance
   range: Range
 events:
-  revenue:
-    title: "Revenue"
-    subtitle: "Confirmed purchases and refunds reported by your server, per currency. Analytics totals, not an accounting ledger."
-    empty: "No purchase or refund events in this range. Send @purchase and @refund events from your server to see revenue."
-    filtersIgnored: "Revenue does not apply dashboard filters."
-    currency: "Currency"
-    gross: "Gross"
-    refunds: "Refunds"
-    net: "Net"
-    orders: "Orders"
-    averageOrderValue: "Avg. order value"
-    refundRate: "Refund rate (same range)"
-    diagnosticsTitle: "Data checks"
-    unmatchedRefunds: "Refunds without a matching purchase"
-    currencyMismatchedRefunds: "Refunds in a different currency than their purchase"
-    overRefundedOrders: "Orders refunded more than their purchase amount"
-    loadFailed: "Revenue could not be loaded."
   title: Custom Events
   subtitle: Review event volume, context, payload fields, and raw trigger records.
   detailTitle: Event Detail
@@ -1551,6 +1568,7 @@ funnels:
   emptyHint: Create a funnel from pageviews and custom events to track conversion.
   loadError: Unable to load funnels.
   detailLoadError: Unable to load funnel analysis.
+  retry: Retry
   invalidFunnel: Add a name and at least two complete filters.
   created: Funnel created.
   createFailed: Unable to create funnel.
@@ -1569,9 +1587,510 @@ funnels:
   sessions: Sessions
   visitors: Visitors
   conversion: Conversion
+  pathsAfterStep: "Paths after this"
+  pathsOfDropOff: "Where drop-offs go"
+  pathsOfDropOffHint: "Sessions that have this step but do not reach the next one after it. Earlier steps are not checked, so the number can differ from the drop-off of the funnel."
   stepConversion: Step conversion rate
   dropOff: Drop-off
   updated: Updated
+attribution:
+  title: "Attribution"
+  subtitle: "Which visits led to a conversion, counted by the source of each session before it."
+  loadFailed: "Attribution could not be loaded."
+  conversion: "Conversion"
+  purchases: "Purchases"
+  goals: "Goals"
+  pages: "Pages"
+  events: "Events"
+  goalFallback: "Goal"
+  searchConversion: "Search goals, pages and events"
+  customCondition: "Custom condition"
+  saveAsGoal: "Save as goal"
+  counting: "Count"
+  countings:
+    visitor: "Once per visitor"
+    session: "Once per session"
+    every: "Every time"
+  countingDetails:
+    visitor: "Each visitor counts once. Activity without a visitor is not counted."
+    session: "Each session counts once. Activity without a visitor is not counted."
+    every: "Every match counts. Activity without a visitor is not counted."
+  lookback: "Lookback window"
+  lookbackDays: "Last {days} days"
+  renewals: "Renewals"
+  withoutRenewals: "Without renewals"
+  withRenewals: "With renewals"
+  model: "Attribution model"
+  models:
+    last_non_direct: "Last non-direct"
+    last: "Last touch"
+    first: "First touch"
+    linear: "Linear"
+  modelDescriptions:
+    last_non_direct: "The last source that is not direct gets the whole conversion. Direct only counts if there is no other source."
+    last: "The source of the last session gets the whole conversion."
+    first: "The source of the first session in the lookback window gets the whole conversion."
+    linear: "All sessions before the conversion get the same share."
+  trendTitle: "Conversion trend"
+  trendBy: "Trend value"
+  cumulativeConversions: "Total conversions"
+  sourcesTitle: "Sources"
+  utmTitle: "UTM parameters"
+  visitorsTitle: "Visitors"
+  compareTitle: "Model comparison"
+  compareDescription: "How each model divides the same conversions. The difference between first and last touch hints at the stage where a channel tends to appear."
+  compareBy: "Compared value"
+  selectionTitle: "Conversions credited to {dimension} {value}"
+  selectionHint: "Select a row of a table to see how the conversions credited to it are divided in the other tables. The page filter does not change."
+  selectionNote: "Numbers and shares in the other tables only count these conversions. The metrics, trend and paths still show all of them."
+  clearSelection: "Clear selection"
+  restValues: "Others"
+  notListed: "Not among the top values of this conversion, so it is part of “Others”."
+  conversionsTitle: "Conversion comparison"
+  conversionsDescription: "Where up to 4 conversions come from, side by side, with the same model and lookback. Purchases count per order, all others: {counting}."
+  addConversion: "Add conversion"
+  removeConversion: "Remove {name}"
+  conversions: "Conversions"
+  share: "Share"
+  converted: "Converted visitors"
+  convertedDetail: "Visitors with at least one conversion"
+  conversionRateDetail: "{converted} of {visitors} visitors converted"
+  netDetail: "After refunds of {refunds}"
+  averageValue: "Avg. value"
+  averageTouches: "Avg. sessions"
+  averageTouchesDetail: "Sessions up to the conversion, within the lookback window"
+  averageDelay: "Avg. time to convert"
+  averageDelayDetail: "From the first session to the conversion"
+  unattributed: "Not attributable"
+  coverage: "Attribution coverage"
+  coverageDetail: "{count} not attributable"
+  filterNotice: "The filter selects conversions. Their earlier sessions count whether or not they match it."
+  rateNotice: "The conversion rate is based on the visitors that match the filter. To see how many visitors of a page convert, filter by the page and set the filter scope to visitor."
+  refundNotice: "Refunds count for the source of their order, including refunds after the selected period, so net can differ from the revenue page."
+  unconvertedNotice: "Orders without an exchange rate, not included: {orders}."
+  noPurchases: "There are no purchases in this period. You can also choose a goal, a page or an event as the conversion."
+  pathsTitle: "Conversion paths"
+  pathsDescription: "Channels of the last 4 sessions before each conversion. Earlier sessions are combined, and paths with fewer sessions start further to the right. Wider bands stand for more conversions."
+  sessionsTitle: "Sessions before the conversion"
+  oneSession: "1 session"
+  sessionCount: "{count} sessions"
+  delaysTitle: "Time to convert"
+  commonPathsTitle: "Common paths"
+  commonPathsDescription: "Sources of the last 4 sessions before the conversion, in order."
+  singleSession: "All conversions took a single session, so there is no path diagram or distribution."
+  otherPaths: "{count} other paths"
+  withinHour: "Within 1 hour"
+  withinDay: "1–24 hours"
+  daysRange: "{from}–{to} days"
+  daysOrMore: "{days} days or more"
+  visitorsDescription: "As seen in the credited session."
+  otherChannels: "Remaining channels"
+  attributedOrders: "attributable orders"
+  attributedConversions: "attributable conversions"
+  shareOf: "Share of {total}"
+  pathSteps:
+    last: "Last session"
+    second: "2nd to last"
+    third: "3rd to last"
+    fourth: "4th to last"
+    earlier: "Earlier sessions"
+  dimensions:
+    referrer_site: "Site"
+    referrer: "Domain"
+    landing: "Entry page"
+    platform: "Ad platform"
+    source: "UTM source"
+    medium: "UTM medium"
+    term: "UTM term"
+    content: "UTM content"
+  platforms:
+    google: "Google Ads"
+    microsoft: "Microsoft Ads"
+    meta: "Meta Ads"
+    tiktok: "TikTok Ads"
+    linkedin: "LinkedIn Ads"
+    x: "X Ads"
+    baidu: "Baidu Ads"
+    yandex: "Yandex Direct"
+    none: "No ad click"
+sessionPaths:
+  title: "Paths"
+  subtitle: "The pages and events that visitors go through in a session, in order."
+  loadFailed: "Could not load the paths."
+  nodesLabel: "Steps to show"
+  direction: "Direction"
+  steps: "Number of steps"
+  stepCount: "{count} steps"
+  ids: "IDs in addresses"
+  mergeIds: "Merge IDs in addresses"
+  keepIds: "Keep IDs in addresses"
+  directories: "Directories"
+  keepDirectories: "Do not merge directories"
+  mergeDirectories: "Merge by directory, level {count}"
+  directoriesNotice: "A step with * stands for all pages in that directory. Several of them in a row count once."
+  searchAnchor: "Search pages and events"
+  sessionShare: "Share of all sessions"
+  sessionShareDetail: "Of {total} sessions"
+  averageSteps: "Average steps"
+  averageStepsDetail: "Repeated steps in a row count once"
+  single: "Single step"
+  diagram: "Path diagram"
+  diagramDescription: "Wider bands stand for more sessions. Each step names its 8 most common items, and repeated steps in a row count once."
+  passiveEvents: "Events that are recorded automatically, such as time on page, impressions, media progress and network changes, are left out."
+  firstVisit: "The start and end count from the first time a session reaches them, the end after the start."
+  otherNodes: "Remaining items"
+  shareOfSessions: "Share of sessions"
+  commonPaths: "Common paths"
+  path: "Path"
+  share: "Share"
+  otherPaths: "{count} other paths"
+  filterNotice: "The filter selects sessions. Their paths show all steps."
+  eventFilterNotice: "The filter applies to events, so paths only contain matching pages and events."
+  sessionsAll: "Sessions in the selected period"
+  sessionsStart: "Sessions that reach the start"
+  sessionsEnd: "Sessions that reach the end"
+  sessionsBoth: "Sessions that reach the end after the start"
+  sessionsStartMissed: "Sessions that reach the start but not the end"
+  reached: "Reached the end"
+  reachedDetail: "Of {total} sessions that reach the start"
+  outcome: "Whether the end is reached"
+  missedEnd: "Sessions that miss the end"
+  missedRate: "Missed the end"
+  missedNotice: "Only sessions that do not reach the end, up to their last step."
+  direct: "Direct"
+  directDetail: "{count} sessions have no step in between"
+  singleDetail: "{count} sessions have no other step"
+  moreSteps: "More steps"
+  noOtherStep: "No other step"
+  empty: "No session matches these conditions in the selected period."
+  viewSessions: "View sessions"
+  setAsStart: "Set as start"
+  setAsEnd: "Set as end"
+  nodeSessions: "{count} sessions"
+  saveAsFunnel: "Save as funnel"
+  funnelNotice: "A funnel allows other steps in between, while the steps of a path follow each other directly. So the numbers of the funnel can be higher."
+  funnelMergedNotice: "Funnels cannot merge IDs in addresses. Steps with :id match the start and end of the address instead, which can include other pages. You can change this in the filter."
+  restPaths: "Remaining paths"
+  exclude: "Exclude a step"
+  excludeNode: "Exclude from paths"
+  excluded: "Excluded"
+  excludedNotice: "What is excluded is not a step, so the steps before and after it follow each other."
+  showOnly: "Only show these sessions"
+  showAll: "Stop showing only these"
+  onlyThrough: "Only through"
+  removeCondition: "Remove condition: {name}"
+  clearConditions: "Clear all"
+  sessionsThrough: "Sessions through the chosen steps"
+  nodes:
+    pages: "Pages"
+    events: "Events"
+    both: "Pages and events"
+  forward:
+    shareOfStep: "Share of the step before"
+    title: "Forward from a start"
+    end: "Exit"
+    noEvent: "No later event"
+    step: "Step {step}"
+  backward:
+    shareOfStep: "Share of the step after"
+    title: "Back from an end"
+    end: "Entry"
+    noEvent: "No earlier event"
+    step: "{step} before"
+  start:
+    anchor: "Start"
+    session: "Session start"
+  end:
+    anchor: "End"
+    session: "Session end"
+insights:
+  title: "Insights"
+  subtitle: "Compares every day with what is usual and lists changes worth a look. Sudden rises and missing data are looked for every half hour."
+  filteredEmpty: "No insights match these filters."
+  empty: "Analyzed, nothing unusual"
+  emptyHint: "Changes worth a look will appear here."
+  loadFailed: "Insights could not be loaded."
+  actionFailed: "That did not work. Please try again."
+  offTitle: "Automatic insights are off"
+  offHint: "Once on, visitors, sources, pages, countries, events and goals are compared every day with what is usual, and unusual changes are listed. The past 30 days are looked at as well. No AI model is used."
+  offManagers: "Ask a team owner or admin to turn them on in the site settings."
+  turnOn: "Turn on"
+  offNote: "Automatic insights are off. These are earlier results."
+  notStarted: "Insights start by themselves within half an hour once the site has data."
+  preparing: "Preparing past data. This can take a while, and you can leave this page."
+  analyzing: "Analyzing…"
+  failed: "The last analysis failed. It will be retried automatically."
+  waiting: "About {count} more days of data are needed before the analysis can start."
+  short: "The history is still short, so days are compared with the past 4 weeks. After 9 weeks of data, they are compared with the past 8 weeks."
+  schedule: "Analyzed up to {day}, updated daily at {time} ({timeZone})"
+  openSettings: "Settings"
+  analyze: "Analyze now"
+  new: "New"
+  important: "Important"
+  automated: "Likely automated"
+  openImportant: "An important change is ongoing"
+  handling:
+    ignore: "Ignore"
+    undo: "Undo"
+    ignored: "Ignored"
+    normal: "Normal"
+    ignoredBy: "{name} ignored this change on {time}. It is reported again if it grows a lot or gets a new main source."
+    normalBy: "{name} marked this change as normal on {time}. These days do not count as usual; it is reported again if it grows a lot."
+    ignoredAt: "A team member ignored this change on {time}. It is reported again if it grows a lot or gets a new main source."
+    normalAt: "A team member marked this change as normal on {time}. These days do not count as usual; it is reported again if it grows a lot."
+    reason: "Do you know why?"
+    reasonPlaceholder: "For example: published a new article"
+    reasonSave: "Save as annotation"
+    reasonSaved: "Saved as an annotation of that day."
+    outdated: "This change has just been updated. Please have another look."
+    markNormal: "This is normal"
+  team:
+    subtitle: "Clear changes on the sites of this team compared with what is usual."
+    site: "Site"
+    allSites: "All sites"
+    empty: "Nothing unusual"
+    manage: "Manage sites"
+    manageHint: "Choose the sites that are analyzed every day."
+    allOn: "Turn all on"
+    allOff: "Turn all off"
+    save: "Save"
+  groups:
+    open: "Ongoing"
+    week: "Last 7 days"
+    month: "Last 30 days"
+    older: "Older"
+  status:
+    open: "Ongoing"
+    recovered: "Back to usual"
+    level: "New normal"
+    handled: "Decided"
+    stopped: "Still almost no data"
+    live: "Ongoing today"
+  lasted: "Lasted"
+  days: "{count} days"
+  mainSource: "Main source"
+  filters:
+    category: "Category"
+    importance: "Importance"
+    status: "Status"
+    all: "All categories"
+    allImportance: "Any importance"
+    important: "Important only"
+    allStatus: "Any status"
+  categories:
+    traffic: "Traffic"
+    event: "Events"
+    goal: "Goals"
+    quality: "Visit quality"
+    trend: "Long-term trend"
+    data: "Data problems"
+  subjects:
+    visitors: "Visitors"
+    source: "Visitors from {name}"
+    direct: "Visitors without a referrer"
+    page: "Visitors to {name}"
+    country: "Visitors from {name}"
+    campaign: "Visitors from campaign {name}"
+    event: "Count of event {name}"
+    goal: "Conversion rate of goal {name}"
+    bounceRate: "Bounce rate"
+    duration: "Average duration"
+    unknownCountry: "Share of visitors from unknown countries"
+  deletedGoal: "Deleted goal"
+  titles:
+    up: "{subject}: clearly up"
+    down: "{subject}: clearly down"
+    trendUp: "{subject}: rising over the past 4 weeks"
+    trendDown: "{subject}: falling over the past 4 weeks"
+    stopped: "Almost no data received"
+    spike: "{subject}: sudden rise"
+    silent: "No visits arriving"
+  numbers:
+    day: "{value}, usually about {expected}"
+    week: "{value} in 7 days, usually about {expected}"
+    month: "{value} in 28 days, {expected} in the 28 days before"
+    hours: "{value} in {hours} h, usually about {expected}"
+  detail:
+    show: "Show details"
+    hide: "Hide details"
+    noChart: "The chart will be here after the next analysis."
+    before: "28 days before"
+    inWindow: "{label} ({window})"
+    signals: "Related changes"
+    what: "What"
+    day: "Date"
+    value: "Actual"
+    expected: "Usual"
+    now: "Right now"
+    change: "Change"
+    firstSeen: "New"
+    course: "Timeline"
+    annotations: "Annotations nearby"
+    view: "View the data from that time"
+    loadFailed: "The details could not be loaded."
+  windows:
+    week: "7 days"
+    month: "28 days"
+    hours: "last {hours} h"
+  changes:
+    new: "First seen"
+    bigger: "Grew further"
+    cause: "Another source or item leads now"
+    important: "Became important"
+    returned: "Seen again"
+    recovered: "Back to usual"
+    level: "Did not go back and is the new normal"
+    stopped: "Still almost no data; not reported again"
+    live: "Seen while it began"
+    ended: "Ended"
+  settings:
+    enable: "Turn on automatic insights"
+    enableHint: "On by default. The past 30 days are looked at when they start."
+    time: "Time of analysis"
+    timeHint: "Analyzes the previous full day. A day is not analyzed again when you change this."
+    timeZone: "Time zone"
+    timeZoneHint: "Decides when a day starts. After a change, days are counted again in the new time zone; existing insights stay as they are."
+    timeWithZone: "{time} ({timeZone})"
+    scheduleTitle: "Schedule"
+    scheduleHint: "Every site can use its own time."
+    autoTime: "Chosen at the start"
+    statusTitle: "Status"
+    statusHint: "How the latest analysis went."
+    analyzed: "Analyzed up to"
+    notAnalyzed: "Not analyzed yet"
+    lastRun: "Last analysis"
+    nextRun: "Next analysis"
+    history: "Available history"
+    historyDays: "{count} days"
+    saved: "Saved."
+    saveFailed: "Could not be saved. Please try again."
+    never: "—"
+revenue:
+  title: "Revenue"
+  subtitle: "Confirmed purchases and refunds reported by your server. Analytics totals, not an accounting ledger."
+  loadFailed: "Revenue could not be loaded."
+  currency: "Currency"
+  originalCurrencies: "Original currencies"
+  convertTo: "Convert to"
+  convertedTo: "Converted to {currency}"
+  searchCurrency: "Search by code or name"
+  convertedNotice: "All orders are converted to {currency} at the rate of the day of purchase (UTC). Refunds use the rate of their order."
+  provisionalNotice: "Rates for the last few days are not published yet, so the latest earlier rate is used and amounts may still change slightly."
+  unconvertedNotice: "Orders without an exchange rate, not included: {orders} (refunds: {refunds})."
+  ratesUnavailable: "Exchange rates are not available right now. Amounts are shown in their original currency."
+  kind: "Order type"
+  allKinds: "All order types"
+  kindOneTime: "One-time"
+  kindInitial: "First subscription"
+  kindRenewal: "Renewal"
+  unclassified: "Unclassified"
+  gross: "Gross"
+  refunds: "Refunds"
+  net: "Net"
+  orders: "Orders"
+  averageOrderValue: "Avg. order value"
+  linkedOrders: "Linked to a visitor"
+  allLinked: "Every order is linked"
+  notLinked: "{none} without identity · {missing} with an unknown visit"
+  filterNotice: "The filter selects orders, and refunds follow their order. Refunds without a matching purchase are not counted."
+  scopeNotice: "With this filter scope, every order of a matching session or visitor is counted. Orders without that identity are left out."
+  unmatchedRefunds: "Refunds without a matching purchase"
+  currencyMismatchedRefunds: "Refunds in a different currency than their purchase"
+  overRefundedOrders: "Orders refunded more than their purchase amount"
+  trendTitle: "Revenue trend"
+  campaign: "Campaign"
+  country: "Country"
+  device: "Device"
+  unattributed: "No linked visit"
+  otherValues: "{count} more values"
+  noCampaign: "No campaign"
+  ordersTitle: "Orders"
+  searchOrders: "Search order ID"
+  ordersEmpty: "No matching orders"
+  time: "Time"
+  orderId: "Order ID"
+  amount: "Amount"
+  refundStatus: "Refund"
+  allRefundStates: "All refund states"
+  refundNone: "Not refunded"
+  refundPartial: "Partly refunded"
+  refundFull: "Refunded"
+  visitNotFound: "Visit not found"
+  noIdentity: "No identity"
+  linkStatus: "Link status"
+  allLinkStates: "All link states"
+  linkVisit: "Linked to a visit"
+  linkDirect: "Identity only"
+  issuesTitle: "Records to check"
+  refundIssue: "Problem"
+  issueUnmatched: "No matching purchase"
+  issueCurrencyMismatch: "Different currency"
+  issueOverRefunded: "Refunded too much"
+  issueConflictingReport: "Reported again with other content (not counted)"
+  conflictingReports: "Rejected reports that differ from what is recorded"
+  cancel: "Cancel"
+  dismissIssue: "Ignore"
+  dismissTitle: "Ignore this report?"
+  dismissDescription: "What is recorded stays as it is. Reports with the same content are no longer listed. This cannot be undone."
+  dismissFailed: "Could not ignore the report"
+  issuesLimited: "Only the latest {count} are listed."
+  orderDetails: "Order details"
+  paid: "Paid"
+  purchase: "Purchase"
+  refundId: "Refund ID"
+  transactions: "Transactions"
+  extraData: "Additional data"
+  noExtraData: "This event has no additional data"
+  technicalDetails: "Technical details"
+  orderUnlinked: "This order has no linked visit, so its source and visitor are unknown."
+  orderNoPurchase: "No purchase was found for this refund."
+  orderOtherCurrency: "A refund in another currency is not included in the refunded amount."
+  orderOverRefunded: "The refunds are higher than the purchase amount."
+  orderRefundsLimited: "Showing {shown} of {total} refunds. The amounts above include all of them."
+  cumulative: "Cumulative revenue"
+  viewRevenue: "Revenue"
+  viewComposition: "Composition"
+  compositionBy: "Compose by"
+  otherSeries: "Other"
+  cumulativeGross: "Total gross"
+  cumulativeOrders: "Total orders"
+  conversionRate: "Conversion rate"
+  conversionDetail: "{buyers} buyers of {visitors} visitors"
+  revenuePerVisitor: "Revenue per visitor"
+  revenuePerVisitorShort: "Per visitor"
+  revenuePerVisitorDetail: "Gross divided by all visitors"
+  visitorsUnavailable: "Not available with a filter on events or order types"
+  orderPage: "Order page"
+  grossDetail: "Paid by customers, with tax and shipping"
+  refundsDetail: "{share} of gross"
+  netDetail: "Gross minus refunds"
+  ordersDetail: "{count} refunds"
+  averageDetail: "Gross divided by orders"
+  guide:
+    title: "Set up revenue"
+    description: "Report confirmed purchases and refunds from your server."
+    apiKey: "Run this code on your server. The API key needs the events:system:write scope and must not be part of a web page."
+    http: "The second example calls the API without the SDK, for servers in other languages."
+    visit:
+      title: "Link the visitor"
+      description: "Read the visit ID at checkout, so that the order has a source and a visitor."
+      usage: "Read it when the order is created and save it with the order. A payment callback has no browser to read it from."
+      missing: "It is null if the visitor has not agreed to analytics or the tracking script is not running. The order still counts as revenue, but has no source."
+    setup:
+      title: "Install the server SDK"
+      description: "For Node.js and Cloudflare Workers. It sends in batches and retries on its own."
+      delivery: "purchase and refund only add to a queue, so true does not mean that the event has arrived. Events that cannot be delivered are passed to onError."
+      exit: "Call await insightflare.shutdown() before the process exits. On Cloudflare Workers, create one client per request and pass insightflare.flush() to ctx.waitUntil."
+    purchase:
+      title: "Report a purchase"
+      description: "Send @purchase once the payment is confirmed."
+      amount: "amountMinor is the total the customer paid, including tax and shipping, in the smallest unit of the currency: 1999 for 19.99 USD, 500 for 500 JPY."
+      kind: "kind is optional: one_time for a single purchase, initial for the first payment of a subscription, renewal for later ones."
+      repeat: "If a request fails, retry it with the same eventId; nothing is counted twice. Only the first report of an order ID is kept. Orders can be reported up to 30 days later."
+    refund:
+      title: "Report a refund"
+      description: "Send @refund once a full or partial refund is done."
+      usage: "orderId and currency must match the purchase, and each refund needs its own refundId. No visit ID is needed, because the source comes from the purchase."
 goals:
   title: Goals
   subtitle: Measure conversion from a single reusable event or page condition.
@@ -1601,6 +2120,7 @@ goals:
   emptyHint: Create a goal from a page condition or custom event to track conversion.
   loadError: Unable to load goals.
   detailLoadError: Unable to load goal analysis.
+  retry: Retry
   invalidGoal: Add a name and a complete conversion condition.
   created: Goal created.
   updatedSuccess: Goal updated.
@@ -1686,6 +2206,66 @@ visitorDetail:
   geoLocationTitle: Geo location
   performanceTitle: Current visitor performance
   range: Range
+trafficPatterns:
+  current: "Current"
+  difference: "Difference"
+  differenceNote: "Current period minus {label}, average {metric} per hour."
+  percentagePoints: "{value} pp"
+  comparisonDetail: "{label}: {value}"
+  moreNow: "More now"
+  moreBefore: "More in {label}"
+  differenceCell: "{day} {hour}: {change} (now {now}, {label} {before})"
+  comparisonUnclear: "One of the periods has no stable enough pattern to compare"
+  sameWeekday: "Median {weekday} in the last year: {value}"
+  singlePageDetail: "{count} sessions saw one page"
+  less: "Less"
+  more: "More"
+  title: "Traffic patterns"
+  subtitle: "When visitors come, and how steady the traffic is"
+  sessions: "Sessions"
+  views: "Views"
+  sessionsNoun: "sessions"
+  viewsNoun: "views"
+  reportTime: "Report time"
+  visitorTime: "Visitor local time"
+  loading: "Loading"
+  loadError: "Could not load the data"
+  retry: Retry
+  shortPeriod: "This period is shorter than two weeks, so treat patterns with caution."
+  busiest: "Busiest hours"
+  quietest: "Quietest hours"
+  shareOfTraffic: "{share} of traffic"
+  unclear: "No clear pattern"
+  insufficient: "Not enough data"
+  weekendTitle: "Weekends and weekdays"
+  noDifference: "No steady difference"
+  weekendHigher: "Weekends are busier"
+  weekdayHigher: "Weekdays are busier"
+  weekendDetail: "Per day: weekdays {weekday}, weekends {weekend}"
+  burst: "Burst days"
+  burstDetail: "Share of traffic from the busiest {days} days"
+  weekTitle: "Weekday and hour"
+  hoursTitle: "Hour of day"
+  averageNote: "Average {metric} per hour."
+  unplaced: "{count} are left out for lack of a visitor time zone."
+  allDays: "All days"
+  slot: "{day} {hour}: {value}"
+  typicalTitle: "A typical day"
+  typicalNote: "Based on the last 8 weeks, in report time."
+  todayHigher: "Today is above usual: {value} so far, usually {low}–{high} by now."
+  todayUsual: "Today is within the usual range: {value} so far, usually {low}–{high} by now."
+  todayLower: "Today is below usual: {value} so far, usually {low}–{high} by now."
+  weekdays: "Weekdays"
+  weekends: "Weekends"
+  usual: "Usual"
+  usualRange: "Usual range"
+  today: "Today"
+  calendarTitle: "Daily traffic"
+  calendarNote: "The last year in report time. Select a day to see it."
+  calendarDay: "{day}: {value}"
+  topDay: "Busiest day of the period"
+  direct: "Direct"
+  singlePage: "Single-page sessions"
 retention:
   title: Retention
   subtitle: Cohort-based visitor return analysis.
@@ -1713,6 +2293,7 @@ retention:
     to reveal the retention shape sooner.
   loadError: Unable to load retention data.
   unavailableCell: This cohort has not reached this period yet.
+  partialPeriod: "Period still running, left out of averages"
   visitorsDetail: Visitors
   rateDetail: Retention
   cohortDetail: Cohort date
@@ -1879,26 +2460,488 @@ performance:
   statusColumn: Status
 share: {}
 siteSettings:
+  sdkGuide:
+    title: "Advanced usage"
+    description: "Most sites only need the script. Use these examples to track more, or to control what is sent."
+    copy: "Copy code"
+    copied: "Code copied."
+    copyFailed: "Couldn't copy. Select the code and copy it manually."
+    ready: "Call these after the script has loaded, for example in a button's click handler."
+    options: "window.insightflareOptions must come before the tracking script. If the page already has the tracking script, don't add it again. To use several options, combine them in one object."
+    required: "First turn on “{setting}” in “{section}”. Otherwise, visits stop being recorded once you add this code."
+    events:
+      title: "Track custom events"
+      description: "Count actions such as sign-ups and orders."
+      usage: "track records every call. trackOnce records each event name once until the page reloads. Properties set with setGlobalProperties are added to every later event."
+    identify:
+      title: "Identify signed-in users"
+      description: "Connect visits to the users of your site."
+      usage: "Call identify after sign-in and reset on sign-out. Call identify again whenever the page reloads. Use an internal ID rather than an email address or phone number."
+    consent:
+      title: "Wait for consent"
+      description: "Works with your site's consent banner."
+      usage: "Set active when the visitor accepts and disabled when they decline. Nothing is collected before that. Your site needs to remember the choice and apply it on the next page load."
+      deferred: "With the “{plugin}” plugin on, records made while waiting stay in the page's memory and are sent after consent."
+    beforeSend:
+      title: "Edit or filter before sending"
+      description: "Skip records you don't need, or remove sensitive content."
+      usage: "Return null to drop a record; otherwise always return record. You can change the page title, and the name and properties of your own events. Changing anything else drops the whole record."
+    transformUrl:
+      title: "Rewrite page URLs"
+      description: "For example, replace order numbers with one shared path."
+      usage: "Only the recorded URL changes, not the page the visitor opens. You can change the path, but query parameters and the hash can only be removed."
+    disable:
+      title: "Turn plugins off on some pages"
+      description: "Only affects pages that include this code."
+      usage: "Enter plugin IDs, shown under each plugin's name in “{section}”. Plugins marked “Whole site only” can't be turned off this way."
+    debug:
+      title: "See what is sent"
+      description: "Check that the tracking script is working."
+      usage: "Turn on the “{plugin}” plugin, then run this in the browser console. From then on, the console shows each type of record sent and the server's response."
+  advanced:
+    title: "Advanced"
+    rulesTitle: "Grouping and mapping"
+    description: "Most sites can skip these. Use them to tidy up page paths and event names in your reports."
+    ruleCount: "Rules: {count}"
+    unset: "Not set"
+    modified: "Unsaved changes"
+    invalid: "Needs attention"
+  pathAliases:
+    title: "Path grouping"
+    description: "Count several paths as one page in your reports. Rules apply to new visits."
+    rules: "Rules"
+    hint: "One rule per line, up to 64, written as original path | grouped path. For example, /docs/old | /docs. Use {id} to match a numeric ID: /products/{id} | /products/:id groups every product page."
+    invalid: "Some rules need attention. Each original path can appear only once, {id} must fill a whole path segment, and a grouped path can't be matched by another rule."
+    sample: "Try a path"
+    preview: "Recorded as"
+    invalidSample: "Enter a path that starts with /, such as /docs/old."
+    previewUnavailable: "Preview is unavailable because the blocking rules couldn't be loaded."
+    previewBlocked: "This path is blocked and won't be recorded."
+    previewHint: "See how a path will be recorded before you save."
+  ordinaryEvents:
+    title: "Event mapping"
+    description: "Rename events and tidy up their properties without changing your site's code. Rules apply to new events."
+    scope: "Works with events sent by the v7 browser SDK during a visit. Events from the server API and earlier SDK versions keep their original names."
+    destination: "Keep using the original event name in your code. Once a rule is saved, events sent directly under the new name are ignored."
+    rules: "Rules"
+    hint: "One rule per line: original name | new name | property: new property (value=new value). Separate properties with |. Properties and values you don't list are left out."
+    invalid: "Some rules need attention. Check the format, and make sure each name is used only once and isn't already used by Commerce, Data layer or Custom DOM events."
+    sampleName: "Try an event"
+    sampleProperties: "Properties (JSON)"
+    preview: "Recorded as"
+    previewUnavailable: "Fix the rules above to see a preview."
+    previewDropped: "This event won't be recorded because its name is the new name in a rule. Use the original name instead."
+    invalidSample: "Enter an event name and a valid JSON object."
+    previewHint: "See how an event will be recorded before you save."
+  plugins:
+    pluginFields:
+      recordText: "Record link and button text"
+      excludePaths: "Pages to skip, separated by commas (optional)"
+      excludePathsHint: "End a path with / to skip everything below it, such as /admin/."
+      hosts: "Your other domains, separated by commas (optional)"
+      extensions: "File extensions, separated by commas"
+      excludeFiles: "Files to skip, separated by commas (optional)"
+      contactChannels: "Channels to track"
+      shareChannels: "Channels to track"
+      clickSelectors: "More elements to track, separated by commas (optional)"
+      impressionSelectors: "Elements to track, separated by commas (optional)"
+      selectorsHint: "Use simple CSS selectors, such as .card, #plans or [data-plan]."
+      threshold: "Visible area needed (%)"
+      minVisibleMs: "Time on screen needed (ms)"
+      idleTimeoutMs: "Count as idle after (ms)"
+      minSegmentMs: "Shortest period to record (ms)"
+      notFoundPaths: "Error page paths, separated by commas (optional)"
+      notFoundPathsHint: "Add these if your site has dedicated error pages, such as /404."
+      searchParams: "URL parameters with the search term, separated by commas"
+      recordQuery: "Record search terms"
+      instantSearch: "Include search boxes that show results while typing"
+      invalid: "Check the highlighted fields. Entries can't repeat, and paths start with / without spaces, ? or #."
+      options:
+        email: "Email"
+        phone: "Phone"
+        sms: "SMS"
+        whatsapp: "WhatsApp"
+        telegram: "Telegram"
+        native: "Device share menu"
+        copy_link: "Copy link"
+        facebook: "Facebook"
+        x: "X"
+        linkedin: "LinkedIn"
+        other: "Other"
+        video: "Video"
+        audio: "Audio"
+      componentText: "Record the text on components"
+      copiedText: "Record the copied text"
+      excludeFields: "Fields to skip, separated by commas (optional)"
+      excludeFieldsHint: "Use the names shown in your reports, such as comment."
+      recordSize: "Record file size range"
+      minOfflineMs: "Ignore interruptions shorter than (ms)"
+      mediaTypes: "Types to track"
+      recordValue: "Record amounts and prices"
+      layerName: "Data layer variable"
+    cmpFields:
+      category: "Consent category"
+      timeout: "Consent wait time (ms)"
+    webMcpFields:
+      toolKeys: "Tool names"
+      hint: "One name per line, up to 32, such as search_docs. These names appear in your reports."
+      maxConcurrent: "Max concurrent calls (1–32)"
+      maxPerMinute: "Max calls per minute (1–120)"
+      recordErrors: "Record failure reasons"
+    ruleFields:
+      empty: "Add at least one item, or turn this plugin off."
+      remove: "Remove"
+      addEvent: "Add event"
+      addProperty: "Add property"
+      domSource: Browser event
+      eventSource: "Event in your data layer"
+      eventTarget: "Name in reports"
+      properties: "Properties to keep"
+      propertyFrom: "Original property, with . between levels"
+      propertyTo: "New property"
+      propertyKind: "Value type"
+      propertyValues: "Accepted values, separated by commas"
+      fixed: "Always add these properties (optional)"
+      invalid: "Check the highlighted fields. Names can't repeat, and event names can't start with #, @ or gtm."
+      mode: "What to record"
+      modes:
+        auto: "Every event"
+        mapped: "Only listed events"
+      layerName: "Data layer variable"
+      excludeEvents: "Events to skip, separated by commas (optional)"
+      autoHint: "Keeps numbers, yes or no values, and short codes such as pro. Leaves out free text, nested data and properties whose names suggest personal details."
+      propertyKinds:
+        string: "Text"
+        number: "Number"
+        boolean: "Yes or no"
+        enum: "Fixed choices"
+    sizeHint: "Estimated with gzip compression, including the SDK core and this site's settings. The actual size may differ slightly. Code shared by several plugins is counted once."
+    compressedSize: "About {size}"
+    uncompressedSize: "{size} uncompressed"
+    filters:
+      label: "Filter plugins"
+      all: "All"
+      enabled: "On"
+      changed: "Changed"
+      search: "Search plugins"
+      empty: "No plugins match."
+    title: Plugins
+    description: "Turn on what this site needs. The tracking script includes only the plugins you select."
+    unavailable: "Add a domain to this project to use browser plugins."
+    fields:
+      max: "Records to keep"
+      ttlSeconds: "Keep for (seconds)"
+      batch: "Records per batch"
+      waitMs: "Max wait (ms)"
+      retries: Retries
+    selectedCount: "Selected plugins"
+    selectedSize: "Script size"
+    sampleRate: "Share of visits to measure"
+    sampleHint: "Measures loading speed, responsiveness and layout stability (TTFB, FCP, LCP, CLS and INP). A higher share gives more precise results; a lower one stores less data."
+    groups:
+      collection: "Core collection"
+      links: "Links and elements"
+      forms: "Forms and content"
+      media: "Media, performance and environment"
+      integrations: "App integrations"
+      privacy: "Privacy, diagnostics and delivery"
+    status:
+      pendingEnable: "Turns on after saving"
+      pendingDisable: "Turns off after saving"
+      modified: "Unsaved changes"
+      invalid: "Needs attention"
+      unsupported: "Needs a newer InsightFlare version"
+      privacyBlocked: "Off in privacy mode"
+    metadata:
+      adds: "Adds about"
+      saves: "Turning off saves about"
+      usage: "Setup"
+      runtime: "Turn off per page"
+      projectOnly: "Whole site only"
+    usage:
+      automatic: "Works automatically"
+      declarative: "Add HTML attributes"
+      onDemand: "Call from your code"
+      consent: "Follows visitor consent"
+      delivery: "Works automatically"
+    documentation:
+      show: "Learn more"
+      hide: "Show less"
+      behavior: "How it works"
+      impact: "Good to know"
+      usage: "Setup"
+      example: "Example"
+      runtimeHint: "To turn this plugin off on certain pages, add this before the tracking script loads."
+    descriptions:
+      youtube: "See how much visitors watch of the YouTube videos on your site."
+      vimeo: "See how much visitors watch of the Vimeo videos on your site."
+      htmlMedia: "See which audio and video gets played, and how much of it."
+      internalLinks: "See which links visitors use to move around your site."
+      contactLinks: "See how often visitors reach out by email, phone, WhatsApp and other channels."
+      shareTracking: "See what visitors share, and where they share it."
+      fileSelection: "See how visitors use your upload fields, and which kinds of files they choose."
+      fileDownloads: "See which files visitors click to download."
+      siteSearch: "See how visitors use your site search, and how often it finds nothing."
+      cmp: "Start tracking only after a visitor accepts analytics in your consent banner."
+      commerce: "Follow visitors from viewing a product to buying it."
+      customDom: "Turn browser events your site already sends into analytics events."
+      dataLayer: "Use the events already in your site's data layer."
+      pwa: "See how many visitors install your web app and open it from their device."
+      printTracking: "See which pages visitors want to print."
+      networkConnectivity: "See how often visitors lose their connection, and for how long."
+      engagement: "Measure the time visitors actively spend on a page, not just how long it stays open."
+      webMcp: "See how often the WebMCP tools on your site are called, how long they take, and whether they succeed."
+      anchorNavigation: "See which sections visitors jump to on long pages."
+      uiInteraction: "See how visitors use tabs, accordions, dialogs and menus."
+      elementClick: "See which buttons visitors click."
+      elementImpression: "See how often important content appears on screen, such as a banner or pricing card."
+      formInteraction: "See how many visitors start, submit and give up on your forms."
+      formField: "Find the form fields that slow visitors down."
+      clipboard: "See which commands, codes and passages visitors copy."
+      notFound: "Find out how often visitors land on a page that doesn't exist."
+      visitor: "Recognize returning visitors and connect their visits with an anonymous ID."
+      hints: "Get more accurate browser, system and device details in your reports."
+      pageview: "Record a visit whenever a page loads. This is the basis for traffic, visitor and source reports."
+      spa: "Record page changes in apps built with React, Vue, Svelte and similar frameworks."
+      lifecycle: "Measure how long visits last, including when visitors switch tabs and come back."
+      click: "Send your own event when a visitor clicks a button or link, such as Sign up."
+      form: "Send your own event when a visitor submits a form."
+      outbound: "See which external sites visitors go to from yours."
+      vitals: "Measure how fast and stable your pages feel to real visitors."
+      debug: "Check what the SDK sends from your browser console."
+      deferred: "Keep activity in memory while you wait for consent, then send it once the visitor accepts."
+      queue: "Group records into fewer requests, and retry when the network fails."
+    details:
+      internalLinks:
+        behavior: "Records each click on a link to another page of your site: where it leads, its text, and whether it opened in a new tab."
+        impact: "Jumps within a page, downloads, contact links and share links are counted by their own plugins instead."
+        usage: "No setup needed. If your site spans several domains, list the others so links between them count as internal."
+      contactLinks:
+        behavior: "Recognizes email, phone, SMS, WhatsApp and Telegram links, and records which channel was used."
+        impact: "Phone numbers, addresses and link text are never recorded."
+        usage: "Links work right away. For a custom button, add data-insightflare-contact with the channel, such as email."
+      shareTracking:
+        behavior: "Records clicks on links that share to X, Facebook, LinkedIn, WhatsApp or Telegram, and which page of your site was shared."
+        impact: "A click counts as an intent to share. Only your code can report whether the share was completed."
+        usage: "Share links work right away. For a custom button, add data-insightflare-share with the channel. To report the result as well, leave the attribute off and call beginShare as shown."
+      fileSelection:
+        behavior: "Records how many files a visitor chose, what kind they are, such as images or documents, and roughly how large."
+        impact: "File names and contents are never read. Files count when chosen, before any upload starts."
+        usage: "Upload fields work right away. For drag and drop, call reportFileDrop(element, event) in your drop handler."
+      fileDownloads:
+        behavior: "Recognizes download links by their file extension or download attribute, and records the file's path and type with each click."
+        impact: "Clicks are counted, whether or not the download finishes. Query parameters aren't recorded."
+        usage: "No setup needed. If your code starts the download, call reportFileDownload with a name for the file. To give a link a clearer name in reports, add data-insightflare-name to it."
+      youtube:
+        behavior: "Records when playback starts, how long it lasts, how much was watched and errors, with the video's title."
+        impact: "Doesn't load any YouTube code or change your players. If a page loads YouTube's player code without connecting it to a video, that video isn't tracked."
+        usage: "The embed address needs enablejsapi=1. Nothing else to set up. Add data-insightflare-name to give a video a fixed name."
+      vimeo:
+        behavior: "Records when playback starts, how long it lasts, how much was watched and errors, with the video's title."
+        impact: "Doesn't load any Vimeo code, and never records the access link of a private video."
+        usage: "No setup needed: embedded Vimeo players are found automatically. Add data-insightflare-name to give one a fixed name."
+      htmlMedia:
+        behavior: "Records when playback starts, how long it lasts, how much was watched and errors, with the file's address and title."
+        impact: "Skipping ahead doesn't count as watching. Muted background videos that play on their own aren't tracked until a visitor turns on the sound. Watch time is recorded when playback ends or the visitor leaves the page."
+        usage: "No setup needed: video and audio elements are found automatically. Add data-insightflare-name to give one a fixed name."
+      siteSearch:
+        behavior: "Records a search when a visitor opens a results page, submits a search form or uses a search box. Reloading the page, browsing more results or changing filters doesn't count as another search."
+        impact: "Search terms appear in your reports. Terms that look like an email address, a phone number or another long number are left out, but names can't be recognized. Turn off “Record search terms” if visitors may enter sensitive details. Terms in your page URLs can still show up in page reports unless you turn off query parameters under Page URLs."
+        usage: "Most sites need no setup. If your results page uses a different URL parameter, add it to the list. To see searches with no results, call reportSiteSearch as soon as the results arrive. Add data-insightflare-ignore to a search box to leave it out."
+      cmp:
+        behavior: "Tracking stays off until your site confirms that the visitor accepted. If they withdraw consent, tracking stops and unsent records are cleared."
+        impact: "Without an answer, tracking stays off. After the wait time, getAnalyticsConsent() reports a timeout so you can check your banner."
+        usage: "Works with any consent banner. When the visitor makes a choice, call setAnalyticsConsent with your category and granted or denied. The SDK doesn't remember the choice, so call it every time a page loads."
+      commerce:
+        behavior: "Reads the standard GA4 shop events from your data layer, such as product views, cart changes and purchases, with products, quantities and amounts."
+        impact: "These events show shopping activity and aren't added to revenue. Report completed orders from your server. Order numbers, coupons and customer details are never recorded."
+        usage: "No setup needed if your site already sends GA4 shop events. Without a data layer, call reportCommerce when the action happens."
+      customDom:
+        behavior: "Listens for the browser events you list and records each one under the name you choose."
+        impact: "Only the properties you list are recorded. Values that look like an email address, phone number or token are removed."
+        usage: "Add the event here, then dispatch a CustomEvent on window. Its name is if:analytics: followed by the name you entered. Put any data in detail."
+      dataLayer:
+        behavior: "Reads the data layer your site already has, and records dataLayer.push and gtag events as custom events."
+        impact: "Doesn't change the data layer or affect other tools. Events from before a visitor's consent aren't added later. Records up to 100 events of 20 kinds per page view."
+        usage: "Works as it is. To keep more properties, switch to listed events and choose what to keep from each. Turn on debug logs to see in the console which properties were left out."
+      pwa:
+        behavior: "Records installs reported by the browser, and launches from the home screen or desktop."
+        impact: "Some browsers don't announce installs. If your app can confirm one another way, call reportPwaInstalled."
+        usage: "Installs and launches need no setup. To track your own install prompt, call reportPwaPrompt when it appears and again with the visitor's choice."
+      printTracking:
+        behavior: "Records when the browser's print dialog opens."
+        impact: "Browsers don't share whether a page was printed, so this shows interest in printing."
+        usage: "Works automatically. If you have your own print button, call reportPrintDialog with a name just before printing to see what it was for."
+      networkConnectivity:
+        behavior: "Records how long a visitor was offline, once the connection is back, along with the connection type if the browser shares it."
+        impact: "Nothing is recorded if the page is closed while offline."
+        usage: "No setup needed."
+      engagement:
+        behavior: "Measures how long a page is in view, and how much of that time the visitor scrolls, clicks, taps or types. Time stops counting once they are idle."
+        impact: "Only the fact that something happened is used, never keys, positions or content."
+        usage: "No setup needed. Allow a longer idle time if visitors read long articles."
+      webMcp:
+        behavior: "Times each tool call from start to finish, and records whether it succeeded, failed or was canceled."
+        impact: "Tool inputs and outputs are never collected. Calls that run longer than five minutes aren't counted."
+        usage: "Add your tool names here. In each tool's handler, call beginWebMcpCall with the tool name, then call the function it returns with the result."
+      anchorNavigation:
+        behavior: "Records when a visitor uses a link to jump to a section of the same page, with the section's anchor and the link's text."
+        impact: "Best for tables of contents and long documentation pages. Scrolling to a section isn't counted."
+        usage: "No setup needed."
+      uiInteraction:
+        behavior: "Records when visitors open or close accordions, dialogs and menus, or switch tabs, with the text shown on them."
+        impact: "Only changes that follow a visitor's action count. When one action changes several parts, only one is recorded. Up to 50 are recorded per page view."
+        usage: 'Works with details and dialog elements, and with components that use aria-expanded or role="tab". Add data-insightflare-name to give one a fixed name. For anything else, call beginUiInteraction.'
+      elementClick:
+        behavior: "Records clicks on every button, with its text and its name if it has one."
+        impact: "Links and form submissions are left to their own plugins, and elements with data-insightflare-event keep sending their own event. Up to 50 clicks are recorded per page view."
+        usage: "Buttons work right away. To track something else, add data-insightflare-click to it or enter a selector here. Without a value, the name comes from the element's id or name attribute."
+      elementImpression:
+        behavior: "Records an impression when enough of an element stays on screen for the time you set. Each name counts once per page view."
+        impact: "Time in a background tab doesn't count. Elements added later are included. Up to 50 are recorded per page view."
+        usage: "Add data-insightflare-impression with a name to each element, or enter a selector here for elements that have an id or name."
+      formInteraction:
+        behavior: "Records when a visitor starts a form and submits it, how long that takes, and at which field visitors give up. Submissions the browser refuses because of a missing or wrong field count separately."
+        impact: "What visitors type is never collected. Search forms belong to the Site search plugin. A form that your code sends without a submit event looks abandoned unless you report it. If you also use Form events, the same submission appears in both."
+        usage: "Forms work right away. They are named after their data-insightflare-name, id or name attribute, or the address they are sent to. To record whether a submission succeeded, call beginFormAttempt(form) in your submit handler, then the function it returns with success or failure."
+      formField:
+        behavior: "Records how long visitors spend on each field, whether they changed it, and how often they came back to it. Results are sent when the form is submitted or the visitor leaves."
+        impact: "What visitors type is never collected. Fields for passwords, payment details, email addresses, phone numbers and other personal information are skipped automatically."
+        usage: "Fields work right away if they have an id or name attribute. Add data-insightflare-name for a clearer name, or data-insightflare-ignore to leave a field out."
+      clipboard:
+        behavior: "Records the text visitors copy from your pages, up to 200 characters, and its length."
+        impact: "Text that looks like an email address, a phone number or a key is left out, but names can't be recognized. Copies from input fields and from areas with data-insightflare-ignore or data-insightflare-private aren't recorded. Turn off “Record the copied text” if your pages show personal data."
+        usage: "Works right away for text visitors select. For a copy button, call reportCopy with the element that holds the text. Add data-insightflare-name to an area to give it a name."
+      notFound:
+        behavior: "Recognizes error pages by the server's 404 response, a marker in the page, the paths you list, or a report from your code."
+        impact: "Each page view counts once. The address appears in page reports as usual."
+        usage: "If your server returns a 404 status, there's usually nothing to set up. In a single-page app, add data-insightflare-not-found to the message you show, or call reportNotFound."
+      visitor:
+        behavior: "Stores a random ID in the browser, used only for this site."
+        impact: "Without it, returning visitors can't be recognized. It isn't used when tracking strength is set to weak or a visitor is in privacy mode."
+        usage: "No setup needed. Call reset() when a user signs out to start fresh with a new ID."
+      hints:
+        behavior: "Asks the browser for details such as its version, the operating system version and the device model."
+        impact: "Available mainly in Chrome, Edge and other Chromium browsers. Other browsers are identified as usual, with less detail."
+        usage: "No setup needed."
+      pageview:
+        behavior: "Records the page address and where the visitor came from each time a page loads."
+        impact: "Keep this on for most sites. If you turn it off, page loads are recorded only when you call page()."
+        usage: "No setup needed. If your app decides when a page counts as viewed, turn this off and call page() yourself."
+      spa:
+        behavior: "Records a new visit when the address changes without a page reload, including back and forward."
+        impact: "Changes to query parameters or the hash count only if you keep them under Page URLs."
+        usage: "Works with any framework, with no setup. If you already call page() on route changes, turn this off to avoid counting twice."
+      lifecycle:
+        behavior: "Records when a visitor leaves, switches tabs or returns. Coming back after a long break counts as a new visit."
+        impact: "Without it, visit durations are incomplete. A visit may also have no end time if the browser closes unexpectedly."
+        usage: "No setup needed."
+      click:
+        behavior: "Sends an event when a visitor clicks an element that has a data-insightflare-event attribute."
+        impact: "Elements without the attribute aren't tracked. You can still send events from your code with track()."
+        usage: 'Set data-insightflare-event to your event name. Add details with data-insightflare-event-*, such as data-insightflare-event-section="header", or pass JSON in data-insightflare-event-data.'
+      form:
+        behavior: "Sends an event when a visitor submits a form you've marked."
+        impact: "Every submission counts, even if your server rejects it. To see starts and successful submissions, use Form completion."
+        usage: "On the form, set data-insightflare-event to your event name and data-insightflare-event-trigger to submit. Keep personal details out of the event properties."
+      outbound:
+        behavior: "Records a #outbound_click event with the link's address, domain and text when a visitor clicks a link to another site."
+        impact: "Query parameters and anything that looks like personal data are removed from the address. Subdomains count as other sites unless you list them under Internal links."
+        usage: "No setup needed."
+      vitals:
+        behavior: "Measures loading speed, responsiveness and layout stability on a share of visits."
+        impact: "On low-traffic sites, a higher share gives steadier results. Some browsers don't support every metric."
+        usage: "Choose the share of visits to measure. Nothing else to set up."
+      debug:
+        behavior: "Logs what the SDK sends and how the server responds. Logging stays off until you start it."
+        impact: "Visitors don't see any logs. You can turn this off once your setup works."
+        usage: "Run insightflare.debug() in the browser console. Run it again after reloading the page."
+      deferred:
+        behavior: "While consent is pending, records stay in memory on the page. They're sent if the visitor accepts and deleted if they decline."
+        impact: "Held records are lost if the visitor closes the page. Check that your privacy policy allows holding activity before consent. Don't use this together with Consent management, which collects nothing before consent and so leaves nothing to hold."
+        usage: "Set mode to pending before the script loads. When the visitor chooses, call setMode('active') to accept or setMode('disabled') to decline. On later pages, set mode to match their choice from the start."
+      queue:
+        behavior: "Sends records when a batch is full or the wait time is up, and tries again if the server is busy or the connection drops."
+        impact: "Useful for sites that send many events. Records may arrive slightly later, and any still waiting can be lost if the browser closes while offline."
+        usage: "The default settings suit most sites. Call flush() to send waiting records right away."
+    labels:
+      youtube: "YouTube"
+      vimeo: "Vimeo"
+      htmlMedia: "Audio and video"
+      siteSearch: "Site search"
+      internalLinks: "Internal links"
+      contactLinks: "Contact clicks"
+      shareTracking: "Shares"
+      fileSelection: "File selection"
+      fileDownloads: "File downloads"
+      cmp: "Consent management"
+      commerce: "Shopping activity"
+      customDom: "Custom DOM events"
+      dataLayer: "Data layer"
+      pwa: "PWA installs and launches"
+      printTracking: "Printing"
+      networkConnectivity: "Network connection"
+      engagement: "Engaged time"
+      webMcp: "WebMCP tool calls (experimental)"
+      anchorNavigation: "In-page navigation"
+      uiInteraction: "Component interactions"
+      elementClick: "Element clicks"
+      elementImpression: "Element impressions"
+      formInteraction: "Form completion"
+      formField: "Form fields"
+      clipboard: "Content copies"
+      notFound: "404 pages"
+      visitor: "Visitor recognition"
+      hints: "Device and browser information"
+      pageview: "Pageviews"
+      spa: "Single-page apps"
+      lifecycle: "Visit duration"
+      click: "Click events"
+      form: "Form events"
+      outbound: "Outbound clicks"
+      vitals: "Web performance"
+      debug: "Debug logs"
+      deferred: "Hold until consent"
+      queue: "Batch sending"
   title: "Project settings"
-  subtitle: "Configure project details, tracking, and sharing."
   sections:
+    nav: "Settings sections"
     basic:
-      title: "Project information"
-      description: "Manage project identity and public sharing."
-    tracking:
-      title: Tracking Settings
-      description: Configure how the tracker captures visits and performance data.
+      title: "General"
+      description: "Name, public sharing and install script."
+    collection:
+      title: "Collection and privacy"
+      description: "Choose which visits are recorded and how much detail is kept."
+    rules:
+      title: "Data rules"
+      description: "Leave out unwanted visits, and tidy up page paths and event names in reports."
     blocking:
-      title: Blocking Rules
-      description: Filter collection by request context before events reach storage.
+      title: "Blocking rules"
+      description: "Visits that match a rule are not recorded."
     protection:
-      title: Request Protection
-      description:
-        Control how detected bots and hosting or proxy traffic are handled
-        before requests enter analytics.
+      title: "Bot traffic"
+      description: "Choose whether automated visits are recorded."
+    reports:
+      title: "Reports"
+      description: "Choose how reports are shown by default."
+    insights:
+      title: "Automatic insights"
+      description: "Analyzes the data every day and finds unusual changes."
     danger:
-      title: Danger Zone
-      description: Destructive actions and operationally sensitive settings.
+      title: "Danger zone"
+      description: "Transfer or delete this project."
+  revenueCurrency:
+    title: "Revenue currency"
+    description: "The revenue page converts all orders to this currency by default. You can still switch on the page. Only currency codes are sent to the exchange rate service, never order data."
+    none: "Do not convert"
+  unsaved:
+    message: "You have unsaved changes."
+    invalid: "Some settings need attention before you can save."
+    discard: "Discard"
+    leaveTitle: "Discard unsaved changes?"
+    leaveDescription: "Your unsaved changes will be lost if you leave this page."
+    stay: "Keep editing"
+    leave: "Discard and leave"
   editTitle: "Project details"
   editSubtitle: "Update the project name, private path, and domain."
   nameLabel: "Project name"
@@ -1912,8 +2955,6 @@ siteSettings:
   publicSlugPlaceholder: e.g. my-site
   publicSlugHint: Customize the URL path identifier. Leave blank to generate one.
   publicLinkLabel: Public Link
-  publicLinkHint: Share analytics data with this link after public access is enabled.
-  publicDisabledHint: The sharing link appears after public access is enabled.
   copiedLink: Link copied
   trackingStrengthGroupTitle: Tracking Strength
   trackingStrengthDescription: Choose how aggressively the tracker identifies visitors.
@@ -1934,12 +2975,19 @@ siteSettings:
   hostingProxyBlockingEnabledLabel: Block hosting and proxy traffic
   hostingProxyBlockingEnabledHint: Block suspected bot requests from hosting or
     proxy networks. This is disabled by default.
-  queryHashGroupTitle: Query and Hash Tracking
-  queryHashGroupDescription: Control how query strings, URL hashes, and Do Not Track are handled.
-  trackQueryParamsLabel: Track Query Parameters
-  trackHashLabel: Track URL Hash
-  blockingRulesSave: Save Blocking Rules
-  blockingRulesSaving: Saving Blocking Rules...
+  queryHashGroupTitle: "Recorded URLs"
+  queryHashGroupDescription: "Choose whether query parameters and hashes are kept when page URLs are recorded."
+  queryRulesInert: "Query parameter blocking rules have no effect while query parameters aren't recorded. Record query parameters, or remove those rules."
+  queryHashPreviewOriginal: "Visited"
+  queryHashPreviewResult: "Recorded as"
+  pageUrlHookLabel: "Rewrite page URLs in code"
+  pageUrlHookDescription: "Add a transformUrl function to your site to change page URLs before they're recorded, for example to remove an order number. Turn this on first, then add the function."
+  pageUrlHookPolicy: "Can't be used together with path, query parameter or referrer blocking rules."
+  pageUrlHookBlocked: "Unavailable while path, query parameter or referrer blocking rules are set. Visits to pages that still use transformUrl aren't recorded until you remove the rules or the function."
+  beforeSendLabel: "Edit or filter records in code"
+  beforeSendDescription: "Add a beforeSend function to your site to change or drop records before they're sent. Turning this off makes the tracking script smaller, but pages that still set beforeSend no longer record anything."
+  trackQueryParamsLabel: "Record query parameters"
+  trackHashLabel: "Record URL hash"
   blockingRulesDialogs:
     testButton: Test
     helpButton: Help
@@ -1965,7 +3013,6 @@ siteSettings:
       it. If multiple lines match, the last matching line wins.
     actionBlock: Blocks when {example} matches
     actionAllow: Allows when {example} matches
-    statusEmpty: No blocking rules are currently set for {field}.
     statusValid: The current rules are valid.
     statusInvalid: The current rules are invalid. Click Help on the right for details.
     errorInvalidRule: Invalid rule.
@@ -2203,23 +3250,20 @@ siteSettings:
       testLabel: Region code
       testPlaceholder: US-CA
       testHint: Enter the COUNTRY-REGION_CODE value from metadata.
-  ignoreDoNotTrackLabel: Ignore Browser Do Not Track
+  respectPrivacySignalsLabel: "Respect browser privacy preferences"
+  respectPrivacySignalsDescription: "When this is on, visitors whose browser sends Do Not Track or Global Privacy Control are not recorded. Off by default."
   autoTrackGroupTitle: Auto Tracking
   autoTrackGroupDescription: Control automatic event capture behavior.
   autoTrackOutboundLinksLabel: Auto-track outbound link clicks
   autoTrackOutboundLinksHint: When enabled, clicking links to external domains
-    automatically reports outbound_click events.
+    automatically reports #outbound_click events.
   performanceGroupTitle: Performance Tracking
   performanceGroupDescription: Control Web performance metric collection with a sampling rate.
   performanceSampleRateLabel: Performance Sample Rate (%)
   performanceSampleRateHint:
     A sampled visit records TTFB, FCP, LCP, CLS, and INP
     on leave. Use 0 to disable sampling or 100 for full coverage.
-  booleanOn: On
-  booleanOff: Off
   loadingSettings: Loading script settings...
-  saveTracking: Save Tracking Settings
-  savingTracking: Saving Tracking Settings...
   save: Save Changes
   saving: Saving...
   transferTitle: Transfer to Another Team
@@ -2332,23 +3376,21 @@ notificationCenter:
   subtitle: Review all of your notifications and reports.
   empty: No notifications yet.
   loading: Loading notifications
-  markRead: Mark read
   markAllRead: Mark all as read
   refresh: Refresh
-  attention: Attention
   loadFailed: Failed to load notifications.
   markReadFailed: Failed to mark notification as read.
   markAllReadSuccess: Notifications marked as read.
   markAllReadFailed: Failed to mark notifications as read.
   ruleFilterActive: Viewing notifications created by this rule.
   ruleFilterClear: Clear rule filter
-  sections:
-    importantTitle: Important Notifications
-    importantDescription: "{count} unread attention items."
-    importantEmpty: No important notifications right now.
-    reportsTitle: Reports
-    reportsDescription: Review recurring reports generated by notification rules.
-    reportsEmpty: No reports right now.
+  openProject: "Open project"
+  viewInsights: "View insights"
+  manageRules: "Manage rules"
+  fromRule: "Rule: {rule}"
+  deliveryStatus: "{channel}: {status}"
+  deliveryStatusWithReason: "{channel}: {status}, {reason}"
+  emailFailed: "Email not sent"
   tabs:
     all: All
     unread: Unread
@@ -2365,6 +3407,7 @@ notificationCenter:
     threshold: Threshold
     change: Change
     health: Health
+    insight: "Insights"
     system: System
     test: Test
   severities:
@@ -2372,13 +3415,6 @@ notificationCenter:
     success: Success
     warning: Warning
     critical: Critical
-  deliveryStatuses:
-    created: Created
-    sending: Sending
-    sent: Sent
-    partial: Partial
-    failed: Failed
-    skipped: Skipped
   channels:
     inApp: In-app
     email: Email
@@ -2395,9 +3431,6 @@ notificationCenter:
     provider_failed: provider rejected the message
     network_failed: unable to reach email provider
     unknown: unknown reason
-  emailAttempts: "Attempts: {count}"
-  emailRetryCount: "Retries: {count}"
-  emailDuration: "{duration} ms"
   typeFilterLabel: Type
   severityFilterLabel: Severity
   allTypes: All types
@@ -2413,7 +3446,7 @@ notificationCenter:
   milestonesUnreadLabel: Milestones unread
   milestonesUnreadDescription: Reserve unread state for milestones.
   alertsUnreadLabel: Alerts unread
-  alertsUnreadDescription: Keep threshold and health alerts unread.
+  alertsUnreadDescription: "Keep threshold, change, health and insight alerts unread."
   preferencesSaved: Notification preferences saved.
   preferencesSaveFailed: Failed to save notification preferences.
   detailFields: {}
@@ -2429,7 +3462,7 @@ notificationEmail:
     sessions: sessions
     visits: visits
     viewsUnit: views
-    direct: Direct
+    direct: No referrer
     metric: Metric
     window: Window
     currentValue: Current value
@@ -2446,11 +3479,35 @@ notificationEmail:
     fallbackSubject: InsightFlare notification
     trackingHint: Check whether the tracking script is installed correctly or
       whether the site still has traffic.
+    rule: "Rule"
+    open: "View in InsightFlare"
+    manageRule: "Manage rules"
+    footerRule: "You are receiving this because of the rule “{rule}”."
+    conditions: "Conditions"
+    met: "Met"
+    notMet: "Not met"
     severity:
       info: Info
       success: Success
       warning: Warning
       critical: Critical
+  insight:
+    titleOne: "{site} · {title}"
+    titleSite: "{count} insights for {site}"
+    titleSites: "{count} insights from {sites} sites"
+    more: "{count} more are on the insights page."
+  chart:
+    dashed: "Dashed line: {label}"
+    per:
+      hour: "{metric} per hour"
+      day: "{metric} per day"
+      week: "{metric} per week"
+      month: "{metric} per month"
+    perWindow: "{metric}, one bar per period of the rule"
+    total: "Total {metric}"
+    previousPeriod: "the period before"
+    lastWeek: "the same time last week"
+    usual: "usual level"
   test:
     subject: InsightFlare notification test
     title: InsightFlare notification test
@@ -2462,6 +3519,18 @@ notificationEmail:
     subject: "{site} {periodLabel} traffic report"
     title: "{site} {periodLabel} traffic report"
     summary: "{date}: {visitors} visitors and {views} views."
+    summaryChange: "{date}: {visitors} visitors ({change}) and {views} views."
+    compared: "Changes are compared with {period}."
+    overview: "AI summary"
+    visitsNoun: "visits"
+    demoChange: "{visitors} visitors came, {change} compared with {period}."
+    demoSource: "{source} brought the most visits: {visits}, or {share} of all."
+    before:
+      daily: "the day before"
+      weekly: "the week before"
+      monthly: "the month before"
+      quarterly: "the quarter before"
+      yearly: "the year before"
     periodLabels:
       daily: daily
       weekly: weekly
@@ -2480,10 +3549,20 @@ notificationEmail:
       views: views
       visitors: visitors
       sessions: sessions
+      bounceRate: bounce rate
+      avgDuration: average visit duration
+      events: events
     windows:
       last_1h: Last 1 hour
       last_24h: Last 24 hours
       yesterday: Yesterday
+      last_hours: Last {hours} hours
+      last_days: Last {days} days
+      previous_week: Last week
+      previous_month: Last month
+    namedEvent: "{event} events"
+    filtered: "{metric} (filtered)"
+    percentagePoints: "{value} percentage points"
   health:
     subject: "{site} has not received traffic data for {hours} hours"
     title: "{site} has not received traffic data for {hours} hours"
@@ -2494,6 +3573,7 @@ notificationEmail:
     subject: "{site} traffic change alert"
     title: "{site} traffic change alert"
     summary: "{metric} for {window} changed by {change}."
+    summaryLastWeek: "{metric} for {window} changed by {change} compared with the same time last week."
 runtimeConfigError:
   title: Runtime configuration required
   eyebrow: Deployment paused
@@ -2586,6 +3666,8 @@ errorPage:
   homeAction: Return home
   reportAction: Report on GitHub
   reportHint: The report opens a pre-filled GitHub issue. Review it before submitting.
+  defaultErrorName: Error
+  defaultErrorMessage: Unexpected application error
 actions:
   logout: Logout
   switchToEnglish: English
@@ -2753,11 +3835,83 @@ teamManagement:
     summaryWhenSingleCondition: "When this condition matches, send a {type} notification:"
     summaryConditionThreshold: "{window} {metric} {operator} {value}"
     summaryConditionChange: "{window} {metric} {mode} change {operator} {value}"
+    conditionNamedEvent: "{event} events"
+    conditionFiltered: "{metric} (filtered)"
+    conditionLastWeek: "{condition}, compared with the same time last week"
+    conditionSeconds: "{value} seconds"
+    conditionPercentagePoints: "{value} percentage points"
+    conditionInvalid: Can't run
+    conditionInvalidHint: The saved condition is no longer valid. Edit the rule to fix it.
+    valueWithUnit: "{label} ({unit})"
+    eventLabel: "Event"
+    allEvents: "All events"
+    customWindow: "Custom"
+    windowHoursLabel: "Hours"
+    compareLabel: "Compare with"
+    comparePrevious: "Previous period"
+    compareLastWeek: "Same time last week"
+    minSampleLabel: "Minimum data"
+    minSampleCountHint: "No alert while both periods are below this number."
+    minSampleVisitsHint: "No alert while there are fewer visits than this."
+    filterLabel: "Filter"
+    filterCount: "Conditions: {count}"
+    filterNone: "No filter"
+    repeatLabel: "Repeat alerts"
+    cooldownAfterRecovery: "After a recovery, the next alert waits until this much time has passed since the last one."
+    valueUnits:
+      percent: "%"
+      percentagePoints: "percentage points"
+      seconds: "seconds"
+    repeatModes:
+      after_recovery: "Once, until it recovers"
+      cooldown: "Again after the cooldown"
+    recipientsWithoutAccess: "Cannot see this project and will not be notified: {names}"
+    recipientsWithSomeAccess: "Will only hear about the projects they can see: {names}"
+    insight:
+      allSites: "All projects"
+      allSitesHint: "Includes projects that are added later."
+      categories: "Categories"
+      direction: "Direction"
+      directions:
+        both: "Any"
+        up: "For the better"
+        down: "For the worse"
+      importance: "Importance"
+      importances:
+        all: "Any"
+        important: "Important only"
+      moment: "Tell me about"
+      moments:
+        live: "Sudden rises and missing data, right away"
+        new: "New insights"
+        bigger: "Changes that grow or get another main cause"
+        recovered: "Changes that are back to usual"
+      liveHint: "Checked every 30 minutes and sent at once, whatever the time below. Needs 4 weeks of data."
+      send: "Send"
+      sendDaily: "At a fixed time every day"
+      sendSoon: "As soon as the analysis is done"
+      dailyHint: "One message with everything new. If an analysis is late, the message waits for up to 3 hours. Nothing is sent when there is nothing new."
+      soonHint: "Checked every 30 minutes. Nothing is sent when there is nothing new."
+      lateHint: "Analyzed later than this time, so their insights arrive a day later: {sites}"
+      offHint: "Automatic insights are off for: {sites}"
+      turnOn: "Turn on"
+      turnOnFailed: "Automatic insights could not be turned on."
+    conditionErrors:
+      invalid_insight: "Choose at least one category and one moment."
+      invalid_event: "Choose an event again."
+      invalid_filter: "A filter is not valid. Open it and check its conditions."
+      filter_full_history: "A filter needs the full history of each visitor. Rules can only filter by what happened inside the time window."
+      invalid_window: "The time window must be a whole number from 1 to 744 hours."
+      invalid_value: "Enter a number in every condition."
+      invalid_min_sample: "The minimum data must be a whole number, 0 or more."
+      invalid_repeat: "The cooldown can be 366 days at most."
+      filter_interval_too_short: "Rules with a filter can run once an hour at most. Choose a longer interval."
     summaryReportSchedule: "{period}: {schedule}"
     summaryMilestoneCondition: "{metric} reaches every {step}"
     summaryHealthCondition: No data for {hours} hours
     defaultNames:
       report: "{site} daily report"
+      insight: "Insights for {site}"
       milestone: "{site} traffic milestone"
       threshold: "{site} traffic threshold"
       change: "{site} traffic change"
@@ -2791,6 +3945,7 @@ teamManagement:
       noHtmlPreview: This preview has no HTML content.
     ruleTypes:
       report: Report
+      insight: "Insights"
       milestone: Milestone
       threshold: Threshold
       change: Change
@@ -2798,6 +3953,7 @@ teamManagement:
       test: Test
     ruleTypeDescriptions:
       report: "Send a project overview on a schedule"
+      insight: "Notify when a change stands out from what is usual"
       milestone: Notify when a metric reaches each step
       threshold: Notify when a metric crosses a limit
       change: Notify on period-over-period movement
@@ -2851,10 +4007,17 @@ teamManagement:
       views: Views
       visitors: Visitors
       sessions: Sessions
+      bounceRate: Bounce rate
+      avgDuration: Average visit duration
+      events: Events
     windows:
       last_1h: Last 1h
       last_24h: Last 24h
       yesterday: Yesterday
+      last_hours: Last {hours}h
+      last_days: Last {days} days
+      previous_week: Last week
+      previous_month: Last month
     emailPreviewPage:
       title: Notification email preview
       subtitle: Render notification emails without creating messages or sending
@@ -2888,6 +4051,8 @@ teamManagement:
   apiKeys:
     title: API Keys
     subtitle: Manage API access keys for this team.
+    mcpHint: "These keys work with the REST API and MCP. MCP needs the analytics read permission and is read-only with a key; to edit through MCP, connect with OAuth."
+    mcpLink: "Connect MCP"
     empty: This team has no API keys yet.
     create: Create key
     creating: Creating...
@@ -2896,7 +4061,7 @@ teamManagement:
     nameLabel: Key name
     namePlaceholder: Production sync
     scopesTitle: Permissions
-    scopesDescription: API keys can never manage members, users, ownership, or other keys.
+    scopesDescription: API keys can never manage members, users, ownership, or other keys. Write permissions apply to the REST API only.
     siteScopeTitle: "Project access"
     siteScopeDescription: "No selection means every current and future project in this team."
     allSites: "All projects"
@@ -3075,6 +4240,7 @@ managementPages:
     commitCount: Commits
     source: Data source
     loadFailed: Failed to load the release index.
+    unknownError: Unknown error
     unknown: Unknown
     oneClickUpdate: One-click update
     oneClickUpdateHint: Update to the latest official build via InsightFlare Deploy
@@ -3107,6 +4273,24 @@ managementPages:
     defaultExecutionTime: Default
     taskStateSaved: Task state updated.
     taskStateSaveFailed: Failed to update task state.
+    actions: "Actions"
+    runNow: "Run now"
+    stopRun: "Stop this run"
+    runStarted: "Task started."
+    stopRequested: "The task stops after its current batch."
+    actionFailed: "The action failed."
+    disable: "Disable"
+    disableTitle: "Disable this task?"
+    disableWarnings:
+      visit_hourly_rollup: "New hours are no longer aggregated, so dashboards read more raw data and slow down as visits grow."
+      event_hourly_rollup: "New hours are no longer aggregated, so event reports read more raw data and new event fields are not cataloged."
+      site_insights: "New insights are no longer found, and requested analyses wait until the task is on again."
+      database_maintenance: "Expired logs, notifications and AI usage are no longer deleted, so the database keeps growing."
+      notification_tick: "Notification rules are no longer checked and no reports or alerts are sent."
+    triggers:
+      cron: "Schedule"
+      manual: "Manual"
+      retry: "Retry"
     lastStatus: Last status
     runs30d: 30d runs
     successRate30d: 30d success rate
@@ -3147,6 +4331,10 @@ managementPages:
       background_upgrade:
         name: "Background upgrades"
         description: "Completes pending database upgrades and safely removes obsolete schema."
+        schedule: "Every 30 minutes"
+      site_insights:
+        name: "Automatic insights"
+        description: "Looks for sudden rises and missing data every half hour, and analyzes each site once a day at its own time."
         schedule: "Every 30 minutes"
       event_hourly_rollup:
         name: "Hourly event aggregation"
@@ -3409,7 +4597,94 @@ requestObservation:
     eventAt: Event time
     receivedAt: Received at
     continent: Continent
+aiCharts:
+  action: "Explain this chart"
+  loading: "Reading the chart…"
+  retry: "Try again"
+  sourceData: "Data used"
+  time: "Time"
+  previousPeriod: "Previous period"
+  unnamed: "(no name)"
+  notice: "Written by AI from the data in this chart. It may contain mistakes, so check it against the data used."
+  demoNotice: "This is a preset demo answer. No AI model was called."
+  errors:
+    disabled: "AI features are turned off."
+    daily_limit: "Not enough of today's AI limit is left to explain this chart. It resets at 00:00 UTC. If this keeps happening, an administrator can raise the limit."
+    user_limit: "Not enough of your AI limit for today is left to explain this chart. It resets at 00:00 UTC. If this keeps happening, ask an administrator to raise it."
+    provider_exhausted: "The Cloudflare account has used up its free AI allowance for today. It resets at 00:00 UTC."
+    timeout: "The AI model took too long to answer."
+    failed: "The chart could not be explained."
+    unreliable: "The answer quoted numbers that are not in the data, so it was discarded."
+  demo:
+    first: "{name} ranks first with {metric}: {value}."
+    second: "{name} comes next with {metric}: {value}."
+    peak: "{name} peaked at {value} on {time}."
+aiReports:
+  label: "AI summary at the top"
+  hint: "Two or three sentences about the main change and the main source. Numbers that are not in the report are never sent. When no summary can be written, the report is sent without it."
+  unavailable: "AI features are not available at the moment, so reports are sent without a summary."
+aiRules:
+  label: "Describe the rule"
+  example: "Tell me when visitors from search engines are down 30% on the same time last week"
+  action: "Fill in the form"
+  pending: "Reading…"
+  hint: "AI fills in the form below from one sentence. The rule is only saved when you save it."
+  filled: "The form is filled in. Check it before you save."
+  numberMissing: "The sentence does not give every number. Fill in the empty ones."
+  siteNotNamed: "No project was recognized. Check which one is selected."
+  notCovered: "Perhaps not covered by the rule: {list}"
+  unseen: "Not found in recent data: {names}. Check the spelling."
+  notARule: "This cannot become a notification rule. The form was not changed."
+  demoNotice: "This is a preset demo answer to the example. No AI model was called."
+  unsupported:
+    funnel: "Rules cannot look at conversion rates or funnels. The form was not changed."
+    revenue: "Rules cannot look at revenue. The form was not changed."
+    steps: "Rules cannot follow what one visitor does step by step. The form was not changed."
+  cautions:
+    delivery: "Notifications only arrive in the notification center and by email."
+    visitorKind: "Rules count all visitors. New and returning ones cannot be told apart."
+    reportDate: "Check the date on which the report is sent."
+  errors:
+    disabled: "AI features are turned off."
+    daily_limit: "Not enough of today's AI limit is left. It resets at 00:00 UTC. An administrator can raise the limit."
+    user_limit: "Not enough of your AI limit for today is left. It resets at 00:00 UTC. An administrator can raise it."
+    provider_exhausted: "The Cloudflare account has used up its free AI allowance for today. It resets at 00:00 UTC."
+    timeout: "The AI model took too long to answer."
+    failed: "The sentence could not be read. Try again, or fill in the form yourself."
+    unreliable: "The AI model gave no usable answer. Try to put it differently."
 systemSettings:
+  ai:
+    title: "AI features"
+    description: "Explains charts, fills in notification rules and summarizes reports with Cloudflare Workers AI."
+    enabled: "Turn on AI features"
+    enabledHint: "Data only goes to Workers AI in your own Cloudflare account. For charts, that is the data shown in the chart. For notification rules, it is the sentence that was typed in, the names of the team's projects, and names from recent data, such as pages, sources, cities and events. For report summaries, it is the totals of the report and its top pages and sources."
+    bindingMissing: "This deployment is missing a binding that AI features need (AI or AI_LEDGER_DO). Upgrade InsightFlare with the deployment tool to add it."
+    dailyLimit: "Daily limit (neurons)"
+    userDailyLimit: "Daily limit per user (neurons)"
+    model: "Model"
+    modelHint: "Gemma 4 is the default. gpt-oss is the alternative and uses about 3 times as many neurons."
+    cost: "Cloudflare includes 10,000 neurons per day, shared by the whole account and reset at 00:00 UTC. Other projects on the account also use them."
+    costHigh: "This is above the default of 8,000. Cloudflare includes 10,000 neurons per day for the whole account. Beyond that, the free plan returns errors and the paid plan charges $0.011 per 1,000 neurons."
+    modelUnavailable: "Cloudflare no longer lists this model. Requests switch to the next available model."
+    saved: "AI settings saved."
+    saveFailed: "Could not save the AI settings."
+    loadFailed: "Could not load the AI settings."
+    trendTitle: "Usage trend"
+    trendTotal: "{used} neurons in the last {days} days"
+    usageTitle: "Usage today"
+    usageTotal: "{used} / {limit} neurons"
+    usageEmpty: "No AI usage today."
+    usageFailed: "Could not load today's usage."
+    providerExhausted: "Cloudflare reported that the account's AI allowance is used up. Requests stop until 00:00 UTC."
+    user: "User"
+    feature: "Feature"
+    requests: "Requests"
+    neurons: "Neurons"
+    features:
+      chart_explanation: "Chart explanations"
+      rule_description: "Notification rules from a sentence"
+      report_summary: "Report summaries"
+    background: "Scheduled tasks"
   automaticIssueFeedback:
     title: "Automatic issue feedback"
     description: "Automatically share anonymized instance performance and error diagnostics to help us improve InsightFlare"
@@ -3428,8 +4703,8 @@ systemSettings:
   guide: Guide
   analyticsEngineTitle: Analytics Engine
   analyticsEngineDescription: Configure the Cloudflare credentials used to read
-    Analytics Engine data for request observation and future traffic and event
-    analytics.
+    Analytics Engine data for request observation, System Performance, and
+    future traffic and event analytics.
   analyticsEngineAccountIdLabel: Cloudflare Account ID
   analyticsEngineApiTokenLabel: Cloudflare API token
   analyticsEngineApiTokenPlaceholder: View the guide to get a Cloudflare API token
@@ -3456,8 +4731,9 @@ systemSettings:
   analyticsEngineGuideSteps:
     - Open the Cloudflare Dashboard, enter the target account, and copy the
       Account ID.
-    - Enable Analytics Engine under Workers & Pages; the Request, Traffic, and
-      Event datasets are created and bound automatically during deployment.
+    - Enable Analytics Engine under Workers & Pages; the four datasets (Request,
+      Traffic, Event, and Invocation Metrics) are created and bound
+      automatically during deployment.
     - Go to My Profile → API Tokens and create a Custom token.
     - Grant the token Account Analytics read access and scope it to the current
       account.
@@ -3477,13 +4753,13 @@ systemSettings:
     - Enter the sender name, sender email, Reply-To, and Resend API key here.
     - Save the configuration, then send a test email to confirm delivery works.
   retentionTitle: Operational data retention
-  retentionDescription:
-    Configure how long task runs, task logs, and notification
-    messages remain available. Changes affect new records only.
+  retentionDescription: "Set how long task runs, task logs, notification messages, AI usage and insights are kept. Changes apply to new records only, except for AI usage and insights: the next daily maintenance deletes the older ones. Ongoing insights stay, and all others stay for at least 100 days because the analysis needs them."
   scheduledTaskLogsDaysLabel: Scheduled task logs and runs (days)
   notificationTestDaysLabel: Test notifications (days)
   notificationAttentionDaysLabel: Warning and critical notifications (days)
   notificationDefaultDaysLabel: Other notifications (days)
+  aiUsageDaysLabel: "AI usage (days)"
+  insightDaysLabel: "Insights (days)"
   retentionRangeHint: Enter an integer from 1 to 3650 days.
   retentionSave: "Save configuration"
   retentionSaving: Saving...
@@ -3532,6 +4808,7 @@ systemSettings:
   fromEmailLabel: Sender email
   replyToLabel: Reply-To email
   replyToPlaceholder: Optional, defaults to sender email
+  baseUrlInUse: "Links in emails use {url}"
   resendApiKeyLabel: Resend API Key
   resendApiKeyPlaceholder: View the guide to get a Resend API key
   testRecipientLabel: Test recipient
@@ -3818,6 +5095,7 @@ workspace:
   totalsHint: "Projects you can access, compared with the previous period"
   summary: "{teams} teams · {sites} projects"
   recentSites: Continue working
+  insights: "Recent changes"
   attention: Needs attention
   noAttention: Nothing needs your attention
   viewAllNotifications: All notifications
@@ -3833,6 +5111,7 @@ workspace:
   changesHint: "Visitor size against change from the previous period. Projects beyond ±{percent}% are labelled."
   noChanges: "No project's visitors moved much against the previous period"
   partial: "Data for some teams could not be loaded: {teams}"
+  demoInsecure: "The demo runs in your browser and needs a secure connection. Open it over HTTPS or at localhost; on a plain-HTTP network address its data cannot load."
   limited: "Showing data for the first {count} teams only"
   backToWorkspace: Back to workspace
   personal: Personal
@@ -3869,11 +5148,14 @@ customDashboards:
     filterUnsupported: "Team sources don't support filters"
     error: Data is temporarily unavailable
     unavailable: Source unavailable or access denied
+    overLimit: "Too much data to show. Shorten the date range."
     unsupported: This data isn't supported yet
     noData: No data
     expand: Expand
     activeHours: Active hours
     currentPeriod: This period
+    newInPeriod: New
+    rangeReversed: "The lower value is above the upper value in every row"
   definitions:
     traffic.visitors: Visitors
     traffic.views: Views
@@ -3886,11 +5168,14 @@ customDashboards:
     event.types: "Event types"
     event.sessions: "Sessions with events"
     event.visitors: "Visitors with events"
-    event.avg-per-session: "Events per session"
+    event.avg-per-session: "Events per session with events"
     goal.conversion-rate: "Goal conversion rate"
     goal.converted: "Goal conversions"
     goal.total: "Goal base"
     funnel.steps: "Funnel steps"
+    funnel.step-count: "Reached"
+    funnel.step-conversion: "Step conversion"
+    retention.cohort-rate: "Retention rate"
     performance.lcp: "LCP"
     performance.fcp: "FCP"
     performance.ttfb: "TTFB"
@@ -3926,6 +5211,9 @@ customDashboards:
     event.name: "Event name"
     event.key: "Event key"
     event.source: "Event source"
+    funnel-step: "Step"
+    cohort-start: "Cohort date"
+    cohort-age: "Period"
   visualizations:
     metric: "Metric"
     metric-list: "Metric group"
@@ -3973,6 +5261,7 @@ customDashboards:
     moveEarlier: "Move earlier"
     moveLater: "Move later"
     duplicate: "Duplicate card"
+    copyTo: "Copy to another dashboard"
     remove: "Remove card"
   editor:
     multipleSites: "Multiple sites…"
@@ -4043,7 +5332,6 @@ customDashboards:
     filterDslPlaceholder: 'e.g. geo.country eq "cn"'
     filterInvalid: "Invalid filter expression"
     sectionBasics: "Basics"
-    sectionSources: "Data sources"
     filterAdd: "Add filter"
     filterEdit: "Edit filter ({count})"
     filterClear: "Clear filter"
@@ -4095,24 +5383,63 @@ customDashboards:
     web-vitals: "Web Vitals"
     site-comparison: "Site comparison"
     team-overview: "Team overview"
+    geography: "Geography & markets"
+    today: "Today"
+    trends: "Traffic trends"
+    events: "Event activity"
   templateDescriptions:
     blank: "Start from scratch"
-    traffic-overview: "Key metrics, visitor trend, top pages and referrers, devices, map and busy hours"
-    content: "Views and time on site, page table, entry and exit pages, titles and referrers"
-    acquisition: "Channel mix, referring domains, landing pages, visitor trend and regions"
-    audience: "Devices and browsers, OS, screens, languages, regions and active hours"
-    engagement: "Events and participation, top events, retention cohorts and live visitors"
-    web-vitals: "p75 values and trends for LCP, INP, CLS, FCP and TTFB"
-    site-comparison: "Visitors, views, bounce rate, devices, channels and countries of two sites"
-    team-overview: "Combined trends and key metrics, plus each site's share of the team"
+    traffic-overview: "Compare traffic over the last seven days with the previous seven and find top pages and referrers"
+    today: "Track live visitors, hourly traffic, referring links and events today"
+    trends: "Spot patterns across 90 days with a calendar, moving average and active hours"
+    content: "See which pages hold attention using entry, exit and reading time"
+    acquisition: "Compare source quality and trends with referrals, campaigns and landing pages"
+    audience: "Explore browser and device combinations, systems, screens and languages"
+    engagement: "See who returns, how often they visit and how far they read"
+    events: "Compare participation and event volume with site traffic and find top events"
+    web-vitals: "Check core vitals, loading time distribution and mobile experience"
+    geography: "Map visitors by country, region and city alongside languages, time zones and networks"
+    site-comparison: "Compare growth, traffic gaps, devices and channels across two sites"
+    team-overview: "Track each site's contribution and trends across a team or selected sites"
   templateCardTitles:
+    hourlyVisitors: "Hourly visitors"
+    weeklyPages: "Weekly views of top pages"
+    rollingViews: "Views and 7-day moving average"
+    sourceBubble: "Source quality · bubble size shows views"
+    sourceViews: "Views by source"
+    eventRanking: "Top events including business events"
+    siteVisitors: "Site visitors"
+    siteSessions: "Site sessions"
+    siteChannels: "Site traffic channels"
+    sitePages: "Top pages across the site"
+    siteDevices: "Site visitors by device"
+    lcpP75: "LCP (p75)"
+    inpP75: "INP (p75)"
+    clsP75: "CLS (p75)"
+    lcpRange: "LCP percentiles over time"
+    regionViews: "Views by country and region"
+    viewsIndex: "Views index (first day = 100)"
+    viewsGap: "Views gap (primary − comparison)"
+    deviceVisitors: "Visitors by device and site"
+    viewsShare: "Share of views by site"
+    siteViews: "Views by site over time"
+    signupRate: "Signup rate"
+    purchaseRate: "Purchase rate"
+    purchaseTarget: "Purchase rate vs. target"
+    checkoutWindow: "Checkout · visitors who buy within 7 days"
+    ctaClicks: "Call-to-action clicks"
+    demoRequests: "Demo requests"
+    activeWeek: "Active hours · last 7 days"
     viewsPerVisitor: "Views per visitor"
     mobileShare: "Mobile visitor share"
     eventParticipation: "Event participation"
+    mobileLcp: "Mobile LCP (p75)"
+    mobileInp: "Mobile INP (p75)"
+    mobileCls: "Mobile CLS (p75)"
   sourceSlots:
     primary: "Site"
     secondary: "Comparison site"
-    team: "Team"
+    team: "Team or sites"
   deleteDialog:
     title: "Delete this dashboard?"
     description: "This cannot be undone."
@@ -4132,11 +5459,1128 @@ customDashboards:
     incomplete: "Some cards aren't fully configured."
   unsavedChanges: "You have unsaved changes. Leave anyway?"
   copySuffix: "{name} (copy)"
+  addCard:
+    open: "Open"
+    title: "Add card to dashboard"
+    description: "The dashboard gets a copy of its own. Changing one card later does not change the other."
+    context: "The copy follows the date range, filters and comparison of the dashboard it is added to, except where the card sets its own."
+    newDashboard: "New personal dashboard"
+    outOfTeam: "This card reads sites outside this team."
+    full: "That dashboard has no room for another card."
+    conflict: "That dashboard was just changed. Please try again."
+    confirm: "Add card"
+    added: "Card added to {name}"
+  presets:
+    open: "Start from a preset"
+    openHint: "Pick a ready-made card, then change anything you like."
+    title: "Card presets"
+    description: "Choose what you want to know. The figures shown here are samples."
+    search: "Search presets"
+    count: "{count} presets"
+    noResults: "No presets match your search."
+    clearSearch: "Clear search"
+    featured: "Popular"
+    all: "All"
+    back: "Back to presets"
+    use: "Use preset"
+    sample: "Sample figures. Your own data appears once you use the preset."
+    noSettings: "This preset needs no settings."
+    missing: "Complete every setting to continue."
+    invalidValue: "Some settings are not valid."
+    invalidCard: "These settings do not make a valid card."
+    sameSource: "Choose two different sites."
+    emptyEvents: "This site has no events in the last 30 days."
+    emptyProperties: "This event has no property of this type."
+    emptyGoals: "This site has no goals yet."
+    emptyFunnels: "This site has no funnels yet."
+    loadFailed: "Couldn't load the list."
+    retry: "Retry"
+    select: "Select"
+    replaceTitle: "Replace this card?"
+    replaceDescription: "The preset replaces the card's data, steps and chart. You can undo this."
+    replaceConfirm: "Replace"
+    categories:
+      overview: "Overview"
+      acquisition: "Acquisition"
+      content: "Content"
+      audience: "Audience"
+      events: "Events"
+      performance: "Performance"
+      sites: "Multiple sites"
+      advanced: "Calculations"
+    params:
+      source: "Source"
+      baseline: "Compare with"
+      metric: "Metric"
+      dimension: "Group by"
+      interval: "Time bucket"
+      statistic: "Statistic"
+      event: "Event"
+      property: "Property"
+      secondProperty: "Second property"
+      goal: "Goal"
+      funnel: "Funnel"
+      target: "Target"
+      max: "Largest value to show"
+      secondMax: "Largest second value to show"
+    titles:
+      traffic-kpi: "Key figure"
+      traffic-summary: "Traffic at a glance"
+      traffic-trend: "Traffic trend"
+      daily-traffic: "Traffic by day"
+      views-and-visitors: "Views and visitors"
+      previous-period: "This period and the last"
+      active-hours: "Active hours"
+      activity-calendar: "Activity calendar"
+      traffic-goal: "Progress to a target"
+      cumulative-traffic: "Views so far"
+      channel-share: "Channel mix"
+      top-sources: "Top sources"
+      campaigns: "Campaigns"
+      source-trend: "Sources over time"
+      source-quality: "Source quality"
+      source-ranking: "Source ranking"
+      campaign-breakdown: "Campaign breakdown"
+      top-pages: "Top pages"
+      entry-exit-pages: "Entry and exit pages"
+      page-concentration: "Page concentration"
+      page-trend: "Pages over time"
+      page-quality: "Reach and reading time"
+      typical-read-time: "Typical and average time"
+      read-time-range: "Reading time range"
+      read-time-distribution: "Reading time distribution"
+      read-time-share: "Views within a time"
+      world-map: "World map"
+      top-places: "Top places"
+      device-share: "Device mix"
+      top-technology: "Browsers and systems"
+      browser-share: "Browser share"
+      language-profile: "Audience profile"
+      device-mix: "Devices in a hundred"
+      browsers-by-device: "Browsers by device"
+      places-breakdown: "Countries and regions"
+      technology-breakdown: "Devices and browsers"
+      country-by-device: "Countries by device"
+      returning-visitors: "Returning visitors"
+      visit-frequency: "Visit frequency"
+      session-depth: "Session depth"
+      session-length-by-device: "Session length by device"
+      event-kpi: "Event figure"
+      top-events: "Top events"
+      events-over-time: "Events over time"
+      event-trend: "One event over time"
+      event-participation: "Event participation"
+      property-values: "Property values"
+      property-statistics: "Property figures"
+      property-distribution: "Property distribution"
+      property-by-device: "Property by device"
+      property-pair: "Two properties"
+      conversion-funnel: "Conversion funnel"
+      goal-rate: "Goal conversion rate"
+      goal-target: "Goal against a target"
+      vital-kpi: "Web vital"
+      vital-gauge: "Web vital rating"
+      vital-trend: "Web vital trend"
+      vital-range: "Web vital range"
+      online-now: "Online now"
+      site-ranking: "Site ranking"
+      site-scoreboard: "Site scoreboard"
+      site-share: "Share by site"
+      site-trend: "Sites over time"
+      site-comparison: "Two sites over time"
+      site-comparison-bars: "Two sites by category"
+      site-differences: "From one site to the other"
+      site-by-device: "Sites by audience"
+      site-read-time: "Reading time by site"
+      traffic-gap: "Gap between two sites"
+      daily-change: "Change per day"
+      moving-average: "Moving average"
+      growth-index: "Growth index"
+      weighted-read-time: "Weekly reading time"
+      note: "Note"
+    descriptions:
+      traffic-kpi: "One traffic figure, with its trend behind it"
+      traffic-summary: "Views, visitors, sessions and bounce rate in one card"
+      traffic-trend: "How a figure moves over the date range"
+      daily-traffic: "Compare one day with the next as bars"
+      views-and-visitors: "Both over time, to see how much each visitor reads"
+      previous-period: "The trend with the previous period always behind it"
+      active-hours: "When people visit, by weekday and hour"
+      activity-calendar: "Every day as a square, to spot busy weeks"
+      traffic-goal: "How far a figure is from the number you aim for"
+      cumulative-traffic: "The running total of page views"
+      channel-share: "Search, social, direct and other channels as shares"
+      top-sources: "The sites and links that send the most visitors"
+      campaigns: "Visitors by UTM campaign, source or medium"
+      source-trend: "Which sources grow, and which fade"
+      source-quality: "Visitors against bounce rate, sized by views"
+      source-ranking: "How sources overtake each other over time"
+      campaign-breakdown: "Mediums, and the sources inside each"
+      top-pages: "The pages read most, by path, title or hostname"
+      entry-exit-pages: "Where visits begin, or where they end"
+      page-concentration: "How few pages make up most of the views"
+      page-trend: "How the most read pages change"
+      page-quality: "Pages by views and by how long each view lasts"
+      typical-read-time: "Where a few long reads pull the average away"
+      read-time-range: "The middle half of reading times, over time"
+      read-time-distribution: "How many views are short, and how many long"
+      read-time-share: "What share of views end within a given time"
+      world-map: "Where visitors are, by country"
+      top-places: "Countries, regions, cities, time zones and networks"
+      device-share: "Desktop, mobile and tablet as shares"
+      top-technology: "Browsers, operating systems, screens and languages"
+      browser-share: "A small pie of the browsers in use"
+      language-profile: "One breakdown as a shape, to compare at a glance"
+      device-mix: "Of every hundred views, how many on each device"
+      browsers-by-device: "Which browsers people use on each device"
+      places-breakdown: "Regions nested in their countries"
+      technology-breakdown: "Devices, with their browsers beneath"
+      country-by-device: "A cross table of countries and devices"
+      returning-visitors: "How many of each group come back later"
+      visit-frequency: "How many visitors come once, twice or more"
+      session-depth: "How many pages a session covers"
+      session-length-by-device: "How long sessions last on each device"
+      event-kpi: "Events, or the visitors and sessions that send them"
+      top-events: "The events people trigger most"
+      events-over-time: "All events per period as bars"
+      event-trend: "How often one event happens"
+      event-participation: "The share of visitors who trigger any event"
+      property-values: "The most common values of an event property"
+      property-statistics: "Sum, average, median and p90 of a number"
+      property-distribution: "How a number property is spread"
+      property-by-device: "A number property compared across devices"
+      property-pair: "How two number properties go together"
+      conversion-funnel: "Where people drop out of a funnel"
+      goal-rate: "How often a goal is reached, with its trend"
+      goal-target: "A goal's conversion rate next to the rate you want"
+      vital-kpi: "One loading or response measure, with its trend"
+      vital-gauge: "Whether a measure is good, fair or poor"
+      vital-trend: "Whether pages are getting faster"
+      vital-range: "From typical to slowest loads, over time"
+      online-now: "Visitors on the site at this moment"
+      site-ranking: "Your sites by traffic"
+      site-scoreboard: "Every site with its main figures side by side"
+      site-share: "What part of all views each site brings"
+      site-trend: "How the traffic of your sites adds up over time"
+      site-comparison: "The same figure of two sites on one scale"
+      site-comparison-bars: "A breakdown of two sites, bar beside bar"
+      site-differences: "Which categories rank higher on the other site"
+      site-by-device: "Devices, browsers or countries of each site"
+      site-read-time: "The middle half of reading times on each site"
+      traffic-gap: "When one site is ahead, and by how much"
+      daily-change: "What each day added or lost"
+      moving-average: "Equal-weight 7-period average of observed per-period values"
+      growth-index: "Two sites from the same start of 100"
+      weighted-read-time: "A week's average, weighed by its views"
+      note: "A heading or an explanation for other cards"
   copyDialog:
     description: "Replace data sources for all matching bindings. The original dashboard stays unchanged."
     invalidSource: "A site set cannot contain duplicate sites."
     resources: "Select the corresponding goals and funnels in the new source."
     incompatibleResource: "This resource requires a single compatible site."
+  canvas:
+    charts:
+      metric: "Metric"
+      metric-list: "Metric list"
+      gauge: "Gauge"
+      bullet: "Bullet"
+      progress: "Progress"
+      line: "Line"
+      area: "Area"
+      time-bar: "Time bar"
+      combo: "Combination"
+      range-band: "Range band"
+      bump: "Rank trend"
+      category-bar: "Category bar"
+      dumbbell: "Dumbbell"
+      lollipop: "Lollipop"
+      diverging-bar: "Diverging bar"
+      range-bar: "Range bar"
+      waterfall: "Waterfall"
+      pareto: "Pareto"
+      radar: "Radar"
+      pie: "Pie"
+      donut: "Donut"
+      ratio-bar: "Ratio bar"
+      waffle: "Waffle"
+      treemap: "Treemap"
+      sunburst: "Sunburst"
+      icicle: "Icicle"
+      mosaic: "Mosaic"
+      histogram: "Histogram"
+      box-plot: "Box plot"
+      cdf: "Cumulative distribution"
+      density: "Density"
+      histogram-2d: "2D histogram"
+      scatter: "Scatter"
+      bubble: "Bubble"
+      heatmap: "Heatmap"
+      bubble-matrix: "Bubble matrix"
+      calendar-heatmap: "Calendar heatmap"
+      geo-map: "Map"
+      funnel: "Funnel"
+      retention: "Retention"
+      table: "Table"
+      pivot-table: "Pivot table"
+      text: "Text"
+      step: "Step line"
+      streamgraph: "Streamgraph"
+      slope: "Slope"
+      violin: "Violin"
+    groups:
+      metric: "Metric"
+      metric-list: "Metric list"
+      target-indicator: "Targets"
+      time-series: "Time series"
+      range-band: "Range band"
+      bump: "Rank over time"
+      category-comparison: "Category comparison"
+      paired-comparison: "Paired comparison"
+      range-bar: "Range bar"
+      waterfall: "Waterfall"
+      pareto: "Pareto"
+      radar: "Radar"
+      part-to-whole: "Part to whole"
+      hierarchical-composition: "Hierarchy"
+      mosaic: "Mosaic"
+      histogram: "Histogram"
+      box-plot: "Box plot"
+      density: "Density"
+      cdf: "Cumulative distribution"
+      histogram-2d: "2D histogram"
+      xy: "Scatter and bubble"
+      matrix: "Matrix"
+      calendar: "Calendar"
+      geographic: "Geographic"
+      funnel: "Funnel"
+      retention: "Retention"
+      table: "Table"
+      pivot-table: "Pivot table"
+      text: "Text"
+    categories:
+      metric: "Metric"
+      trend: "Trend"
+      comparison: "Comparison"
+      composition: "Composition"
+      distribution: "Distribution"
+      multivariate: "Multivariate"
+      business: "Business"
+      content: "Content"
+    editor:
+      applyRange: "Apply range"
+      referenceBudgetNote: "The query limit left comparison data incomplete. Current-period data is shown."
+      recommended: "Recommended"
+      comparison: "Comparison"
+      queryRange: "Date range"
+      legend: "Legend"
+      labels: "Labels"
+      orientation: "Orientation"
+      stack: "Stack"
+      interpolation: "Line shape"
+      densityLayout: "Shape"
+      projection: "Projection"
+      pairLayout: "Shape"
+      target: "Target"
+      minimum: "Minimum"
+      maximum: "Maximum"
+      layers: "Layers"
+      facet: "Facet"
+      interaction: "Selection"
+      mark: "Mark"
+      axis: "Axis"
+      scale: "Scale"
+      dimensionField: "Group by"
+      bucket: "Time bucket"
+      valueProperty: "Value property"
+      groupProperty: "Group property"
+      valueType: "Value type"
+      bins: "Bins"
+      statisticRollup: "Per visitor first"
+      retentionStartEvent: "Cohort start event"
+      retentionReturnEvent: "Return event"
+      retentionEventHint: "Leave empty for any event. Write system:name for a system event."
+      sources: "Data"
+      transforms: "Calculations"
+      mapping: "Field mapping"
+      style: "Style"
+      none: "Not set"
+      remove: "Remove"
+      apply: "Apply"
+      dataFirst: "Fields become available once the data loads."
+      invalid: "The configuration is not valid."
+      scope: "Source"
+      showType: "Switch to custom layers"
+      replaceSize: "This chart does not support one or more old layouts. Applying it will use the selected size there."
+      filterDsl: "Query filter"
+      inherit: "Inherit dashboard filter"
+      independent: "Independent filter"
+      clearTimeBrush: "Clear temporary time range"
+      saveFiltersWithoutTimeBrush: "Save default filters without the temporary range"
+      selectionNotApplicable: "This selection cannot be used as a dashboard filter."
+      text: "Text"
+      metric: "Metric"
+      dialogDescription: "Set up the data, then pick a chart; the preview on the right updates as you edit."
+      descriptionLabel: "Description"
+      refreshData: "Refresh data"
+      siteLocalDistinctVisitors: "Sum of unique visitors per site"
+      siteLocalDistinctSessions: "Sum of distinct sessions per site"
+      previewNeedsQuery: "Add data to see real values here."
+      queryLabel: "Data {index}"
+      queryKind: "Data type"
+      shape: "Data shape"
+      addRole: "Add {role}"
+      comparisonInherit: "Follow dashboard comparison"
+      transformsHint: "Optional. Filter, sort, summarize or compute new fields before charting."
+      stepLabel: "Step {index}"
+      addQuery: "Add data"
+      chartType: "Chart type"
+      chooseChart: "Choose a chart"
+      metrics: "Metrics"
+      addMetric: "Add metric"
+      groupings: "Group by"
+      noGrouping: "Without a grouping the card shows overall values."
+      addGrouping: "Add grouping"
+      sortBy: "Sort by"
+      sortAuto: "Default order"
+      sortDirection: "Order"
+      descending: "Largest first"
+      ascending: "Smallest first"
+      wholeTeam: "Whole team"
+      chosenSites: "Selected sites"
+      kindVisit: "Visit analysis"
+      kindSession: "Session analysis"
+      kindVisitor: "Visitor analysis"
+      sessionRows: "One row per session, built from its visits in the date range. Entry and exit pages are the first and last within that range."
+      visitorRows: "One row per visitor and site, built from their visits in the date range. First and last seen are within that range, not all time."
+      kindEvent: "Event analysis"
+      kindFixed: "Built-in metric"
+      kindRealtime: "Live visitors"
+      seriesName: "Data name"
+      seriesNamePlaceholder: "Optional; used in legends and calculations"
+      realtimeRange: "Live"
+      rangeAndFilters: "Date range and filters"
+      filtered: "Filtered"
+      comparisonOff: "No comparison"
+      comparisonNever: "Never compare"
+      addFilter: "Add filter"
+      editFilter: "Edit filter"
+      clearFilter: "Clear"
+      eventTargets: "Event names"
+      missingRoles: "The current data lacks fields this chart needs: {roles}."
+      listSeparator: ", "
+      useExample: "Use this chart's example data"
+      optional: "optional"
+      clearField: "Clear"
+      customLayers: "Custom layers"
+      customLayersHint: "For overlaid marks, a second axis or facets, turn the chart into custom layers and keep editing."
+      backToPreset: "Back to the preset chart"
+      textNeedsNoData: "A text card needs no data; write its content under Basics below."
+      required: "required"
+      chooseField: "Choose a field"
+      chartNeeds: "needs {roles}"
+      teamFilterInline: "Team sources do not support filters, so the filter you set has no effect."
+      propertyPlaceholder: "Event property, e.g. /amount"
+      eventTargetsHint: "Leave empty for all events; separate several with commas. System events are written as system:name."
+      distinctField: "Count distinct of"
+      distributionNote: "A distribution replaces the metrics above; the result is the distribution itself."
+      statistics: "Statistics"
+      statisticKind: "Statistic"
+      addStatistic: "Add statistic"
+      fieldDisplay: "Field display"
+      fieldDisplayCount: "{count} set"
+      displayName: "Display name"
+      displayUnit: "Unit"
+      valueDisplay: "Values shown as"
+      valueDisplayAuto: "Automatic ({kind})"
+      displayFormat: "Number format"
+      displayDecimals: "Decimals"
+      displayLimit: "Show only the first"
+      shading: "Row shading"
+      unlimited: "No limit"
+      trend: "Trend line"
+      zeroBaseline: "Value axis start"
+      waffleCells: "Cells"
+      threshold: "Threshold bands"
+      thresholdValue: "From value"
+      thresholdColor: "Colour"
+      thresholdAdd: "Add threshold"
+      thresholdRemove: "Remove threshold"
+      fieldAxis: "Axis"
+      fieldLineStyle: "Line style"
+      fieldColor: "Colour"
+      fieldDirection: "In the total"
+      directionAdd: "Adds"
+      directionSubtract: "Subtracts"
+      netChange: "Net change"
+      fieldPolarity: "Direction"
+      polarityPositiveUp: "Higher is better"
+      polarityNegativeUp: "Lower is better"
+      polarityNeutral: "Neutral"
+      lineSolid: "Solid"
+      lineDash: "Dashed"
+      lineDot: "Dotted"
+      colorSlot: "Series colour {index}"
+      colorPrimaryToken: "Primary {index}"
+      colorSecondaryToken: "Contrast {index}"
+      colorPositive: "Positive"
+      colorNegative: "Negative"
+      colorNeutral: "Neutral"
+      binEdges: "Bin edges (optional)"
+      secondProperty: "Second numeric property"
+      secondBinEdges: "Second property bin edges"
+      durationDistribution: "Visit duration distribution"
+      sessionDistribution: "Session distribution"
+      visitorDistribution: "Visitor distribution"
+      distributionField: "Distribution of"
+      operandFilter: "Operand condition"
+      pipeline: "Data pipeline"
+      pipelineSummary: "{queries} queries · {steps} steps"
+      advancedOptions: "Advanced options"
+      removedWith: "Also removed {steps} steps and {fields} field settings that used it"
+      undo: "Undo"
+      redo: "Redo"
+      discardTitle: "Discard unsaved changes?"
+      discardDescription: "Closing loses the changes made to this card."
+      keepEditing: "Keep editing"
+      discardChanges: "Discard changes"
+      chartSearch: "Search charts"
+      chartSearchEmpty: "No chart matches"
+    issues:
+      summary: "{count} things to fix"
+      where: "{where}: "
+      missing: "This is required"
+      wrongType: "This has the wrong type"
+      outOfRange: "This is out of range"
+      badFormat: "This has the wrong format"
+      badValue: "This isn't one of the allowed values"
+      unknownKeys: "This has fields that aren't recognized"
+      invalid: "This isn't valid"
+      queryAt: "Query {index}"
+      transformAt: "Transform {index}"
+      queryFailed: "The data couldn't be loaded"
+      reference: "Comparison data"
+      fields:
+        id: "ID"
+        title: "Title"
+        description: "Description"
+        queries: "Queries"
+        transforms: "Transforms"
+        visualization: "Chart"
+        mode: "Mode"
+        presetId: "Chart type"
+        presetHint: "Chart type"
+        bindings: "Fields"
+        options: "Appearance"
+        spec: "Chart definition"
+        marks: "Marks"
+        encoding: "Encoding"
+        layout: "Layout"
+        size: "Size"
+        kind: "Type"
+        source: "Source"
+        context: "Scope"
+        range: "Date range"
+        comparison: "Comparison"
+        filterDsl: "Filters"
+        definition: "Data definition"
+        definitionId: "Data"
+        shape: "Shape"
+        goalId: "Goal"
+        funnelId: "Funnel"
+        params: "Settings"
+        fields: "Fields"
+        inputs: "Inputs"
+        fieldId: "Field"
+        label: "Name"
+        unit: "Unit"
+        outputs: "Results"
+        expression: "Expression"
+        variables: "Variables"
+        predicates: "Conditions"
+        where: "Rows to include"
+        weightFieldId: "Weight by"
+        order: "Sort"
+        measures: "Summaries"
+        keys: "Fields"
+        as: "Result field name"
+        name: "Variable"
+        ref: "Field"
+        frame: "Window size"
+        offset: "Step"
+        columnField: "Column field"
+        rowFields: "Row fields"
+        seriesField: "Series field"
+        weightField: "Rank by field"
+        limit: "Keep top"
+        method: "Method"
+        left: "Left field"
+        right: "Right field"
+      visual:
+        roleRequired: "Pick a field here"
+        roleForbidden: "This chart doesn't use this slot"
+        roleCardinality: "The number of fields is wrong"
+        fieldUnknown: "This field doesn't exist"
+        fieldType: "This field's type doesn't fit here"
+        sizeNotSupported: "This chart doesn't fit the current size"
+        scaleDomain: "The value range is wrong"
+        incompatibleUnit: "These units can't be shown together"
+        markNotSupported: "This mark isn't supported"
+        invalidLayout: "The layout isn't valid"
+        mixedDatasets: "Fields come from different data; align them first"
+        ungroupedDimension: "The query groups by more dimensions than the chart shows"
+      transform:
+        invalidTransform: "The transform settings aren't valid"
+        unknownDataset: "The referenced query doesn't exist"
+        unknownField: "The referenced field doesn't exist"
+        duplicateField: "A field name is used twice"
+        unsupportedShape: "This data shape can't be transformed"
+        incompatibleKeys: "The dimensions on both sides don't match"
+        nonUniqueKey: "A dimension has repeated values"
+        incompleteData: "The data is incomplete"
+        invalidFormula: "The formula isn't written correctly"
+        precision: "The numbers lose precision"
+        budget: "The data is over the size limit"
+        aborted: "The transform was stopped"
+    roles:
+      actual: "Actual"
+      after: "After"
+      age: "Period"
+      base: "Base"
+      before: "Before"
+      bin: "Bin"
+      binX: "X bin"
+      binY: "Y bin"
+      category: "Category"
+      categoryX: "X category"
+      categoryY: "Y category"
+      center: "Center"
+      cohort: "Cohort"
+      color: "Color"
+      columns: "Columns"
+      compare: "Comparison"
+      conversion: "Conversion"
+      count: "Count"
+      cumulativeRatio: "Cumulative share"
+      date: "Date"
+      delta: "Change"
+      density: "Density"
+      dimension: "Dimension"
+      dimensions: "Dimensions"
+      frequency: "Frequency"
+      group: "Group"
+      hierarchy: "Hierarchy"
+      label: "Label"
+      location: "Location"
+      lower: "Lower bound"
+      measures: "Measures"
+      median: "Median"
+      order: "Order"
+      outliers: "Outliers"
+      rank: "Rank"
+      retention: "Retention"
+      rows: "Rows"
+      series: "Series"
+      signedValue: "Signed value"
+      size: "Size"
+      step: "Step"
+      target: "Target"
+      time: "Time"
+      total: "Total"
+      trend: "Trend"
+      upper: "Upper bound"
+      value: "Value"
+      values: "Values"
+      weight: "Weight"
+      x: "X axis"
+      y: "Y axis"
+    shapes:
+      scalar: "Single value"
+      time-series: "Over time"
+      category-series: "By category"
+      geo-series: "By location"
+      ordered-steps: "By step"
+      matrix: "Matrix"
+      cohort-matrix: "Cohort matrix"
+      table: "Table"
+    choices:
+      auto: "Auto"
+      show: "Show"
+      hide: "Hide"
+      always: "Always"
+      never: "Never"
+      horizontal: "Horizontal"
+      vertical: "Vertical"
+      none: "None"
+      grouped: "Grouped"
+      stacked: "Stacked"
+      percent: "100% stacked"
+      stream: "Stream"
+      linear: "Straight"
+      step: "Step"
+      monotone: "Smooth"
+      curve: "Curve"
+      violin: "Violin"
+      flat: "Flat"
+      globe: "Globe"
+      dumbbell: "Dumbbell"
+      slope: "Slope"
+      area: "Area"
+      sparkline: "Sparkline"
+      off: "Hidden"
+      zeroOn: "Start at 0"
+      thresholdGood: "Good"
+      thresholdWarn: "Warning"
+      thresholdBad: "Critical"
+    render:
+      comparison: "Comparison"
+      outOfRange: "{count} outside range"
+      perWidth: "{value} per unit width"
+      dailyOnly: "The calendar needs daily data"
+      perArea: "Per unit area"
+      unmatched: "{count} not on the map"
+      hiddenSteps: "{count} more steps"
+      pivotTooLarge: "More than 32,000 cells. Narrow the date range or use fewer dimensions"
+      noCampaign: "No visits with utm_campaign in this selection"
+      rankLimit: "Showing the {count} most viewed pages"
+      partial: "Partial data"
+      approximate: "Approximate"
+      precision: "Precision not reported"
+      largestBubble: "Largest bubble"
+      demoSampleHint: "This chart uses sampled demo data. Counts are not directly comparable with full totals."
+      demoSample: "Sample"
+      mock: "Demo data"
+      data: "Data"
+      chart: "Chart"
+    transforms:
+      fieldHints: "Once the data loads you can pick fields from a list; until then type a field ID."
+      add: "Add calculation"
+      edit: "Edit"
+      type: "Calculation"
+      input: "Input data"
+      field: "Field"
+      key: "Field"
+      output: "result"
+      direction: "Direction"
+      absent: "Empty values"
+      value: "Value"
+      valueType: "Value type"
+      expression: "Expression"
+      apply: "Add"
+      remove: "Remove"
+      cancel: "Cancel"
+      formula: "Formula"
+      sort: "Sort"
+      filter: "Filter rows"
+      group: "Group and summarize"
+      window: "Window calculation"
+      pivot: "Rows to columns"
+      seriesSplit: "Split series"
+      save: "Save"
+      leftInput: "Left data"
+      rightInput: "Right data"
+      rankingInput: "Rank by data"
+      union: "Append rows"
+      appendInputs: "Choose two different inputs. To stack separate queries, name each one."
+      cast: "Convert field type"
+      castMode: "Conversion"
+      chooseCast: "Choose a conversion"
+      castIncompatible: "Choose a field and conversion with compatible types and units."
+      castNameUsed: "Use a new field name. The input already has this field."
+      rankingSame: "Same as the input"
+      inputMissing: "Choose data that comes before this step."
+      stepLabel: "Step {index}"
+      summary: "Input: {input}"
+      chooseField: "Choose a field"
+      noEligibleFields: "No eligible fields"
+      addItem: "Add {item}"
+      fields: "Fields"
+      sortBy: "Sort by"
+      sortField: "Sort field"
+      sortLimit: "Maximum rows (optional)"
+      sortLimitHint: "Leave blank to keep all rows. A limit ranks the complete result. Ties use the unique row key. When rows are omitted, no overall total is supplied."
+      match: "Match"
+      conditions: "Conditions"
+      condition: "condition"
+      operator: "Comparison"
+      groupBy: "Group by"
+      measures: "Summaries"
+      measure: "summary"
+      aggregation: "Summarize as"
+      weightBy: "Weight by"
+      divideBy: "Divide by"
+      averageField: "Average of the same field"
+      countField: "Known values of the same field"
+      appendSource: "Tell the inputs apart"
+      appendSourceHint: "Adds a field with the name of the input each row came from."
+      appendFirst: "Name for the left data"
+      appendSecond: "Name for the right data"
+      gapFill: "Fill in missing periods"
+      timeField: "Time field"
+      missingPeriods: "Periods without data"
+      timeStep: "Combine periods into"
+      rowsIncluded: "Rows to include"
+      conditionField: "Condition field"
+      outputName: "Result field name"
+      displayName: "Display name"
+      calculation: "Calculation"
+      windowSize: "Window size"
+      offset: "Step"
+      warmup: "Before a full window"
+      ties: "Ties"
+      gap: "Time gaps"
+      bucketEnd: "Bucket end field"
+      partitionBy: "Calculate separately by"
+      method: "Method"
+      baseline: "Baseline order"
+      columnField: "Field to spread into columns"
+      rowFields: "Row fields"
+      valueFields: "Value fields"
+      keyFields: "Fields to keep"
+      nameField: "Name field"
+      valueField: "Value field"
+      seriesField: "Series field"
+      weightField: "Rank by field"
+      topN: "Keep top"
+      other: "Remaining series"
+      rankingSeries: "Series field in ranking data"
+      rankingWeight: "Rank field in ranking data"
+      periodKeys: "Time fields"
+      broadcast: "Combine"
+      joinMode: "Rows to keep"
+      matchAbsent: "Empty values"
+      matchKeys: "Match on"
+      leftField: "Left field"
+      rightField: "Right field"
+      rightFields: "Fields from the right"
+      outputs: "Results"
+      variables: "Variables"
+      variable: "Variable"
+      from: "From"
+      earlierResults: "Earlier results"
+      expressionPlaceholder: "e.g. v1 / v2 * 100"
+      normalize: "Normalize"
+      unpivot: "Columns to rows"
+      project: "Choose fields"
+      align: "Combine two data sets"
+      about:
+        gapFill: "Add a row for each hour, day or other period that has no data. Use it directly after a query with a time field. Counts and sums are 0 there and averages stay empty; the other choices are estimates."
+        union: "Stack two data sets, left first. Use matching fields and units from the same period. Two branches of one query can be stacked as they are; for separate queries, name each one. Overlapping rows appear twice; this does not give a population total."
+        cast: "Add a converted field without changing the original. Preview checks that each value can be converted exactly."
+        formula: "Compute new fields from variables, e.g. conversion rate = conversions / visitors × 100."
+        filter: "Keep only the rows that match the conditions."
+        sort: "Order rows by one or more fields."
+        group: "Group rows by fields, then sum, average or count each group. To combine averages or rates of groups, use a combined ratio of their sums and counts."
+        window: "Rolling averages, running totals, period changes or ranks along an order."
+        normalize: "Turn values into shares, a 0–1 scale or an index starting at 100."
+        pivot: "Spread the values of one field into columns."
+        unpivot: "Fold several value columns into name and value columns."
+        seriesSplit: "Split into series by a field and keep only the top ones."
+        project: "Keep only the fields you need, optionally renamed."
+        align: "Line two data sets up on shared fields so a formula can use both."
+      options:
+        missingPeriods:
+          empty: "Counts are 0, averages are empty"
+          previous: "Repeat the previous value (estimate)"
+          next: "Use the next value (estimate)"
+          linear: "Straight line between values (estimate)"
+        timeStep:
+          asQueried: "As queried"
+          hour: "Hours"
+          day: "Days"
+          week: "Weeks"
+          month: "Months"
+        cast:
+          integer-to-text: "Integer to text"
+          text-to-integer: "Text to integer"
+          epoch-ms-to-utc: "Unix milliseconds to UTC text"
+          utc-to-epoch-ms: "UTC text to Unix milliseconds"
+        direction:
+          asc: "Ascending"
+          desc: "Descending"
+        absent:
+          first: "First"
+          last: "Last"
+        mode:
+          all: "All conditions"
+          any: "Any condition"
+        operator:
+          eq: "Equals"
+          ne: "Does not equal"
+          gt: "Greater than"
+          ge: "At least"
+          lt: "Less than"
+          le: "At most"
+          isPresent: "Has a value"
+          isNull: "Is empty"
+          isMissing: "Is missing"
+        valueType:
+          text: "Text"
+          number: "Number"
+          boolean: "Yes/No"
+        boolean:
+          "true": "Yes"
+          "false": "No"
+        appendSource:
+          named: "Name each input"
+          unnamed: "Same query, no names"
+        rowsIncluded:
+          every: "All rows"
+          matching: "Only rows that match"
+        aggregation:
+          sum: "Sum"
+          avg: "Average (equal-weight per row)"
+          weightedAvg: "Weighted average"
+          ratioOfSums: "Combined ratio"
+          pooledVariance: "Combined variance or standard deviation"
+          min: "Minimum"
+          max: "Maximum"
+          countRows: "Row count"
+          countPresent: "Count of values"
+          countDistinct: "Distinct count"
+        window:
+          rollingAvg: "Rolling average (equal-weight per period)"
+          rollingSum: "Rolling sum"
+          cumulativeSum: "Running total"
+          cumulativeAvg: "Running average (equal-weight per period)"
+          difference: "Difference"
+          rateOfChange: "Rate of change"
+          lag: "Previous value"
+          lead: "Next value"
+          rank: "Rank"
+        warmup:
+          "null": "Leave empty"
+          partial: "Use the rows so far"
+        ties:
+          competition: "Skip after ties (1, 1, 3)"
+          dense: "No gaps (1, 1, 2)"
+          ordinal: "In order (1, 2, 3)"
+        gap:
+          availableOnly: "Available rows only"
+          contiguous: "Continuous time"
+        normalize:
+          percentOfTotal: "Percent of total"
+          minMax: "Scale to 0–1"
+          indexBase100: "Index, first = 100"
+        other:
+          "off": "Hide"
+          verified: "Combine as “Other”"
+        broadcast:
+          none: "Match on fields"
+          right: "Apply the right single value to every row"
+          left: "Apply the left single value to every row"
+        join:
+          left: "All left rows"
+          inner: "Rows on both sides"
+          full: "All rows from both"
+        matchAbsent:
+          never: "Empty never matches"
+          tagged: "Empty matches empty"
+    statistics:
+      bin: "Bin"
+      binX: "X bin"
+      binY: "Y bin"
+      frequency: "Frequency"
+      value: "Value"
+      density: "Density"
+      cumulativeRatio: "Cumulative ratio"
+      lower: "Lower bound"
+      q1: "First quartile"
+      median: "Median"
+      q3: "Third quartile"
+      upper: "Upper bound"
+    values:
+      views: "Views"
+      sessions: "Sessions"
+      visitors: "Visitors"
+      bounces: "Bounces"
+      totalDurationMs: "Total time on site"
+      durationViews: "Timed views"
+      avgDurationMs: "Average time on site"
+      bounceRate: "Bounce rate"
+      viewsPerSession: "Views per session"
+      pathname: "Page path"
+      title: "Page title"
+      hostname: "Hostname"
+      referrerHost: "Referrer host"
+      utmSource: "UTM source"
+      utmMedium: "UTM medium"
+      utmCampaign: "UTM campaign"
+      utmTerm: "UTM term"
+      utmContent: "UTM content"
+      country: "Country"
+      region: "Region"
+      city: "City"
+      browser: "Browser"
+      os: "Operating system"
+      deviceType: "Device type"
+      visitedAt: "Time"
+      durationMs: "Time on page"
+      sessionDurationMs: "Time in session"
+      visitorDurationMs: "Time on site"
+      activeSpanMs: "Time between first and last visit"
+      startedAt: "Session start"
+      entryPage: "Entry page"
+      exitPage: "Exit page"
+      firstSeenAt: "First seen in range"
+      lastSeenAt: "Last seen in range"
+      minute: "By minute"
+      hour: "By hour"
+      day: "By day"
+      week: "By week"
+      month: "By month"
+      event: "Events"
+      visit: "Visits"
+      session: "Sessions"
+      visitor: "Visitors"
+      sum: "Sum"
+      avg: "Average"
+      min: "Minimum"
+      max: "Maximum"
+      count: "Count"
+      count_distinct: "Distinct count"
+      count_present: "Known values"
+      none: "None"
+      key: "Event name"
+      source: "Event source"
+      occurredAt: "Time"
+      property: "Event property"
+      string: "Text"
+      number: "Number"
+      boolean: "Yes/No"
+      median: "Median"
+      p90: "P90"
+      p95: "P95"
+      p99: "P99"
+      stddev_sample: "Standard deviation"
+      iqr: "Interquartile range"
+      range: "Range"
+      histogram: "Histogram"
+      density: "Density"
+      cdf: "Cumulative distribution"
+      box_summary: "Box summary"
+      custom: "Custom"
+      traffic: "Traffic"
+      events: "Events"
+      goals: "Goals"
+      funnels: "Funnels"
+      performance: "Performance"
+      retention: "Retention"
+      time: "Time"
+      value: "Value"
+      category: "Category"
+      histogram_2d: "2D histogram"
+    spec:
+      marks:
+        line: "Line"
+        bar: "Bar"
+        area: "Area"
+        point: "Point"
+        rect: "Rectangle"
+        rule: "Rule"
+        band: "Band"
+        text: "Text"
+      axes:
+        left: "Left axis"
+        right: "Right axis"
+        x: "X axis"
+      scales:
+        none: "Automatic"
+        linear: "Linear"
+        log: "Logarithmic"
+        symlog: "Symmetric log"
+        sqrt: "Square root"
+        time: "Time"
+        band: "Category (band)"
+        point: "Category (point)"
+        ordinal: "Ordinal"
+        threshold: "Threshold"
+        quantize: "Equal steps"
+        quantile: "Quantiles"
+      channels:
+        x: "X axis"
+        y: "Y axis"
+        x2: "X end"
+        y2: "Y end"
+        series: "Series"
+        color: "Color"
+        size: "Size"
+      interaction:
+        none: "Not selectable"
+        category: "Pick categories"
+        range: "Brush a range"
+    hints:
+      colon: ": "
+      listSeparator: ", "
+      textEmpty: "No text yet"
+      textEmptyDetail: "Write the text to show under Basics on the left."
+      noQuery: "No data yet"
+      noQueryDetail: "Add data on the left and the chart will appear here."
+      stale: "The setup is not complete"
+      staleDetail: "The preview shows the last valid version. Check the fields marked on the left."
+      teamFilter: "Team sources do not support filters"
+      teamFilterDetail: "Team data is shown as a whole, so the filter you set has no effect. Pick a single site to filter."
+      readFailed: "Could not read the data"
+      readFailedDetail: "The network or service is unavailable for now. Try Refresh data in a moment."
+      unavailable: "The data source is unavailable"
+      unavailableDetail: "The site does not exist or you cannot access it. Pick another source under Data."
+      queryFailed: "“{name}” could not be read"
+      reasonRange: "The date range is not valid. Choose it again under Date range and filters."
+      reasonFilter: "The filter is not valid. Check it or clear it."
+      reasonScope: "This data has one row per session or visitor. Set the filter scope to Auto, Session or Visitor so that each row stays complete."
+      reasonExplore: "This combination of metrics and groupings cannot be queried right now. Try another metric or grouping."
+      reasonBudget: "The data is too large or needs too many queries. Shorten the date range, or use fewer sites, metrics and groupings."
+      reasonOther: "Error code: {code}."
+      emptyData: "No data in the chosen range"
+      emptyDataDetail: "Try a wider date range or another metric."
+      emptyDataFiltered: "A filter is applied and may be removing everything. Try loosening the filter or widening the date range."
+      partialData: "The data is incomplete"
+      partialDataDetail: "Some data could not be read (for example, a query limit was reached), so values on the chart may be low."
+      approximate: "Values are approximate"
+      approximateDetail: "This data is estimated. It suits trends, not exact reconciliation."
+      missingFields: "This data does not suit the chart"
+      missingFieldsDetail: "The chart also needs: {roles}. Change the data on the left, or pick another chart."
+      switchTo: "Use {chart}"
+      useSize: "Use {size}"
+      sizeNotSupported: "The chart does not fit this size"
+      sizeNotSupportedDetail: "Sizes this chart supports: {sizes}."
+      singleValue: "This chart shows a single value"
+      singleValueDetail: "The data has several rows (it is grouped), so only the total or the first row is used. Remove the grouping, or use a bar chart or a table."
+      needsFunnel: "Funnel data needed"
+      needsFunnelDetail: "A funnel chart uses a funnel from Built-in metric. Under Data, set the data type to Built-in metric and choose a funnel."
+      needsCohort: "Retention data needed"
+      needsCohortDetail: "A retention chart uses the retention data from Built-in metric. Under Data, set the data type to Built-in metric."
+      listLabel: "Preview notes"
+      nonAdditiveRatio: "This metric is a ratio or an average"
+      nonAdditiveRatioDetail: "“{fields}” is a ratio or an average, so adding its parts means nothing and a share chart would mislead. Use a bar chart or a ranking instead."
+      waterfallRatioDetail: "“{fields}” is a ratio or an average, so its running total means nothing. Try a bar chart."
+      nonAdditiveDistinct: "The parts may add up to more than the total"
+      nonAdditiveDistinctDetail: "“{fields}” counts distinct visitors or sessions, so one person can appear in several categories and the shares can exceed 100%."
+      nonAdditiveMoney: "Amounts may mix currencies"
+      nonAdditiveMoneyDetail: "“{fields}” is an amount, and amounts in different currencies cannot be added. Check the currency is the same before using a share chart."
+    formats:
+      auto: "Automatic"
+      compact: "Compact"
+      full: "Full"
+      percent: "Percent"
+      duration: "Duration"
+      decimal: "Decimal"
+      integer: "Integer"
+    valueDisplays:
+      plain: "As stored"
+      mono: "Code"
+      path: "Page path"
+      domain: "Domain"
+      link: "Link"
+      channel: "Channel"
+      browser: "Browser"
+      os: "Operating system"
+      device: "Device type"
+      language: "Language"
+      country: "Country/region"
+      continent: "Continent"
+      region: "Region"
+      city: "City"
+      timezone: "Time zone"
 search:
   title: Search
   description: Search analytics pages, metrics, sites and data.
@@ -4243,7 +6687,7 @@ integrations:
   grantLegacyTitle: "Upgrade this existing connection?"
   grantLegacyHint: "By confirming, you allow existing credentials for this connection to use the permissions you save now and manage in the future. Historical token scope limits may be replaced; explicit credential restrictions recorded by the new system remain in effect. No new OAuth connection is created."
   previewConsent: "Preview authorization page"
-  grantsHint: "Personal OAuth authorizations for MCP or REST API. Team API keys are managed in team settings."
+  grantsHint: "Personal OAuth authorizations for MCP. The REST API only accepts team API keys, which are managed in team settings."
   grantsTab: "Authorizations"
   oauthReady: "OAuth configured"
   oauthDisabled: "OAuth not enabled"
@@ -4291,7 +6735,7 @@ integrations:
   connect: "Connect app"
   server: "MCP server"
   addressHint: "Add this URL to a client that supports Streamable HTTP."
-  keyHint: "Use a team key with analytics read access as a Bearer token."
+  keyHint: "Use a team API key with analytics read access as a Bearer token. It is the same key as for the REST API and has the same team and projects, but can only read over MCP. To edit resources or read personal dashboards, event details and visitor journeys, connect with OAuth."
   askTeam: "Ask a team administrator for an API key."
   demo: "Demo data. Changes apply only to this page."
   domain: "Manage OAuth grants on the public domain."
@@ -4338,6 +6782,7 @@ integrations:
   instanceTitle: "Instance information"
   manualRegister: "Register manually"
   manualRegisterHint: "Apps that register automatically need no manual setup. Use this only when a client requires pre-registration."
+  clientId: "Client ID"
   manualClientIdHint: "Generated automatically and editable. Use the full Client ID in the client, including the manual: prefix."
   manualRedirectHint: "Enter the OAuth callback URL provided by the client."
   manualScopeHint: "Choose which permissions the client may request. Actual access still requires user consent and is limited by their role."
@@ -4347,7 +6792,7 @@ integrations:
   instanceSaved: "Instance settings saved."
   instanceInitializeConfirm: "Use the current address to enable OAuth connections?"
   publicAddress: "Public address"
-  originHint: "Manage the public address used for OAuth connections and OAuth clients."
+  originHint: "Manage the public address used for OAuth connections and links in emails, and OAuth clients."
   useOrigin: "Enable OAuth"
   originConfirm: "Confirm this public address and disconnect previous OAuth authorizations?"
   clients: "OAuth clients"

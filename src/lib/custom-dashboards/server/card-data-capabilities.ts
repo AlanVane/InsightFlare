@@ -1,10 +1,14 @@
 import type { DataShape } from "@/lib/custom-dashboards/contract/config";
+import { CANVAS_CONFIG_LIMITS } from "@/lib/custom-dashboards/contract/config-v2";
 import {
   type DataDefinition,
   type DataSourceKind,
   definitionsForShape,
 } from "@/lib/custom-dashboards/contract/definitions";
-import { dimensionsFor } from "@/lib/custom-dashboards/query/category";
+import {
+  categoryMeasure,
+  dimensionsFor,
+} from "@/lib/custom-dashboards/query/category";
 import {
   eventHasSeries,
   isEventDefinition,
@@ -66,8 +70,56 @@ export function supportsCardData(
     (definitionId === "realtime.active-visitors" && shape === "scalar")
   );
 }
+/** The filter field that shows the same values as a category. Whoever may not
+ * use the field may not read the category either. */
+export function categoryField(dimension: string): string {
+  const fields: Record<string, string> = {
+    "page.entry": "session.entryPath",
+    "page.exit": "session.exitPath",
+    "source.domain": "referrer.domain",
+    "source.link": "referrer.url",
+    "source.channel": "traffic.channel",
+    "geo.timezone": "geo.timeZone",
+  };
+  return fields[dimension] ?? dimension;
+}
+/** The established overview-tab reports of the dashboard page. The host still
+ * decides which of them its viewer may read. */
+export function privateCanvasDataDimensions(
+  definitionId: string,
+  source: DataSourceKind,
+) {
+  return source === "site" ? dimensionsFor(definitionId, source) : [];
+}
+
+/** V2 can read the existing team site-list report without claiming a complete
+ * top-N over other pages. The #258 REST/MCP scope is not widened. */
+export function supportsCanvasFixedCardData(
+  definitionId: string,
+  shape: DataShape,
+  source: DataSourceKind,
+  privateDashboard = false,
+) {
+  return (
+    supportsCardData(definitionId, shape, source) ||
+    (privateDashboard &&
+      shape === "category-series" &&
+      privateCanvasDataDimensions(definitionId, source).length > 0 &&
+      definitionsForShape(shape, source).some(
+        (definition) => definition.id === definitionId,
+      )) ||
+    (source === "team" &&
+      shape === "category-series" &&
+      isTrafficDefinition(definitionId) &&
+      categoryMeasure(definitionId) !== undefined &&
+      definitionsForShape(shape, source).some(
+        (definition) => definition.id === definitionId,
+      ))
+  );
+}
+
 export const CARD_DATA_LIMITS = {
-  uniqueQueries: 8,
+  uniqueQueries: CANVAS_CONFIG_LIMITS.readsPerCard,
   categoryRows: 20,
   geoRows: 100,
   heatmapMaxDays: 31,
@@ -76,9 +128,13 @@ export const CARD_DATA_LIMITS = {
   retentionMaxDays: 90,
 } as const;
 
-/** One static catalog projection for Help and discovery. Target authorization
- * and per-request restrictions still apply to every data read. */
-export function describeCardDefinition(definition: DataDefinition) {
+/** One catalog projection for Help and discovery. Target authorization and
+ * per-request restrictions still apply to every data read. `fields` limits the
+ * category dimensions to those a caller may read. */
+export function describeCardDefinition(
+  definition: DataDefinition,
+  fields?: ReadonlySet<string>,
+) {
   const shapesBySource = Object.fromEntries(
     definition.sources.map((source) => [
       source,
@@ -92,11 +148,11 @@ export function describeCardDefinition(definition: DataDefinition) {
   return {
     ...definition,
     shapesBySource,
-    mcpDataRead: Object.fromEntries(
+    canvasDataRead: Object.fromEntries(
       definition.sources.map((source) => [
         source,
         definition.shapes.filter((shape) =>
-          supportsCardData(definition.id, shape, source),
+          supportsCanvasFixedCardData(definition.id, shape, source, true),
         ),
       ]),
     ),
@@ -110,10 +166,20 @@ export function describeCardDefinition(definition: DataDefinition) {
                 : [],
             ]),
           ),
-          mcpDataReadDimensions: Object.fromEntries(
+          canvasDataReadDimensions: Object.fromEntries(
             definition.sources.map((source) => [
               source,
-              cardDataDimensions(definition.id, source),
+              source === "team" &&
+              supportsCanvasFixedCardData(
+                definition.id,
+                "category-series",
+                source,
+              )
+                ? ["site"]
+                : privateCanvasDataDimensions(definition.id, source).filter(
+                    (dimension) =>
+                      !fields || fields.has(categoryField(dimension)),
+                  ),
             ]),
           ),
         }

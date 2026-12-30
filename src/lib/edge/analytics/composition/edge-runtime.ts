@@ -1,3 +1,26 @@
+import type { EventTargetInput } from "@/lib/edge/analytics/contract/event-identity";
+export {
+  prepareScopedApiEventCount,
+  prepareScopedApiEventHourly,
+  prepareScopedApiEventSiteRanking,
+} from "@/lib/edge/analytics/providers/d1/internal/events-explore";
+export {
+  inspectRawVisitScalar,
+  prepareScopedApiVisitHourly,
+  prepareScopedApiVisitSiteRanking,
+} from "@/lib/edge/analytics/providers/d1/internal/visit-explore";
+
+import type { EventExploreExecution } from "@/lib/edge/analytics/application/event-explore-policy";
+import { requireObservedFactReadScope } from "@/lib/edge/analytics/application/query-validation";
+import type { QueryContext } from "@/lib/edge/analytics/contract";
+import type { SemanticSubjectDomain } from "@/lib/edge/analytics/engine/semantic/subject";
+import type { SemanticTemporalDomains } from "@/lib/edge/analytics/engine/semantic/time";
+import type { ObservedPagePathEquality } from "@/lib/edge/analytics/providers/d1/internal/analytics-page-session-lowering";
+import type { ObservedPageEntityGrain } from "@/lib/edge/analytics/providers/d1/internal/analytics-relational-storage";
+import {
+  prepareObservedPageEventConversion,
+  prepareScopedApiObservedHistogram as planApiHistogram,
+} from "@/lib/edge/analytics/providers/d1/internal/team";
 import { createD1FunnelDefinitionResource } from "@/lib/edge/analytics/providers/d1/resources/funnels";
 import { createD1GoalDefinitionResource } from "@/lib/edge/analytics/providers/d1/resources/goals";
 import type { FunnelDefinitionResource } from "@/lib/edge/analytics/resources/funnels";
@@ -83,4 +106,45 @@ export function createEdgeTeamAnalyticsRuntime(
     readSiteCount: comparisonRuntime.readSiteCount,
     readAuthorizedSiteIds: comparisonRuntime.readAuthorizedSiteIds,
   };
+}
+
+/** This single typed target applies only to event facts, never to the Page
+ * denominator. The host must establish its existing site/namespace authority
+ * before calling this composition entry point. */
+export function prepareScopedApiPageEventConversion(
+  env: Env,
+  subject: SemanticSubjectDomain,
+  context: QueryContext,
+  time: SemanticTemporalDomains,
+  execution: EventExploreExecution,
+  target: EventTargetInput,
+) {
+  return prepareObservedPageEventConversion(
+    env,
+    requireObservedFactReadScope("api-page-event-cohort", context, subject),
+    time,
+    execution,
+    target,
+  );
+}
+/** Public callers can only plan this aggregate through the API admission. */
+export function prepareScopedApiObservedHistogram<
+  Grain extends ObservedPageEntityGrain,
+>(
+  grain: Grain,
+  env: Env,
+  subject: SemanticSubjectDomain,
+  context: QueryContext,
+  time: SemanticTemporalDomains,
+  execution: EventExploreExecution,
+  pageObservations?: ObservedPagePathEquality,
+) {
+  return planApiHistogram(
+    grain,
+    env,
+    requireObservedFactReadScope("api-histogram", context, subject),
+    time,
+    execution,
+    pageObservations,
+  );
 }

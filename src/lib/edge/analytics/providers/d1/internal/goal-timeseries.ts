@@ -5,13 +5,16 @@ import {
 } from "@/lib/edge/analytics/contract";
 import type { Env } from "@/lib/edge/types";
 
-import { queryD1All } from "./core-sources";
+import { datasetKey, queryD1All } from "./core-sources";
 import {
   buildTimeBuckets,
+  type TimeBucket,
   timeBucketCase,
   timeBucketTimestamp,
 } from "./core-time";
 import type { Interval, QueryWindow } from "./core-types";
+import { goalBatch, goalCount, type GoalCounts } from "./goal-batch";
+import { GOAL_ENTITY_COUNTS_SQL } from "./goal-summary";
 import {
   compileMarkedObservationSource,
   compileScopedDatasetSql,
@@ -19,15 +22,11 @@ import {
   type ScopedDatasetSql,
 } from "./scoped-dataset";
 
-export interface GoalTimeseriesAggregateRow {
+export interface GoalTimeseriesAggregateRow extends GoalCounts {
   readonly bucket: number;
-  readonly totalSessions: number;
-  readonly convertedSessions: number;
-  readonly totalVisitors: number;
-  readonly convertedVisitors: number;
 }
 
-function baseGoalDataset(
+export function baseGoalDataset(
   siteId: string,
   window: QueryWindow,
   globalFilters: FilterDocument,
@@ -55,17 +54,18 @@ function baseGoalDataset(
   });
 }
 
-function countValue(value: unknown): number {
-  const count = Number(value ?? 0);
-  return Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
-}
+const NO_COUNTS: GoalCounts = {
+  totalSessions: 0,
+  convertedSessions: 0,
+  totalVisitors: 0,
+  convertedVisitors: 0,
+};
 
 /**
  * Build the single-statement Goal timeseries plan.  Visit and event rows are
  * first reduced to one observation stream for the base and matched datasets.
- * Deduplicate bucketed observations once, then independently group sessions
- * and visitors by bucket and site with base/goal presence flags. This retains
- * exact identity counts without separate sets and joins for all four metrics.
+ * Collapse repeated observations before materializing the buckets. Compute
+ * all four distinct counts in one pass per site, then sum across sites.
  */
 export async function queryGoalTimeseriesFromD1(
   env: Env,
@@ -82,8 +82,32 @@ export async function queryGoalTimeseriesFromD1(
     globalFilters,
     preparedDataset,
   );
-  const goal = compileMarkedObservationSource(dataset, goalFilter, true);
   const buckets = buildTimeBuckets(window, interval);
+  const counts = await goalBatch.read(
+    siteId,
+    window,
+    preparedDataset
+      ? { skip: "unshareable" }
+      : {
+          input: { env, dataset, filter: goalFilter, buckets },
+          group: datasetKey(dataset),
+        },
+    () => readGoalTrend(env, dataset, goalFilter, buckets),
+  );
+  return buckets.map(({ index }) => ({
+    bucket: index,
+    ...(counts.get(index) ?? NO_COUNTS),
+  }));
+}
+
+/** The counts of each bucket that has any. */
+async function readGoalTrend(
+  env: Env,
+  dataset: ScopedDatasetSql,
+  goalFilter: FilterDocument,
+  buckets: TimeBucket[],
+): Promise<Map<number, GoalCounts>> {
+  const goal = compileMarkedObservationSource(dataset, goalFilter, true);
   const observationBucket = timeBucketCase(
     buckets,
     "observations.observed_at",
@@ -96,42 +120,24 @@ export async function queryGoalTimeseriesFromD1(
 ${dataset.ctes.trim()},
 ${goal.cte},
 bucketed_observations AS MATERIALIZED (
-  SELECT DISTINCT
-    ${observationBucket.sql} AS bucket,
-    is_goal,
-    site_pk,
-    session_id,
-    visitor_id
+  SELECT DISTINCT ${observationBucket.sql} AS bucket, is_goal, site_pk, session_id, visitor_id
   FROM source_observations AS observations
   WHERE site_pk IS NOT NULL
 ),
 entity_counts AS (
-  SELECT bucket, site_pk, session_id AS entity_id, 0 AS kind,
-    1 AS is_base,
-    MAX(is_goal) AS is_goal
+  SELECT bucket, site_pk,
+    ${GOAL_ENTITY_COUNTS_SQL}
   FROM bucketed_observations
-  WHERE bucket IS NOT NULL AND TRIM(COALESCE(session_id, '')) != ''
-  GROUP BY bucket, site_pk, session_id
-  UNION ALL
-  SELECT bucket, site_pk, visitor_id AS entity_id, 1 AS kind,
-    1 AS is_base,
-    MAX(is_goal) AS is_goal
-  FROM bucketed_observations
-  WHERE bucket IS NOT NULL AND TRIM(COALESCE(visitor_id, '')) != ''
-  GROUP BY bucket, site_pk, visitor_id
-),
-counts AS (
-  SELECT bucket,
-    SUM(CASE WHEN kind = 0 THEN is_base ELSE 0 END) AS totalSessions,
-    SUM(CASE WHEN kind = 0 THEN is_goal ELSE 0 END) AS convertedSessions,
-    SUM(CASE WHEN kind = 1 THEN is_base ELSE 0 END) AS totalVisitors,
-    SUM(CASE WHEN kind = 1 THEN is_goal ELSE 0 END) AS convertedVisitors
-  FROM entity_counts
-  GROUP BY bucket
+  WHERE bucket IS NOT NULL
+  GROUP BY bucket, site_pk
 )
-SELECT bucket, totalSessions, convertedSessions, totalVisitors, convertedVisitors
-FROM counts
-WHERE totalSessions > 0 OR totalVisitors > 0
+SELECT bucket, SUM(totalSessions) AS totalSessions,
+  SUM(convertedSessions) AS convertedSessions,
+  SUM(totalVisitors) AS totalVisitors,
+  SUM(convertedVisitors) AS convertedVisitors
+FROM entity_counts
+GROUP BY bucket
+HAVING SUM(totalSessions) > 0 OR SUM(totalVisitors) > 0
 ORDER BY bucket ASC
 `,
     [
@@ -140,27 +146,16 @@ ORDER BY bucket ASC
     ],
   );
 
-  const rowByBucket = new Map(
+  return new Map(
     rows.map((row) => [
       Number(row.bucket ?? -1),
       {
-        bucket: Number(row.bucket ?? -1),
-        totalSessions: countValue(row.totalSessions),
-        convertedSessions: countValue(row.convertedSessions),
-        totalVisitors: countValue(row.totalVisitors),
-        convertedVisitors: countValue(row.convertedVisitors),
+        totalSessions: goalCount(row.totalSessions),
+        convertedSessions: goalCount(row.convertedSessions),
+        totalVisitors: goalCount(row.totalVisitors),
+        convertedVisitors: goalCount(row.convertedVisitors),
       },
     ]),
-  );
-  return buckets.map(
-    (bucket) =>
-      rowByBucket.get(bucket.index) ?? {
-        bucket: bucket.index,
-        totalSessions: 0,
-        convertedSessions: 0,
-        totalVisitors: 0,
-        convertedVisitors: 0,
-      },
   );
 }
 

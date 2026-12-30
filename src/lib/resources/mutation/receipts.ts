@@ -49,12 +49,13 @@ function defaultResourceId(kind: ReceiptContext["kind"], id: string) {
     : "mcp_" + id;
 }
 
-/** Atomic D1 create + receipt. Optional external initialization is retryable, not atomic. */
+/** Atomic D1 create + receipt. Prepare the insert only when a receipt is absent.
+ * Optional external initialization is retryable, not atomic. */
 export async function createWithReceipt(
   db: DatabaseRuntime,
   context: ReceiptContext,
   payload: unknown,
-  statement: (id: string) => DatabaseStatement,
+  statement: (id: string) => DatabaseStatement | Promise<DatabaseStatement>,
   options: ReceiptOptions = {},
 ): Promise<string> {
   const id = await receiptId(context);
@@ -67,12 +68,13 @@ export async function createWithReceipt(
     db.first<Receipt>({
       sql: "SELECT payload_hash,resource_id,status FROM mcp_resource_create_receipts WHERE id=? AND grant_id IS ? AND api_key_id IS ? AND site_id IS ? AND kind=?",
       bindings: [...identity, context.siteId, context.kind],
+      tag: "resource_receipts.first",
     });
   let receipt = await prior();
   if (!receipt) {
     try {
       const results = await db.batch([
-        statement(resourceId),
+        await statement(resourceId),
         {
           sql: "INSERT INTO mcp_resource_create_receipts(id,grant_id,api_key_id,site_id,kind,payload_hash,resource_id,status) SELECT ?,?,?,?,?,?,?,? WHERE changes()=1",
           bindings: [
@@ -83,6 +85,7 @@ export async function createWithReceipt(
             resourceId,
             options.initialize ? "pending" : "ready",
           ],
+          tag: "resource_receipts.insert",
         },
       ]);
       for (const result of results) assertSingleMutation(result.meta.changes);
@@ -111,6 +114,7 @@ export async function createWithReceipt(
     const result = await db.run({
       sql: "UPDATE mcp_resource_create_receipts SET status='ready' WHERE id=? AND grant_id IS ? AND api_key_id IS ? AND payload_hash=? AND resource_id=?",
       bindings: [...identity, hash, resourceId],
+      tag: "resource_receipts.finish",
     });
     assertSingleMutation(result.meta.changes);
   }

@@ -1,4 +1,5 @@
 import type { AnalyticsDomainError } from "@/lib/edge/analytics/contract";
+import { describeQueryLimit } from "@/lib/edge/analytics/contract/query-limit";
 
 export type ApiV1ErrorCode =
   | "validation_failed"
@@ -21,6 +22,7 @@ export type ApiV1ErrorCode =
   | "comparison_alignment_mismatch"
   | "dimension_not_supported"
   | "data_unavailable"
+  | "temporarily_unavailable"
   | "request_cancelled"
   | "deadline_exceeded"
   | "internal_error";
@@ -133,6 +135,11 @@ export const apiV1ErrorRegistry: Readonly<
     status: 503,
     retryable: true,
     message: "Analytics data is temporarily unavailable.",
+  },
+  temporarily_unavailable: {
+    status: 503,
+    retryable: true,
+    message: "The request could not be stored. Retry it unchanged.",
   },
   request_cancelled: {
     status: 499,
@@ -255,6 +262,21 @@ export function fromRequestBodyError(error: unknown): ApiV1ErrorIssue[] {
         ? "The request body exceeds the maximum size."
         : "The request body could not be read.";
   return [{ path: "", code, message }];
+}
+
+/** Which limit a refused query went over, by how much, and what to narrow. */
+export function fromQueryLimit(
+  error: Extract<AnalyticsDomainError, { kind: "query-cost-exceeded" }>,
+): readonly ApiV1ErrorIssue[] | undefined {
+  if (!error.exceeded) return undefined;
+  const { path, message, recovery } = describeQueryLimit(error.exceeded);
+  return [
+    {
+      path: toJsonPointer(path),
+      code: "query_too_expensive",
+      message: `${message} ${recovery}`,
+    },
+  ];
 }
 
 export function fromAnalyticsDomainError(

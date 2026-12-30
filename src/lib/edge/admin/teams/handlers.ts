@@ -61,6 +61,7 @@ import {
   serializeMemberSiteIds,
 } from "@/lib/edge/auth/member-site-access";
 import { deleteLegacyEventCopies } from "@/lib/edge/events/deletion";
+import { fenceDeletedSiteStreams } from "@/lib/edge/ingest/v2/stream-receipt";
 import { REALTIME_USER_HEADER } from "@/lib/edge/ingest/websocket-support";
 import { currentInvocationLogger } from "@/lib/edge/observability/logger";
 import { deleteSiteScriptSettings } from "@/lib/edge/sites/settings-store";
@@ -408,6 +409,7 @@ export async function handleTeamsAdmin(
 
       if (siteIds.length > 0) {
         const client = database(env);
+        await fenceDeletedSiteStreams(createDatabaseRuntime(env.DB), siteIds);
         await deleteLegacyEventCopies(createDatabaseRuntime(env.DB), siteIds);
         for (const mutation of teamDeletionMutations(siteIds))
           await client.run(mutation);
@@ -539,9 +541,25 @@ export async function handleMembersAdmin(
     if (!team) return nf("Team not found", undefined, req);
     if (!(await canManageTeam(env, a, teamId)))
       return forb("Only team owner can manage members", undefined, req);
-    const m = userId
-      ? await byId(env, userId)
-      : await byIdentifier(env, identifier);
+    const normalizedIdentifier = identifier.trim().toLowerCase();
+    const isSelfOwnerTarget =
+      a.user.id === team.ownerUserId &&
+      (userId
+        ? userId === a.user.id
+        : normalizedIdentifier.length > 0 &&
+          (normalizedIdentifier === a.user.username.trim().toLowerCase() ||
+            normalizedIdentifier === a.user.email.trim().toLowerCase()));
+    if (!a.isAdmin && !isSelfOwnerTarget)
+      return forb(
+        "Only system admins can directly add members; use team invites instead",
+        undefined,
+        req,
+      );
+    const m = a.isAdmin
+      ? userId
+        ? await byId(env, userId)
+        : await byIdentifier(env, identifier)
+      : a.user;
     if (!m) return nf("User not found", undefined, req);
     if (m.id === team.ownerUserId) {
       await database(env).run(

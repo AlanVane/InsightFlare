@@ -5,9 +5,6 @@ import {
 } from "@tanstack/react-query";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { deviceCrossBreakdownQueryOptions } from "@/components/dashboard/devices/device-cross-breakdown-grid";
-import { shareTrendQueryOptions } from "@/components/dashboard/sharing/share-trend-card";
-import { pagesListQueryOptions } from "@/components/dashboard/site-pages/pages/pages-client-page";
 import {
   decodeHashLabel,
   decodeQueryLabel,
@@ -60,9 +57,11 @@ import {
   withFilters,
 } from "@/lib/dashboard/client/data";
 import { startTechnologyInitialReads } from "@/lib/dashboard/client/data/browser";
+import { deviceCrossBreakdownQueryOptions } from "@/lib/dashboard/client/data/devices";
 import { startEventsInitialReads } from "@/lib/dashboard/client/data/events";
 import { startGeoInitialReads } from "@/lib/dashboard/client/data/geo";
 import { startOverviewInitialReads } from "@/lib/dashboard/client/data/overview";
+import { pagesListQueryOptions } from "@/lib/dashboard/client/data/pages";
 import { startPagesInitialReads } from "@/lib/dashboard/client/data/pages";
 import { startPerformanceInitialReads } from "@/lib/dashboard/client/data/performance";
 import {
@@ -74,6 +73,7 @@ import {
   sessionsListQueryOptions,
 } from "@/lib/dashboard/client/data/sessions";
 import { startSessionsInitialReads } from "@/lib/dashboard/client/data/sessions";
+import { shareTrendQueryOptions } from "@/lib/dashboard/client/data/share-trend";
 import type {
   PrivateReadTransport,
   PrivateRequestParams,
@@ -736,6 +736,31 @@ describe("Dashboard Client Data Processing Utilities", () => {
       expect(network).toHaveBeenCalledTimes(1);
     });
 
+    it("keeps the streamed read and routes only a miss through the caller's batch fallback", async () => {
+      const path = "/api/private/dashboards/local";
+      const params = { cardId: "a" };
+      const handoff = createDeferredPrivateReadTransport({
+        [privateReadIdentity(path, params)]: Promise.resolve({
+          value: { data: ["streamed"] },
+        }),
+      });
+      const routed = vi.fn(() => ({ data: ["batched"] }));
+      const deferredFallback: PrivateReadTransport = async <T>() =>
+        routed() as T;
+      const signal = new AbortController().signal;
+      const options = { transport: handoff, deferredFallback, signal };
+      await expect(fetchPrivateJson(path, params, options)).resolves.toEqual({
+        data: ["streamed"],
+      });
+      expect(routed).not.toHaveBeenCalled();
+      await expect(
+        fetchPrivateJson(path, { cardId: "b" }, options),
+      ).resolves.toEqual({
+        data: ["batched"],
+      });
+      expect(routed).toHaveBeenCalledTimes(1);
+    });
+
     it("decodes an opaque JSON handoff without changing map values, and falls back on malformed bodies", async () => {
       const path = "/api/private/overview-geo-points";
       const params = { siteId: "site-stream", from: 100, to: 200 };
@@ -1008,7 +1033,7 @@ describe("Dashboard Client Data Processing Utilities", () => {
       },
     );
 
-    it("plans only the visible overview reads and opens the existing batch scope for the three eligible dimensions", async () => {
+    it("plans only the visible overview reads and opens one batch scope for the cards and the map", async () => {
       const calls: {
         path: string;
         params?: PrivateRequestParams;
@@ -1051,13 +1076,18 @@ describe("Dashboard Client Data Processing Utilities", () => {
       expect(
         calls.filter((call) => call.inBatch).map((call) => call.path),
       ).toEqual([
+        "/api/private/overview-source-domain",
+        "/api/private/overview-geo-points",
         "/api/private/overview-page-path",
         "/api/private/overview-client-browser",
         "/api/private/overview-geo-country",
       ]);
       expect(
         calls
-          .filter((call) => call.inBatch)
+          .filter(
+            (call) =>
+              call.inBatch && !call.path.endsWith("overview-geo-points"),
+          )
           .every(
             (call) =>
               call.params?.limit === 100 &&
@@ -1072,6 +1102,33 @@ describe("Dashboard Client Data Processing Utilities", () => {
         calls.find((call) => call.path.endsWith("overview-geo-points"))?.params
           ?.limit,
       ).toBe(5000);
+    });
+
+    it("reads the first cards and the map together when nothing is filtered", () => {
+      const inBatch: string[] = [];
+      let batching = false;
+      startOverviewInitialReads(
+        "site-stream",
+        mockWindow,
+        new URLSearchParams(),
+        async <T>(path: string) => {
+          if (batching) inBatch.push(path.replace("/api/private/", ""));
+          return {} as T;
+        },
+        async (action) => {
+          batching = true;
+          const result = action();
+          batching = false;
+          return result;
+        },
+      );
+      expect(inBatch).toEqual([
+        "overview-source-domain",
+        "overview-geo-points",
+        "overview-page-path",
+        "overview-client-browser",
+        "overview-geo-country",
+      ]);
     });
 
     it("plans the page list with its default previous comparison and the separate current-only share trend", () => {
@@ -1150,11 +1207,11 @@ describe("Dashboard Client Data Processing Utilities", () => {
       });
       expect(calls[3]?.params).toMatchObject({
         limit: 5,
-        to: mockWindow.from - 1,
+        to: mockWindow.from,
         "filter[page.path]": "/docs",
       });
       expect(calls[4]?.params).toMatchObject({
-        to: mockWindow.from - 1,
+        to: mockWindow.from,
         "filter[page.path]": "/docs",
       });
       expect(calls[3]?.params?.from).toBe(calls[4]?.params?.from);
@@ -1163,6 +1220,7 @@ describe("Dashboard Client Data Processing Utilities", () => {
     it.each([false, true])(
       "plans only default referrer reads, comparison=%s",
       (compare) => {
+        const batches: number[] = [];
         const calls: Array<{ path: string; params?: PrivateRequestParams }> =
           [];
         const transport: PrivateReadTransport = async <T>(
@@ -1193,7 +1251,13 @@ describe("Dashboard Client Data Processing Utilities", () => {
                 : ""),
           ),
           transport,
+          (reads) => {
+            batches.push(reads.length);
+            return Promise.all(reads.map((read) => read()));
+          },
         );
+        // The tables that compare periods cannot share the statement.
+        expect(batches).toEqual([calls.length - (compare ? 2 : 0)]);
         expect(calls).toHaveLength(compare ? 8 : 5);
         expect(calls.slice(0, 3).map((call) => call.path)).toEqual([
           "/api/private/referrer-summary",
@@ -1213,7 +1277,7 @@ describe("Dashboard Client Data Processing Utilities", () => {
         if (compare) {
           for (const call of calls.slice(3, 6))
             expect(call.params).toMatchObject({
-              to: mockWindow.from - 1,
+              to: mockWindow.from,
               "filter[page.path]": "/docs",
             });
         }
@@ -1252,6 +1316,7 @@ describe("Dashboard Client Data Processing Utilities", () => {
     it.each([false, true])(
       "plans only default campaign tables and five independent trends, comparison=%s",
       (compare) => {
+        const batches: number[] = [];
         const calls: Array<{ path: string; params?: PrivateRequestParams }> =
           [];
         const transport: PrivateReadTransport = async <T>(
@@ -1282,7 +1347,13 @@ describe("Dashboard Client Data Processing Utilities", () => {
                 : ""),
           ),
           transport,
+          (reads) => {
+            batches.push(reads.length);
+            return Promise.all(reads.map((read) => read()));
+          },
         );
+        // The tables that compare periods cannot share the statement.
+        expect(batches).toEqual([calls.length - (compare ? 2 : 0)]);
         expect(calls).toHaveLength(compare ? 12 : 7);
         const trends = calls.filter(
           (x) => x.path === "/api/private/utm-dimension-trend",
@@ -1302,7 +1373,7 @@ describe("Dashboard Client Data Processing Utilities", () => {
         if (compare)
           expect(
             trends
-              .filter((x) => x.params?.to === mockWindow.from - 1)
+              .filter((x) => x.params?.to === mockWindow.from)
               .map((x) => x.params?.["filter[page.path]"]),
           ).toEqual(Array(5).fill("/docs"));
         const tables = calls.slice(-2);
@@ -1342,6 +1413,7 @@ describe("Dashboard Client Data Processing Utilities", () => {
       (page) => {
         const calls: Array<{ path: string; params?: PrivateRequestParams }> =
           [];
+        const batches: number[] = [];
         const transport: PrivateReadTransport = async <T>(
           path: string,
           params?: PrivateRequestParams,
@@ -1362,7 +1434,13 @@ describe("Dashboard Client Data Processing Utilities", () => {
                   : ""),
             ),
             transport,
+            (reads) => {
+              batches.push(reads.length);
+              return Promise.all(reads.map((read) => read()));
+            },
           );
+          // All of them start together, so that they can share a statement.
+          expect(batches.splice(0)).toEqual([calls.length]);
           expect(calls).toHaveLength(
             page === "browsers" ? (compare ? 11 : 6) : compare ? 10 : 5,
           );
@@ -1379,14 +1457,19 @@ describe("Dashboard Client Data Processing Utilities", () => {
           ).toBe(true);
           if (compare)
             expect(
-              calls.filter((x) => x.params?.to === mockWindow.from - 1),
+              calls.filter((x) => x.params?.to === mockWindow.from),
             ).toHaveLength(5);
           if (page === "browsers") {
             expect(
               calls
                 .filter((x) => x.path.endsWith("browser-version-breakdown"))
-                .map((x) => x.params?.versionLimit),
-            ).toEqual(compare ? [5, 5, 0] : [5, 0]);
+                .map((x) => [x.params?.versionLimit, x.params?.minorVersions]),
+            ).toEqual([
+              [5, undefined],
+              ...(compare ? [[5, undefined]] : []),
+              // The read of the Can I use card.
+              [0, 1],
+            ]);
           } else {
             expect(
               calls
@@ -1656,7 +1739,7 @@ describe("Dashboard Client Data Processing Utilities", () => {
         });
         if (compare)
           expect(calls[1]?.params).toMatchObject({
-            to: mockWindow.from - 1,
+            to: mockWindow.from,
             "filter[page.path]": "/docs",
           });
       },
@@ -2379,7 +2462,7 @@ describe("Dashboard Client Data Processing Utilities", () => {
         vi.unstubAllGlobals();
       }
     });
-    it("does not collect unfiltered, event-scope or interactive overview reads into batches", async () => {
+    it("does not collect interactive or differing overview reads into batches", async () => {
       vi.stubGlobal("window", {});
       try {
         const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
@@ -2400,11 +2483,9 @@ describe("Dashboard Client Data Processing Utilities", () => {
             { ...params, scope: "event" },
             { batchOverview: true },
           ),
-          fetchPrivateJson(
-            "/api/private/overview-client-browser",
-            { ...params, scope: "event" },
-            { batchOverview: true },
-          ),
+          fetchPrivateJson("/api/private/overview-client-browser", params, {
+            batchOverview: true,
+          }),
           fetchPrivateJson(
             "/api/private/overview-page-path",
             { ...params, search: "docs" },
@@ -2791,11 +2872,12 @@ describe("Dashboard Client Data Processing Utilities", () => {
         "option-browser-version",
         mockWindow,
         undefined,
-        { browserLimit: 3, versionLimit: 4 },
+        { browserLimit: 3, versionLimit: 4, minorVersions: true },
       );
       params = paramsFromCall(fetchMock, 7);
       expect(params.get("browserLimit")).toBe("3");
       expect(params.get("versionLimit")).toBe("4");
+      expect(params.get("minorVersions")).toBe("1");
 
       await fetchBrowserCrossBreakdown(
         "option-browser-cross",

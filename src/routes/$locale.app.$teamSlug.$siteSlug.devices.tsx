@@ -1,13 +1,16 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { deviceCrossBreakdownQueryOptions } from "@/components/dashboard/devices/device-cross-breakdown-grid";
-import { shareTrendQueryOptions } from "@/components/dashboard/sharing/share-trend-card";
 import { DevicesClientPage } from "@/components/dashboard/site-pages/devices/devices-client-page";
 import { getBrowserQueryClient } from "@/components/query-client-provider";
 import {
   fetchDeviceTypeTrend,
   fetchOperatingSystemTrend,
 } from "@/lib/dashboard/client/data/browser";
+import {
+  deviceCrossBreakdownQueryOptions,
+  deviceScreenBreakdownQueryOptions,
+} from "@/lib/dashboard/client/data/devices";
+import { shareTrendQueryOptions } from "@/lib/dashboard/client/data/share-trend";
 import { buildSitePath } from "@/lib/dashboard/paths";
 import { analyticsNavigationInput } from "@/lib/dashboard/query-preferences";
 import { loadSiteAnalyticsStream } from "@/lib/dashboard/route-data";
@@ -43,6 +46,8 @@ export const Route = createFileRoute(
             fetchTrend: fetchOperatingSystemTrend,
           }),
         );
+        // Started together, all reports of the page share one read.
+        void client.prefetchQuery(deviceScreenBreakdownQueryOptions(input));
         void client.prefetchQuery(
           deviceCrossBreakdownQueryOptions(input, "browser"),
         );

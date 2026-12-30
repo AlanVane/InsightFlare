@@ -1,6 +1,12 @@
+import { describeSystemEvents } from "@insightflare/sdk-core/registry";
+
+import { AgentValidationError } from "@/lib/agent/validation/issues";
 import { DATA_DEFINITIONS } from "@/lib/custom-dashboards/contract/definitions";
-import { VISUALIZATIONS } from "@/lib/custom-dashboards/contract/visualizations";
+import { P3_PRESETS } from "@/lib/custom-dashboards/contract/visualization-v2";
 import { describeCardDefinition } from "@/lib/custom-dashboards/server/card-data-capabilities";
+import { eventKey } from "@/lib/edge/analytics/contract/event-identity";
+import type { ExploreSource } from "@/lib/edge/analytics/contract/operations/explore";
+import type { BrowserProducerState } from "@/lib/edge/sites/event-producer-selection";
 import { analyticsFilterRegistry } from "@/lib/filter-contract/filter-registry";
 
 import { analyticCatalog } from "./analytic-catalog";
@@ -13,6 +19,8 @@ import {
   schemas,
   type ScopePrincipal,
   type Tool,
+  typeScopes,
+  usesSavedGoal,
   visible,
 } from "./contract";
 import { describeExplore } from "./explore-help";
@@ -24,6 +32,7 @@ export const staticDiscoveryTypes = new Set<string>([
   "filter_field",
   "capability",
   "dashboard_definition",
+  "system_event",
   "visualization",
 ]);
 type DiscoveryPaging = {
@@ -32,7 +41,10 @@ type DiscoveryPaging = {
   cursor?: string;
   subject?: { type: string; id?: string };
   queryType?: QueryType;
-  source?: "visit" | "event";
+  resourceType?: string;
+  insightFilters?: unknown;
+  includeConfiguration?: boolean;
+  source?: ExploreSource;
 };
 function discoveryPage<T extends { id: string }>(
   entries: readonly T[],
@@ -51,6 +63,28 @@ function discoveryPage<T extends { id: string }>(
   return { items, hasMore, cursor: hasMore ? items.at(-1)?.id : null };
 }
 export function validateDiscoveryContext(type: string, input: DiscoveryPaging) {
+  if (
+    input.insightFilters !== undefined &&
+    (type !== "resource" || input.resourceType !== "insight")
+  )
+    throw new AgentValidationError(
+      [
+        {
+          path: ["insightFilters"],
+          reason: "unsupported_parameter",
+          suggestion:
+            "Use insightFilters with type=resource and resourceType=insight.",
+        },
+      ],
+      { topic: "resources", item: "insight" },
+    );
+  if (input.includeConfiguration !== undefined && type !== "system_event")
+    throw Error("invalid_input");
+  if (
+    type === "system_event" &&
+    (input.subject?.type !== "site" || !input.subject.id || input.resourceType)
+  )
+    throw Error("invalid_input");
   if (input.queryType && !["metric", "dimension", "capability"].includes(type))
     throw Error("invalid_input");
   if (
@@ -64,6 +98,7 @@ export function describeMcpDiscovery(
   type: string,
   principal: ScopePrincipal,
   input: DiscoveryPaging = {},
+  configured?: ReadonlyMap<string, BrowserProducerState>,
 ) {
   validateDiscoveryContext(type, input);
   const subject = input.subject?.type;
@@ -98,20 +133,57 @@ export function describeMcpDiscovery(
             help: { topic: "query", item: "explore" },
           }
         : {}),
-      ...(explore && input.source === "visit" && type === "metric"
+      ...(explore &&
+      input.source &&
+      input.source !== "event" &&
+      type === "metric"
         ? {
             measureOperations: [
               "metric",
-              "count_distinct",
+              ...(input.source === "visit" ? ["count_distinct"] : []),
               "sum",
               "avg",
               "min",
               "max",
+              "count_present",
             ],
-            numericFields: explore.visit.numericFields,
+            numericFields: explore[input.source].numericFields,
             help: { topic: "query", item: "explore" },
           }
         : {}),
+    };
+  }
+  if (type === "system_event") {
+    if (!principal.scopes.includes("analytics:read")) throw Error("denied");
+    const entries = describeSystemEvents().map((definition) => {
+      const id = eventKey(definition.name, true);
+      return {
+        id,
+        eventKey: id,
+        name: definition.name,
+        registryId: definition.id,
+        kind: definition.kind,
+        allowedSources: definition.allowedSources,
+        schemaVersion: definition.schemaVersion,
+        target: { system: true as const, name: definition.name },
+        ...(configured
+          ? {
+              browserCollection: {
+                configured: configured.get(definition.name) ?? "unknown",
+              },
+            }
+          : {}),
+        siteAvailability: "unknown" as const,
+        observation: "not_checked" as const,
+      };
+    });
+    return {
+      ...discoveryPage(entries, input),
+      subject: input.subject,
+      availability: configured
+        ? "Browser producer selection only, not effective collection, observed data, or server enablement. Use query(type=events,view=types) for observations in a time window."
+        : "Registry identifiers only. Site configuration and actual delivery are not read. Use query(type=events,view=types) for observed identities in a time window.",
+      help: { topic: "query", item: "explore" },
     };
   }
   if (type === "filter_field") {
@@ -144,21 +216,23 @@ export function describeMcpDiscovery(
   }
   if (type === "dashboard_definition" || type === "visualization") {
     if (!principal.scopes.includes("analysis:read")) throw Error("denied");
+    const cardFields = new Set<string>(filterFields(principal));
     if (type === "dashboard_definition")
       return discoveryPage(
         Object.values(DATA_DEFINITIONS).map((entry) => ({
-          ...describeCardDefinition(entry),
+          ...describeCardDefinition(entry, cardFields),
           help: { topic: "dashboard", item: "definitions" },
           availability:
-            "static definition; check actual binding source and permissions",
+            "static fixed definition; canvasDataRead and canvasDataReadDimensions list what this connection can read as card data; every query is still authorized",
+          canvasHelp: { topic: "dashboard", item: "canvas_v2" },
         })),
         input,
       );
     return discoveryPage(
-      Object.values(VISUALIZATIONS).map((entry) => ({
+      P3_PRESETS.map((entry) => ({
         ...entry,
-        id: entry.type,
-        help: { topic: "dashboard", item: "visualizations" },
+        configVersion: 2,
+        help: { topic: "dashboard", item: "canvas_v2" },
       })),
       input,
     );
@@ -174,13 +248,11 @@ export function describeMcpDiscovery(
             kind: "query",
             subject: registry[id].subject,
             requiredScopes: [
-              ...new Set([
-                ...requiredScopes(registry[id].scope),
-                ...(id === "event_field_values"
-                  ? ["analytics_detail:read"]
-                  : []),
-              ]),
+              ...new Set(typeScopes(id).flatMap(requiredScopes)),
             ],
+            ...(usesSavedGoal(id)
+              ? { goalIdScopes: requiredScopes("analysis:read") }
+              : {}),
             execution: mcpQueryExecution(id),
             ...(id === "explore" && input.queryType === "explore"
               ? { capabilities: describeExplore(principal) }

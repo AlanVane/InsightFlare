@@ -1,5 +1,13 @@
+import {
+  activePlugins,
+  readPlugins,
+  updatePlugins,
+} from "@insightflare/sdk-config/plugin-settings";
+
 import { applyBlockingRulesPatch, parseBlockingRules } from "@/lib/blocking";
+import { assertIngestPathRules } from "@/lib/edge/ingest/processing/path-rules";
 import type { Env } from "@/lib/edge/types";
+import { compileOrdinaryEventRules } from "@/lib/ordinary-event-rules";
 import {
   assertExpectedVersion,
   contentVersion,
@@ -11,6 +19,22 @@ import {
   type SiteScriptSettings,
   type SiteTrackingConfig,
 } from "@/lib/site-settings";
+import { hasInertQueryRules } from "@/lib/tracker-settings";
+
+export class InertQueryRulesError extends Error {
+  constructor() {
+    super(
+      "Query parameter blocking rules need query parameters to be recorded",
+    );
+  }
+}
+
+export class UrlParameterPolicyUnavailableError extends Error {
+  constructor() {
+    super("URL parameter filtering is not available for live collection");
+  }
+}
+
 const SITE_SETTINGS_CACHE_NAME = "insightflare-site-settings-cache";
 const SITE_SETTINGS_CACHE_TTL_SECONDS = 60 * 60;
 const SITE_SETTINGS_MAX_ID_LENGTH = 120;
@@ -39,7 +63,8 @@ function cacheRequestForSiteSettings(siteId: string): Request {
   );
 }
 function cacheResponseForSiteSettings(settings: SiteTrackingConfig): Response {
-  return new Response(JSON.stringify(settings), {
+  // The stored form, so that a rolled back Worker can read it as well.
+  return new Response(JSON.stringify(serializeSiteTrackingConfig(settings)), {
     status: 200,
     headers: {
       "content-type": "application/json; charset=utf-8",
@@ -90,16 +115,25 @@ export function normalizeSiteSettingsKey(input: unknown): string {
 function serializeSiteTrackingConfig(
   settings: SiteTrackingConfig,
 ): Record<string, unknown> {
+  const { outbound, vitals } = activePlugins(settings.plugins);
   const payload: Record<string, unknown> = {
     siteId: settings.siteId,
     siteDomain: settings.siteDomain,
     trackingStrength: settings.trackingStrength,
     trackQueryParams: settings.trackQueryParams,
     trackHash: settings.trackHash,
-    autoTrackOutboundLinks: settings.autoTrackOutboundLinks,
-    ignoreDoNotTrack: settings.ignoreDoNotTrack,
+    respectPrivacySignals: settings.respectPrivacySignals,
+    plugins: settings.plugins,
+    // Never read back. v0.8 only knows these, so a rollback keeps the choices.
+    ignoreDoNotTrack: !settings.respectPrivacySignals,
+    autoTrackOutboundLinks: !!outbound,
+    performanceSampleRate: vitals ? vitals.sampleRate : 0,
   };
 
+  if (settings.pageUrlHookEnabled !== undefined)
+    payload.pageUrlHookEnabled = settings.pageUrlHookEnabled;
+  if (settings.beforeSendEnabled !== undefined)
+    payload.beforeSendEnabled = settings.beforeSendEnabled;
   const parsedBlockingRules = parseBlockingRules(settings);
   if (parsedBlockingRules.fields.domains.source !== "versioned") {
     payload.domainWhitelist = settings.domainWhitelist;
@@ -110,13 +144,14 @@ function serializeSiteTrackingConfig(
   if (settings.blockingRules !== undefined) {
     payload.blockingRules = settings.blockingRules;
   }
-
-  if (
-    settings.performanceSampleRate !==
-    DEFAULT_SITE_SCRIPT_SETTINGS.performanceSampleRate
-  ) {
-    payload.performanceSampleRate = settings.performanceSampleRate;
+  if (settings.revenueReportCurrency !== undefined)
+    payload.revenueReportCurrency = settings.revenueReportCurrency;
+  if (settings.ingestEventRules !== undefined)
+    payload.ingestEventRules = settings.ingestEventRules;
+  if (settings.ingestPathRules !== undefined) {
+    payload.ingestPathRules = settings.ingestPathRules;
   }
+
   if (
     settings.botProtectionEnabled !==
     DEFAULT_SITE_SCRIPT_SETTINGS.botProtectionEnabled
@@ -211,6 +246,16 @@ export function previewSiteTrackingConfig(
   existing: SiteTrackingConfig | null,
   input: { siteDomain?: unknown; settings?: unknown; blockingPatch?: unknown },
 ): SiteTrackingConfig {
+  const requested = input.settings;
+  if (
+    requested &&
+    typeof requested === "object" &&
+    "urlParameterPolicy" in requested &&
+    requested.urlParameterPolicy !== undefined &&
+    requested.urlParameterPolicy !== false
+  )
+    throw new UrlParameterPolicyUnavailableError();
+
   let source: Record<string, unknown> = {
     ...(existing ?? {}),
     ...(input.settings && typeof input.settings === "object"
@@ -223,12 +268,37 @@ export function previewSiteTrackingConfig(
     siteId: normalizedSiteId,
     siteDomain: input.siteDomain ?? existing?.siteDomain ?? "",
   };
+  const pluginPatch = source.plugins;
+  let plugins = existing?.plugins ?? readPlugins({});
+  if (pluginPatch !== existing?.plugins)
+    plugins = updatePlugins(plugins, pluginPatch);
+  source.plugins = plugins;
+  if (
+    input.settings &&
+    typeof input.settings === "object" &&
+    "ingestPathRules" in input.settings
+  ) {
+    const rules = input.settings.ingestPathRules;
+    if (rules !== undefined) assertIngestPathRules(rules);
+  }
   if (input.blockingPatch !== undefined) {
     source = applyBlockingRulesPatch(source, input.blockingPatch);
   }
   // Preserve historic records missing a domain until repaired. Collection and
   // script endpoints retain their fail-closed domain guards.
-  return normalizeSiteTrackingConfig(source);
+  const normalized = normalizeSiteTrackingConfig(source);
+  if (normalized.ingestEventRules !== undefined)
+    compileOrdinaryEventRules(
+      normalized.ingestEventRules,
+      activePlugins(plugins),
+    );
+
+  // Sites already in this state keep collecting and can still save other
+  // settings; the settings page tells them which rules have no effect.
+  const inert = (config: SiteTrackingConfig | null) =>
+    !!config && hasInertQueryRules(config, parseBlockingRules(config));
+  if (inert(normalized) && !inert(existing)) throw new InertQueryRulesError();
+  return normalized;
 }
 export async function upsertSiteTrackingConfig(
   env: Env,

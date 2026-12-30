@@ -1,0 +1,404 @@
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useMemo,
+  useSyncExternalStore,
+} from "react";
+import { useQuery } from "@tanstack/react-query";
+
+import { useDashboardComparisonQuery } from "@/components/dashboard/comparison/use-dashboard-comparison-query";
+import { readRealtimeOnlineTrend } from "@/components/dashboard/realtime/realtime-trend-data";
+import { useDashboardQuery } from "@/components/dashboard/shell/dashboard-query-provider";
+import { datasetValue, type TypedDataset } from "@/lib/analytics/dataset";
+import type { CanvasCardSelection } from "@/lib/custom-dashboards/client/api";
+import { canvasCardReadIdentity } from "@/lib/custom-dashboards/contract/canvas-http";
+import type { DataSource } from "@/lib/custom-dashboards/contract/config";
+import {
+  type DashboardCardV2,
+  type DashboardConfigV2,
+} from "@/lib/custom-dashboards/contract/config-v2";
+import type { CardSize } from "@/lib/custom-dashboards/contract/sizes";
+import {
+  canvasCardReads,
+  canvasRealtimeFiltered,
+} from "@/lib/custom-dashboards/query/card-reads";
+import type { CanvasCardRead } from "@/lib/custom-dashboards/server/card-data";
+import type { PrivateReadTransport } from "@/lib/dashboard/client/data/types";
+import { formatFilterDsl } from "@/lib/filter-contract";
+import type { Locale } from "@/lib/i18n/config";
+import type { AppMessages } from "@/lib/i18n/messages";
+import {
+  acquireRealtimeChannel,
+  getRealtimeChannelSnapshot,
+  subscribeRealtimeChannel,
+} from "@/lib/realtime/client";
+import { selectRealtimeCoverage } from "@/lib/realtime/coverage";
+
+import { canvasDefaultTitle, canvasSeriesLabels } from "./canvas-card-heading";
+import { nameCanvasSites, relabelCanvasDatasets } from "./canvas-column-labels";
+import { canvasCopy } from "./canvas-editor-copy";
+import { canvasReadStatus, queryFailureReason } from "./canvas-read-failure";
+import type { CanvasReadHost } from "./canvas-read-host";
+import type { CanvasSelection } from "./canvas-render";
+import { scheduleCardRead } from "./card-data";
+import { CardShell } from "./card-shell";
+import { useCardReadState } from "./read-transport";
+
+const CanvasRender = lazy(() =>
+  import("./canvas-render").then(({ CanvasRender }) => ({
+    default: CanvasRender,
+  })),
+);
+/** The header Compare button is the only switch for period comparison: a
+ * saved dashboard default never turns it on, and a card that authors its own
+ * comparison keeps it through `query.context.comparison`. */
+export function useCanvasCardSelection(): CanvasCardSelection {
+  const { window, filters, scopePreference } = useDashboardQuery();
+  const explicitComparison = useDashboardComparisonQuery(window, filters);
+  const filterDsl = formatFilterDsl(filters);
+  const reference = explicitComparison
+    ? {
+        mode: explicitComparison.mode,
+        ...(explicitComparison.explicitFilter
+          ? { filterDsl: formatFilterDsl(explicitComparison.explicitFilter) }
+          : {}),
+      }
+    : undefined;
+  return {
+    timeRange: {
+      kind: "absolute",
+      from: new Date(window.from).toISOString(),
+      to: new Date(window.to).toISOString(),
+      timeZone: window.timeZone,
+    },
+    interval: window.interval,
+    filterDsl,
+    scopePreference,
+    comparison: "off",
+    ...(reference ? { reference } : {}),
+  };
+}
+
+/** How often a card with a realtime figure reads again while it is shown. */
+export const CANVAS_REALTIME_REFRESH_MS = 30_000;
+
+/** A site's live count, once its channel covers the whole presence window. */
+function liveRealtime(siteId: string) {
+  const state = getRealtimeChannelSnapshot(siteId);
+  if (state.status !== "connected" || state.snapshotActiveNow === null)
+    return null;
+  const { presenceReady, snapshotReady } = selectRealtimeCoverage(state);
+  return presenceReady ? { state, trendReady: snapshotReady } : null;
+}
+
+/**
+ * Realtime figures follow their site's channel instead of the last read; cards
+ * on one site share its socket. Until the channel is complete, and whenever it
+ * drops, the read stands.
+ */
+function useLiveRealtimeDatasets(
+  card: DashboardCardV2,
+  data: CanvasCardRead | undefined,
+): readonly TypedDataset[] | undefined {
+  const targets = useMemo(() => {
+    const sites = new Map<string, string>();
+    for (const query of card.queries) {
+      if (query.kind !== "realtime" || query.source.type !== "site") continue;
+      const read = data?.queries.find(({ queryId }) => queryId === query.id);
+      // A realtime query with a previous period reads as "partial".
+      if (read && read.status !== "error")
+        sites.set(read.current.id, query.source.siteId);
+    }
+    return sites;
+  }, [card.queries, data?.queries]);
+  const siteKey = [...new Set(targets.values())].sort().join(" ");
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      if (!siteKey) return () => {};
+      const releases = siteKey
+        .split(" ")
+        .flatMap((siteId) => [
+          subscribeRealtimeChannel(siteId, listener),
+          acquireRealtimeChannel(siteId),
+        ]);
+      // The trend's last bucket follows the clock with no event to move it.
+      const timer = setInterval(listener, 5_000);
+      return () => {
+        clearInterval(timer);
+        for (const release of releases) release();
+      };
+    },
+    [siteKey],
+  );
+  // Only what a card shows: a new value here redraws it.
+  const signature = useSyncExternalStore(
+    subscribe,
+    () =>
+      siteKey &&
+      siteKey
+        .split(" ")
+        .map((siteId) => {
+          const live = liveRealtime(siteId);
+          return live
+            ? `${live.state.activeNow}:${live.trendReady}:${Math.floor(Date.now() / 60_000)}`
+            : "";
+        })
+        .join(),
+    () => "",
+  );
+  return useMemo(() => {
+    if (!data || !signature) return data?.datasets;
+    return data.datasets.map((dataset) => {
+      const siteId = targets.get(dataset.id);
+      const live = siteId ? liveRealtime(siteId) : null;
+      if (!live || dataset.kind !== "table") return dataset;
+      const { state, trendReady } = live;
+      const value = datasetValue(state.activeNow!);
+      const trend = dataset.metadata.realtimeOnlineTrend;
+      return {
+        ...dataset,
+        rows: dataset.rows.map((row) => ({
+          ...row,
+          values: { ...row.values, value },
+        })),
+        ...(dataset.totals ? { totals: { ...dataset.totals, value } } : {}),
+        metadata: {
+          ...dataset.metadata,
+          realtimeLive: true,
+          ...(trend && trendReady
+            ? {
+                realtimeOnlineTrend: {
+                  timeZone: trend.timeZone,
+                  // The last 25 minutes: earlier ones miss the visitors
+                  // who arrived before the retained events.
+                  points: [
+                    ...readRealtimeOnlineTrend(
+                      state.eventCollection ?? state.events,
+                      Date.now(),
+                      state.activeNow!,
+                    ),
+                  ],
+                },
+              }
+            : {}),
+        },
+      };
+    });
+  }, [data, signature, targets]);
+}
+
+export function useCanvasCardData(input: {
+  host: CanvasReadHost;
+  card: DashboardCardV2;
+  savedCard?: DashboardCardV2;
+  selection: CanvasCardSelection;
+  draftConfig?: DashboardConfigV2;
+  enabled: boolean;
+  forcePreview?: boolean;
+  transport?: PrivateReadTransport;
+}) {
+  const identity = useMemo(
+    () => canvasCardReadIdentity(input.card),
+    [input.card],
+  );
+  const savedIdentity = useMemo(
+    () => (input.savedCard ? canvasCardReadIdentity(input.savedCard) : null),
+    [input.savedCard],
+  );
+  const readsFromDraft =
+    Boolean(input.draftConfig) &&
+    (input.forcePreview || identity !== savedIdentity);
+  const realtime = input.card.queries.some(
+    (query) => query.kind === "realtime",
+  );
+  // A card whose every figure is live has nothing left to poll for.
+  const followed = () =>
+    input.card.queries.every(
+      (query) =>
+        query.kind === "realtime" &&
+        query.source.type === "site" &&
+        liveRealtime(query.source.siteId),
+    );
+  return useQuery({
+    queryKey: [
+      "custom-dashboard",
+      "canvas-card",
+      ...input.host.cacheScope,
+      input.card.id,
+      input.selection,
+      readsFromDraft ? identity : null,
+    ],
+    queryFn: ({ signal }) => {
+      const read = () =>
+        input.host.read(input.card.id, input.selection, {
+          signal,
+          draft: readsFromDraft ? input.draftConfig : undefined,
+          transport: input.transport,
+        });
+      return !readsFromDraft && input.host.coalescesSavedReads
+        ? read()
+        : scheduleCardRead(signal, read);
+    },
+    enabled: input.enabled && canvasCardReads(input.card),
+    staleTime: realtime ? CANVAS_REALTIME_REFRESH_MS : 60_000,
+    // A realtime figure keeps itself current; the rest of the card reads
+    // with it, so a card is always one consistent read.
+    refetchInterval: () =>
+      realtime && !followed() ? CANVAS_REALTIME_REFRESH_MS : false,
+    retry: false,
+  });
+}
+
+export function CanvasCard({
+  card,
+  savedCard,
+  draftConfig,
+  host,
+  selection,
+  size,
+  locale,
+  messages,
+  focus,
+  onSelect,
+  sourceLabel,
+  siteNames,
+}: {
+  readonly card: DashboardCardV2;
+  readonly savedCard?: DashboardCardV2;
+  readonly draftConfig?: DashboardConfigV2;
+  readonly host: CanvasReadHost;
+  readonly selection: CanvasCardSelection;
+  readonly size: CardSize;
+  readonly locale: Locale;
+  readonly messages: AppMessages;
+  readonly focus?: boolean;
+  readonly sourceLabel?: (source: DataSource) => string;
+  /** Names for site IDs in an ordinary dashboard's data. */
+  readonly siteNames?: ReadonlyMap<string, string>;
+  readonly onSelect?: (
+    selection: CanvasSelection,
+    datasets: readonly TypedDataset[],
+  ) => void;
+}) {
+  const { ready, transport } = useCardReadState();
+  const filterUnsupported = canvasRealtimeFiltered(card, selection.filterDsl);
+  const read = useCanvasCardData({
+    card,
+    savedCard,
+    draftConfig,
+    host,
+    selection,
+    enabled: ready && !filterUnsupported,
+    transport,
+  });
+  const { data } = read;
+  const liveDatasets = useLiveRealtimeDatasets(
+    card,
+    filterUnsupported ? undefined : data,
+  );
+  const title = canvasDefaultTitle(card, messages, data?.datasets);
+  const seriesLabels = useMemo(
+    () => canvasSeriesLabels(card, sourceLabel, messages, data?.datasets),
+    [card, sourceLabel, messages, data?.datasets],
+  );
+  const datasets = useMemo(() => {
+    const labeled = relabelCanvasDatasets(card, liveDatasets ?? [], locale);
+    return siteNames ? nameCanvasSites(labeled, siteNames) : labeled;
+  }, [card, liveDatasets, locale, siteNames]);
+  const reference = useMemo(() => {
+    const labeled = relabelCanvasDatasets(
+      card,
+      data?.referenceDatasets ?? [],
+      locale,
+    );
+    return siteNames ? nameCanvasSites(labeled, siteNames) : labeled;
+  }, [card, data?.referenceDatasets, locale, siteNames]);
+  const context = focus
+    ? [
+        ...new Set(
+          card.queries.flatMap((query) => [
+            sourceLabel?.(query.source),
+            query.context.filterDsl?.trim() ||
+              (query.context.filterMode === "inherit"
+                ? selection.filterDsl?.trim()
+                : undefined),
+          ]),
+        ),
+      ].filter((value): value is string => Boolean(value))
+    : undefined;
+  const noQuery = !canvasCardReads(card);
+  const issue = data?.queries.find((query) => query.status === "error");
+  const transformIssue = data?.transformIssues[0];
+  const referenceBudgetExceeded = data?.queries.some(
+    (query) =>
+      query.status === "partial" &&
+      query.referenceReason === "query_budget_exceeded",
+  );
+  return (
+    <div
+      className="h-full min-h-0 min-w-0"
+      data-canvas-preset={
+        card.visualization.mode === "preset"
+          ? card.visualization.presetId
+          : card.visualization.presetHint
+      }
+    >
+      <Suspense
+        fallback={
+          <CardShell title={title} messages={messages} status="loading">
+            {null}
+          </CardShell>
+        }
+      >
+        <CanvasRender
+          visual={card.visualization}
+          datasets={datasets}
+          reference={reference}
+          sameWindow={selection.reference?.mode === "same"}
+          size={size}
+          locale={locale}
+          messages={messages}
+          title={title}
+          demoSampled={data?.demoSampled}
+          status={
+            noQuery
+              ? "ready"
+              : filterUnsupported
+                ? "filter-unsupported"
+                : read.isError
+                  ? "error"
+                  : !data
+                    ? "loading"
+                    : canvasReadStatus(data)
+          }
+          note={
+            [
+              referenceBudgetExceeded
+                ? canvasCopy(locale, "referenceBudgetNote")
+                : undefined,
+              transformIssue
+                ? `${transformIssue.side}: ${transformIssue.issue.code}`
+                : issue?.status === "error"
+                  ? queryFailureReason(
+                      issue.code,
+                      messages.customDashboards.canvas.hints,
+                    )
+                  : undefined,
+            ]
+              .filter(Boolean)
+              .join(" \u00b7 ") || undefined
+          }
+          focus={focus}
+          context={context}
+          seriesLabels={seriesLabels}
+          onSelect={
+            onSelect && data?.datasets.length
+              ? (mark) => onSelect(mark, data.datasets)
+              : undefined
+          }
+        />
+      </Suspense>
+    </div>
+  );
+}

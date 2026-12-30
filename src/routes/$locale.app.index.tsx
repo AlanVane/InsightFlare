@@ -10,13 +10,11 @@ import { RiLoginBoxLine, RiTeamLine } from "@remixicon/react";
 import { createFileRoute } from "@tanstack/react-router";
 
 import { LogoutActionButton } from "@/components/auth/logout-action-button";
-import {
-  WorkspaceClient,
-  workspaceInventoryQueryOptions,
-} from "@/components/dashboard/workspace/workspace-client";
+import { WorkspaceClient } from "@/components/dashboard/workspace/workspace-client";
 import { WorkspaceOnboarding } from "@/components/dashboard/workspace/workspace-onboarding";
 import { getBrowserQueryClient } from "@/components/query-client-provider";
 import { resolveReportingTimeZone } from "@/lib/analytics/time-zone";
+import { workspaceInventoryQueryOptions } from "@/lib/dashboard/management-query-options";
 import { onboardingPreview } from "@/lib/dashboard/onboarding-preview";
 import {
   loadTeamDashboardSnapshot,
@@ -119,7 +117,11 @@ function AppIndexPage() {
   }
 
   return (
-    <main className="grid min-h-svh place-items-center p-4">
+    <main
+      id="main-content"
+      tabIndex={-1}
+      className="grid min-h-svh place-items-center p-4 outline-none"
+    >
       <Card className="w-full max-w-lg">
         <CardHeader>
           <CardTitle className="inline-flex items-center gap-2">

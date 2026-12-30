@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
+import { systemEventRegistry } from "@insightflare/sdk-core/registry";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createDatabaseRuntime } from "@/lib/db";
@@ -23,7 +24,6 @@ import {
   runLegacyCatchUp,
   runLegacyRepair,
 } from "@/lib/edge/events/legacy-recovery";
-import { systemEventRegistry } from "@/lib/events/registry";
 
 import { createMigratedDatabase } from "./database";
 import {
@@ -115,7 +115,9 @@ describe("Event M3 controlled recovery", () => {
       .prepare("SELECT id, name FROM event_names WHERE id < 0 ORDER BY id DESC")
       .all();
     expect(rows).toEqual(
-      systemEventRegistry.definitions.map(({ id, name }) => ({ id, name })),
+      systemEventRegistry.definitions
+        .map(({ id, name }) => ({ id, name }))
+        .sort((a, b) => b.id - a.id),
     );
   });
 

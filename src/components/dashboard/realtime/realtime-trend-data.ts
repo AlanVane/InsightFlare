@@ -1,7 +1,11 @@
 import type { TrafficPairDataPoint } from "@insightflare/product-ui/charts";
 
-import { buildRealtimeOnlineSeries } from "@/lib/realtime/client";
 import {
+  buildRealtimeOnlineSeries,
+  REALTIME_ONLINE_TREND_MINUTES,
+} from "@/lib/realtime/presence";
+import {
+  type RealtimeEvent,
   type RealtimeEventCollection,
   resolveRealtimeEventKind,
 } from "@/lib/realtime/types";
@@ -10,11 +14,40 @@ import {
  * Events are retained for 30 minutes and "online" looks back 5, so the last
  * 25 minutes are the span where every point has its full window.
  */
-export const TREND_WINDOW_MINUTES = 25;
+export const TREND_WINDOW_MINUTES = REALTIME_ONLINE_TREND_MINUTES;
 export const MINUTE_MS = 60 * 1000;
 
 export function floorToMinute(timestampMs: number): number {
   return Math.floor(timestampMs / MINUTE_MS) * MINUTE_MS;
+}
+
+interface BlockPageviewSummary {
+  maxEventAt: number;
+  countsByMinute: ReadonlyMap<number, number>;
+}
+
+const blockPageviewSummaryCache = new WeakMap<
+  readonly RealtimeEvent[],
+  BlockPageviewSummary
+>();
+
+function readBlockPageviewSummary(
+  block: readonly RealtimeEvent[],
+): BlockPageviewSummary {
+  const cached = blockPageviewSummaryCache.get(block);
+  if (cached) return cached;
+  let maxEventAt = -Infinity;
+  const countsByMinute = new Map<number, number>();
+  for (let i = 0; i < block.length; i++) {
+    const event = block[i]!;
+    if (event.eventAt > maxEventAt) maxEventAt = event.eventAt;
+    if (resolveRealtimeEventKind(event) !== "pageview") continue;
+    const minuteTs = floorToMinute(event.eventAt);
+    countsByMinute.set(minuteTs, (countsByMinute.get(minuteTs) ?? 0) + 1);
+  }
+  const summary = { maxEventAt, countsByMinute };
+  blockPageviewSummaryCache.set(block, summary);
+  return summary;
 }
 
 /**
@@ -26,17 +59,57 @@ export function buildRealtimeTrendData(
   events: RealtimeEventCollection,
   now: number,
 ): TrafficPairDataPoint[] {
-  const online = buildRealtimeOnlineSeries(events, now, TREND_WINDOW_MINUTES);
-  const indexByTimestamp = new Map(
-    online.map((point, index) => [point.timestampMs, index] as const),
+  const end = floorToMinute(now);
+  const start = end - (TREND_WINDOW_MINUTES - 1) * MINUTE_MS;
+  const views = new Array<number>(TREND_WINDOW_MINUTES).fill(0);
+
+  if (events.forEachBlock) {
+    const online = buildRealtimeOnlineSeries(events, now, TREND_WINDOW_MINUTES);
+    events.forEachBlock((block) => {
+      if (block.length === 0) return;
+      const summary = readBlockPageviewSummary(block);
+      if (summary.maxEventAt > now) {
+        for (let i = 0; i < block.length; i++) {
+          const event = block[i]!;
+          if (
+            event.eventAt > now ||
+            resolveRealtimeEventKind(event) !== "pageview"
+          )
+            continue;
+          const index = (floorToMinute(event.eventAt) - start) / MINUTE_MS;
+          if (index >= 0 && index < TREND_WINDOW_MINUTES) {
+            views[index] = (views[index] ?? 0) + 1;
+          }
+        }
+        return;
+      }
+      for (const [minuteTs, count] of summary.countsByMinute) {
+        const index = (minuteTs - start) / MINUTE_MS;
+        if (index >= 0 && index < TREND_WINDOW_MINUTES) {
+          views[index] = (views[index] ?? 0) + count;
+        }
+      }
+    });
+    return online.map((point, index) => ({
+      timestampMs: point.timestampMs,
+      views: views[index] ?? 0,
+      visitors: point.online,
+    }));
+  }
+
+  const online = buildRealtimeOnlineSeries(
+    events,
+    now,
+    TREND_WINDOW_MINUTES,
+    (event) => {
+      if (resolveRealtimeEventKind(event) !== "pageview" || event.eventAt > now)
+        return;
+      const index = (floorToMinute(event.eventAt) - start) / MINUTE_MS;
+      if (index >= 0 && index < TREND_WINDOW_MINUTES) {
+        views[index] = (views[index] ?? 0) + 1;
+      }
+    },
   );
-  const views = online.map(() => 0);
-  events.forEach((event) => {
-    if (resolveRealtimeEventKind(event) !== "pageview" || event.eventAt > now)
-      return;
-    const index = indexByTimestamp.get(floorToMinute(event.eventAt));
-    if (index !== undefined) views[index] = (views[index] ?? 0) + 1;
-  });
   return online.map((point, index) => ({
     timestampMs: point.timestampMs,
     views: views[index] ?? 0,

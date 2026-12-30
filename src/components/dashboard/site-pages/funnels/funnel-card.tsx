@@ -1,4 +1,3 @@
-import { useEffect, useRef, useState } from "react";
 import { Badge } from "@insightflare/ui/badge";
 import {
   Card,
@@ -9,6 +8,7 @@ import {
 import { Skeleton } from "@insightflare/ui/skeleton";
 import { useQuery } from "@tanstack/react-query";
 
+import { AnalysisLoadError } from "@/components/dashboard/site-pages/common/analysis-load-error";
 import { fetchFunnelDetail } from "@/lib/dashboard/client/data/index";
 import type { DashboardComparisonQuery } from "@/lib/dashboard/comparison-query";
 import { filterQueryKey } from "@/lib/dashboard/filter-query-key";
@@ -61,30 +61,6 @@ export function funnelDetailQueryKey(
     filterKey,
   ] as const;
 }
-function useNearViewport() {
-  const ref = useRef<HTMLDivElement | null>(null);
-  const [near, setNear] = useState(false);
-  useEffect(() => {
-    if (near || typeof IntersectionObserver === "undefined") {
-      if (typeof IntersectionObserver === "undefined") setNear(true);
-      return;
-    }
-    const element = ref.current;
-    if (!element) return;
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (entry?.isIntersecting) {
-          setNear(true);
-          observer.disconnect();
-        }
-      },
-      { rootMargin: "400px 0px" },
-    );
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [near]);
-  return { ref, near };
-}
 export function FunnelCardSkeleton({
   locale,
   labels,
@@ -135,6 +111,7 @@ export function FunnelCard({
   filters,
   filterKey,
   comparisonQuery,
+  active,
   canManage,
   onOpen,
   onEdit,
@@ -148,13 +125,14 @@ export function FunnelCard({
   readonly window: TimeWindow;
   readonly filters: FilterDocument;
   readonly filterKey: string;
+  /** Whether it is the turn of this card to read its analysis. */
+  readonly active: boolean;
   readonly comparisonQuery?: DashboardComparisonQuery | null;
   readonly canManage: boolean;
   readonly onOpen: () => void;
   readonly onEdit: () => void;
   readonly onDelete: () => void;
 }) {
-  const { ref, near } = useNearViewport();
   const comparisonFilterKey = comparisonQuery
     ? filterQueryKey(comparisonQuery.filters)
     : "none";
@@ -162,7 +140,7 @@ export function FunnelCard({
     queryKey: funnelDetailQueryKey(siteId, funnel, window, filterKey),
     queryFn: ({ signal }) =>
       fetchFunnelDetail(siteId, funnel.id, window, filters, { signal }),
-    enabled: near,
+    enabled: active,
   });
   const comparisonDetail = useQuery({
     queryKey: comparisonQuery
@@ -185,11 +163,11 @@ export function FunnelCard({
         { signal },
       );
     },
-    enabled: near && Boolean(comparisonQuery),
+    enabled: active && Boolean(comparisonQuery),
   });
 
   return (
-    <div ref={ref} className="h-full min-w-0">
+    <div className="h-full min-w-0">
       <Card
         className="h-full min-w-0 cursor-pointer transition-colors hover:bg-accent/30 focus-visible:ring-2 focus-visible:ring-ring"
         role="button"
@@ -223,9 +201,14 @@ export function FunnelCard({
         </CardHeader>
         <CardContent>
           {detail.isError ? (
-            <p className="text-sm text-muted-foreground">
-              {labels.detailLoadError}
-            </p>
+            <AnalysisLoadError
+              message={labels.detailLoadError}
+              retryLabel={labels.retry}
+              onRetry={() => {
+                void detail.refetch();
+                if (comparisonDetail.isError) void comparisonDetail.refetch();
+              }}
+            />
           ) : (
             <FunnelVisualization
               locale={locale}

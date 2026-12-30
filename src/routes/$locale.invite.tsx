@@ -36,7 +36,11 @@ function Page() {
   }, []);
   const buildHref = (item: Locale) => `/${item}/invite${hash}`;
   return (
-    <main className="grid min-h-svh place-items-center p-4">
+    <main
+      id="main-content"
+      tabIndex={-1}
+      className="grid min-h-svh place-items-center p-4 outline-none"
+    >
       <Card className="w-full max-w-md">
         <CardHeader className="space-y-2">
           <div className="flex w-full items-center justify-center py-8 text-4xl text-primary">
@@ -45,9 +49,14 @@ function Page() {
             </Link>
           </div>
           <div className="flex items-center justify-between gap-2">
-            <CardTitle className="inline-flex items-center gap-2 text-xl">
-              <RiMailSendLine className="size-5" />
-              {t.accountLinks.invite.title}
+            <CardTitle
+              asChild
+              className="inline-flex items-center gap-2 text-xl"
+            >
+              <h1>
+                <RiMailSendLine aria-hidden="true" className="size-5" />
+                {t.accountLinks.invite.title}
+              </h1>
             </CardTitle>
             <AuthPageActions
               locale={locale}

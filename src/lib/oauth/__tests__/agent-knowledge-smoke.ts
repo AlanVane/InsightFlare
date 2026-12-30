@@ -1,5 +1,7 @@
 import { expect } from "vitest";
 
+import { toolPayload } from "@/lib/mcp/__tests__/tool-payload";
+
 // This client uses only MCP JSON responses, never internal contract imports,
 // database fixtures, or direct application service calls.
 type Call = (name: string, args: object) => Promise<Record<string, any>>;
@@ -8,7 +10,7 @@ export async function runAgentKnowledgeWorkflow(call: Call) {
   const read: Call = async (name, args) => {
     const result = await call(name, args);
     expect(result.isError, name).not.toBe(true);
-    return result.structuredContent;
+    return toolPayload(result);
   };
   const help = (topic: string, item?: string, detail = "full") =>
     read("get_help", { topic, ...(item ? { item } : {}), detail });
@@ -32,10 +34,10 @@ export async function runAgentKnowledgeWorkflow(call: Call) {
   });
   expect(capabilities.items).toEqual(
     expect.arrayContaining([
-      expect.objectContaining({ id: "goal_summary", kind: "query" }),
+      expect.objectContaining({ id: "goal.summary", kind: "query" }),
     ]),
   );
-  const pageGuide = await help("query", "pages");
+  const pageGuide = await help("query", "traffic.pages");
   const pages = await read("query", {
     ...pageGuide.executeExample,
     subject,
@@ -74,7 +76,7 @@ export async function runAgentKnowledgeWorkflow(call: Call) {
   const goalTarget = { subject, type: "goal", id: goal.data.id };
   const targets: object[] = [goalTarget];
   try {
-    const goalQuery = await help("query", "goal_summary");
+    const goalQuery = await help("query", "goal.summary");
     const conversions = await read("query", {
       ...goalQuery.executeExample,
       subject,
@@ -82,7 +84,7 @@ export async function runAgentKnowledgeWorkflow(call: Call) {
     });
     const examples = await help("dashboard", "examples");
     const layout = await help("dashboard", "layout");
-    await help("dashboard", "bindings");
+    await help("dashboard", "canvas_v2");
     await help("dashboard", "data");
     const definitions = await read("discover", {
       type: "dashboard_definition",
@@ -92,18 +94,17 @@ export async function runAgentKnowledgeWorkflow(call: Call) {
     const definition = definitions.items.find(
       (entry: Record<string, unknown>) => entry.id === "goal.converted",
     );
-    expect(definition.mcpDataRead.site).toContain("scalar");
+    expect(definition.canvasDataRead.site).toContain("scalar");
     const template = JSON.parse(
-      JSON.stringify(examples.example).replaceAll("<site id>", site.id),
+      JSON.stringify(examples.canvasExample).replaceAll("<site id>", site.id),
     );
     const config = template.data.config;
     const card = structuredClone(config.cards[0]);
     card.id = "conversion";
     card.title = "Observed page conversion";
-    card.slots.value.type.definitionId = definition.id;
-    card.slots.value.type.semanticParams = { basis: "sessions" };
-    card.slots.value.bindings[0].id = "conversion-binding";
-    card.slots.value.bindings[0].sourceParams = { goalId: goal.data.id };
+    card.queries[0].definitionId = definition.id;
+    card.queries[0].semanticParams = { basis: "sessions" };
+    card.queries[0].sourceParams = { goalId: goal.data.id };
     config.cards.push(card);
     config.layout.items.push({ cardId: card.id, size: "cube" });
     template.data.name = "Knowledge smoke dashboard";
@@ -119,7 +120,7 @@ export async function runAgentKnowledgeWorkflow(call: Call) {
     expect(preview).toMatchObject({
       valid: true,
       executed: false,
-      preview: { cardCount: 4, versionReserved: false },
+      preview: { cardCount: 3, versionReserved: false },
     });
     expect(
       preview.preview.layouts.map(
@@ -141,7 +142,8 @@ export async function runAgentKnowledgeWorkflow(call: Call) {
       ...dashboard,
       includeConfig: true,
     });
-    expect(stored.data.config.cards).toHaveLength(4);
+    expect(stored.data.configVersion).toBe(2);
+    expect(stored.data.config.cards).toHaveLength(3);
     for (const savedCard of stored.data.config.cards) {
       const result = await read("get_resource", {
         ...dashboard,
@@ -149,10 +151,21 @@ export async function runAgentKnowledgeWorkflow(call: Call) {
         cardId: savedCard.id,
       });
       expect(result.data.status, savedCard.id).toBe("ok");
-      if (savedCard.id === card.id)
-        expect(result.data.bindings[0].value).toBe(
-          conversions.data.summary.sessions.converted,
+      expect(result.data.datasetEncoding).toBe("typed-dataset-refs-v1");
+      if (savedCard.id === card.id) {
+        const [{ datasetId }] = result.data.queries;
+        expect(result.data.datasets).toContainEqual(
+          expect.objectContaining({
+            id: datasetId,
+            totals: {
+              value: {
+                kind: "value",
+                value: conversions.data.summary.sessions.converted,
+              },
+            },
+          }),
         );
+      }
     }
     const impact = await read("delete_resource", goalTarget);
     expect(impact.references).toMatchObject({

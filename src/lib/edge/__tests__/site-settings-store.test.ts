@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   deleteSiteScriptSettings,
+  InertQueryRulesError,
   normalizeSiteSettingsKey,
+  previewSiteTrackingConfig,
   readSiteScriptSettings,
   readSiteTrackingConfig,
   readSiteTrackingConfigVersioned,
@@ -11,6 +13,8 @@ import {
   upsertSiteTrackingConfigVersioned,
 } from "@/lib/edge/sites/settings-store";
 import type { Env } from "@/lib/edge/types";
+import { pluginPatch } from "@/test/plugins";
+
 function envWithKv(kv: Partial<KVNamespace>): Env {
   return { SITE_SETTINGS_KV: kv as KVNamespace } as Env;
 }
@@ -22,6 +26,195 @@ function cacheWithResponse(response: Response | null = null) {
   };
 }
 describe("edge site settings store", () => {
+  it("stores aliases per site, omits them from script config, and rejects unsafe writes", async () => {
+    const original = JSON.stringify({ siteDomain: "example.com" });
+    const memory = new Map([
+      ["one", original],
+      ["two", original],
+    ]);
+    const kv: Partial<KVNamespace> = {
+      // The site store uses the single-key text overload only in this fixture.
+      get: vi.fn(
+        async (key: string) => memory.get(key) ?? null,
+      ) as unknown as KVNamespace["get"],
+      put: vi.fn(
+        async (key: string, value: Parameters<KVNamespace["put"]>[1]) => {
+          if (typeof value !== "string")
+            throw new TypeError("Expected text settings");
+          memory.set(key, value);
+        },
+      ),
+    };
+    const env = envWithKv(kv);
+    const valid = {
+      pathAliases: [{ from: "/catalog/v1", to: "/catalog" }],
+      numericPathRules: [
+        { from: "/catalog/item/{id}", to: "/catalog/item/:id" },
+      ],
+    };
+    await upsertSiteTrackingConfig(env, "one", {
+      settings: { ingestPathRules: valid },
+    });
+    await upsertSiteTrackingConfig(env, "one", {
+      settings: { trackHash: false },
+    });
+    expect((await readSiteTrackingConfig(env, "one"))?.ingestPathRules).toEqual(
+      valid,
+    );
+    expect(await readSiteScriptSettings(env, "one")).not.toHaveProperty(
+      "ingestPathRules",
+    );
+    expect(await readSiteTrackingConfig(env, "two")).not.toHaveProperty(
+      "ingestPathRules",
+    );
+    for (const bad of [
+      { pathAliases: [{ from: "/secret?value=1", to: "/safe" }] },
+      { pathAliases: [{ from: "/a", to: "/__insightflare_path_withheld__" }] },
+      {
+        pathAliases: [
+          { from: "/a", to: "/b" },
+          { from: "/b", to: "/a" },
+        ],
+      },
+    ])
+      await expect(
+        upsertSiteTrackingConfig(env, "one", {
+          settings: { ingestPathRules: bad },
+        }),
+      ).rejects.toThrow(/^Invalid ingest path rules$/);
+    expect((await readSiteTrackingConfig(env, "one"))?.ingestPathRules).toEqual(
+      valid,
+    );
+    expect(
+      (
+        await upsertSiteTrackingConfig(env, "one", {
+          settings: { ingestPathRules: { pathAliases: [] } },
+        })
+      ).ingestPathRules,
+    ).toEqual({ pathAliases: [] });
+  });
+
+  it("persists opt-in event projection privately and preserves proof-aware removal and legacy writes", async () => {
+    const original = JSON.stringify({ siteDomain: "example.com" });
+    const data = new Map([
+      ["one", original],
+      ["two", original],
+    ]);
+    const put = vi.fn(async (key: string, value: string) => {
+      data.set(key, value);
+    });
+    const env = envWithKv({
+      get: vi.fn(
+        async (key: string) => data.get(key) ?? null,
+      ) as unknown as KVNamespace["get"],
+      put,
+    });
+    const rules = { rules: [{ from: "cta", to: "public_cta", fields: [] }] };
+    const before = await readSiteTrackingConfigVersioned(env, "one");
+    await upsertSiteTrackingConfig(env, "one", {
+      settings: { ingestEventRules: rules },
+    });
+    const after = await readSiteTrackingConfigVersioned(env, "one");
+    expect(after).not.toEqual(before);
+    expect(
+      (await readSiteTrackingConfig(env, "one"))?.ingestEventRules,
+    ).toEqual(rules);
+    expect(await readSiteTrackingConfig(env, "two")).not.toHaveProperty(
+      "ingestEventRules",
+    );
+    expect(await readSiteScriptSettings(env, "one")).not.toHaveProperty(
+      "ingestEventRules",
+    );
+    await upsertSiteScriptSettings(env, "one", {
+      siteDomain: "example.com",
+      settings: { trackHash: false },
+    });
+    expect(
+      (await readSiteTrackingConfig(env, "one"))?.ingestEventRules,
+    ).toEqual(rules);
+    await expect(
+      upsertSiteTrackingConfig(env, "one", {
+        settings: {
+          ingestEventRules: {
+            rules: [{ from: "cta", to: "#private", fields: [] }],
+          },
+        },
+      }),
+    ).rejects.toThrow(/^Invalid ordinary event rules$/);
+    expect(put).toHaveBeenCalledTimes(2);
+    await upsertSiteTrackingConfig(env, "one", {
+      settings: { ingestEventRules: { rules: [] } },
+    });
+    expect(
+      (await readSiteTrackingConfig(env, "one"))?.ingestEventRules,
+    ).toEqual({ rules: [] });
+  });
+
+  it("rejects overlaps in both save orders using the effective normalized bridge settings", async () => {
+    const initial = JSON.stringify({ siteDomain: "example.com" });
+    const data = new Map([
+      ["a", initial],
+      ["b", initial],
+    ]);
+    const put = vi.fn(async (key: string, value: string) => {
+      data.set(key, value);
+    });
+    const env = envWithKv({
+      get: vi.fn(
+        async (key: string) => data.get(key) ?? null,
+      ) as unknown as KVNamespace["get"],
+      put,
+    });
+    const mapping = {
+      rules: [{ from: "cta", to: "already_bridge", fields: [] }],
+    };
+    const customDom = {
+      rules: [
+        {
+          source: "if:analytics:bookmark",
+          target: "already_bridge",
+          fields: [],
+        },
+      ],
+    };
+    await upsertSiteTrackingConfig(env, "a", {
+      settings: { plugins: pluginPatch({ customDom }) },
+    });
+    expect(
+      (await readSiteTrackingConfig(env, "a"))?.plugins.customDom.config,
+    ).toEqual(customDom);
+    await expect(
+      upsertSiteTrackingConfig(env, "a", {
+        settings: {
+          ingestEventRules: mapping,
+          plugins: pluginPatch({ click: false }),
+        },
+      }),
+    ).rejects.toThrow(/^Invalid ordinary event rules$/);
+    await upsertSiteTrackingConfig(env, "b", {
+      settings: { ingestEventRules: mapping },
+    });
+    await expect(
+      upsertSiteTrackingConfig(env, "b", {
+        settings: { plugins: pluginPatch({ customDom }) },
+      }),
+    ).rejects.toThrow(/^Invalid ordinary event rules$/);
+    expect(put).toHaveBeenCalledTimes(2);
+    expect(
+      (await readSiteTrackingConfig(env, "b"))?.plugins.customDom.enabled,
+    ).toBe(false);
+    // An explicit disabled adapter is not an owner; omitting it is not the same as disabling.
+    await upsertSiteTrackingConfig(env, "a", {
+      settings: {
+        plugins: pluginPatch({ customDom: false }),
+        ingestEventRules: mapping,
+      },
+    });
+    expect((await readSiteTrackingConfig(env, "a"))?.ingestEventRules).toEqual(
+      mapping,
+    );
+  });
+
   beforeEach(() => {
     vi.unstubAllGlobals();
   });
@@ -73,7 +266,7 @@ describe("edge site settings store", () => {
       trackHash: true,
       domainWhitelist: ["docs.example.com"],
       pathBlacklist: ["/admin", "/settings"],
-      performanceSampleRate: 12.35,
+      plugins: { vitals: { enabled: true, config: { sampleRate: 12.35 } } },
     });
   });
 
@@ -93,12 +286,46 @@ describe("edge site settings store", () => {
       siteId: "site-1",
       siteDomain: "",
       trackingStrength: "smart",
-      ignoreDoNotTrack: true,
+      respectPrivacySignals: false,
     });
     expect(cache.put).toHaveBeenCalledTimes(1);
     expect((cache.put.mock.calls[0]![0] as Request).url).toBe(
       "https://insightflare.internal/__site-settings/site-1",
     );
+  });
+
+  it("refuses settings that would make query rules ineffective", () => {
+    const site = (settings: Record<string, unknown>, blockingPatch?: unknown) =>
+      previewSiteTrackingConfig("site-1", null, {
+        siteDomain: "example.com",
+        settings,
+        blockingPatch,
+      });
+    const rules = { queryParameters: ["token"] };
+    const active = site({ trackQueryParams: true }, rules);
+    expect(() =>
+      previewSiteTrackingConfig("site-1", active, {
+        settings: { trackQueryParams: false },
+      }),
+    ).toThrow(InertQueryRulesError);
+    expect(() =>
+      previewSiteTrackingConfig("site-1", site({ trackQueryParams: false }), {
+        blockingPatch: rules,
+      }),
+    ).toThrow(InertQueryRulesError);
+
+    // A site that already has the conflict can save anything else, or fix it.
+    const conflicting = { ...active, trackQueryParams: false };
+    expect(
+      previewSiteTrackingConfig("site-1", conflicting, {
+        settings: { trackHash: false },
+      }),
+    ).toMatchObject({ trackQueryParams: false, trackHash: false });
+    expect(
+      previewSiteTrackingConfig("site-1", conflicting, {
+        settings: { trackQueryParams: true },
+      }).trackQueryParams,
+    ).toBe(true);
   });
 
   it("upserts tracking and script settings into KV and cache", async () => {
@@ -123,7 +350,7 @@ describe("edge site settings store", () => {
         trackHash: false,
         domainWhitelist: "https://Docs.example.com\nbad*",
         pathBlacklist: "admin,/checkout?step=1",
-        performanceSampleRate: 25,
+        plugins: pluginPatch({ vitals: { sampleRate: 25 } }),
       },
     });
 
@@ -133,7 +360,7 @@ describe("edge site settings store", () => {
       trackHash: false,
       domainWhitelist: ["docs.example.com"],
       pathBlacklist: ["/admin", "/checkout"],
-      performanceSampleRate: 25,
+      plugins: { vitals: { config: { sampleRate: 25 } } },
     });
     expect(kv.put).toHaveBeenCalledTimes(1);
     const stored = JSON.parse(kv.put.mock.calls[0]![1] as string) as Record<
@@ -156,12 +383,172 @@ describe("edge site settings store", () => {
       "site-2",
       {
         siteDomain: "example.org",
-        settings: { autoTrackOutboundLinks: true },
+        settings: { trackHash: false },
       },
     );
     expect(scriptSettings).toMatchObject({
-      autoTrackOutboundLinks: true,
+      trackHash: false,
       domainWhitelist: [],
+    });
+  });
+
+  describe("plugin settings and older versions", () => {
+    /** What v0.8 wrote for a site that changed every setting below. */
+    const legacy = {
+      siteId: "site-1",
+      siteDomain: "example.com",
+      trackingStrength: "smart",
+      trackQueryParams: true,
+      trackHash: true,
+      autoTrackOutboundLinks: true,
+      ignoreDoNotTrack: false,
+      performanceSampleRate: 10,
+    };
+    function memory(initial?: unknown) {
+      let raw = initial === undefined ? null : JSON.stringify(initial);
+      const put = vi.fn(async (_key: string, value: string) => {
+        raw = value;
+      });
+      return {
+        put,
+        env: envWithKv({
+          get: vi.fn(async () => raw) as unknown as KVNamespace["get"],
+          put: put as unknown as KVNamespace["put"],
+        }),
+        stored: () => JSON.parse(raw!) as Record<string, unknown>,
+      };
+    }
+
+    it("converts an existing site with its next save, and only once", async () => {
+      const site = memory(legacy);
+      const before = await readSiteTrackingConfigVersioned(site.env, "site-1");
+      expect(before.data?.plugins).toMatchObject({
+        outbound: { enabled: true },
+        vitals: { enabled: true, config: { sampleRate: 10 } },
+        debug: { enabled: true },
+      });
+      // Reading never writes, and saving without a change does not either.
+      await upsertSiteTrackingConfig(site.env, "site-1", {});
+      expect(site.put).not.toHaveBeenCalled();
+      await upsertSiteTrackingConfig(site.env, "site-1", {
+        settings: { trackHash: false },
+      });
+      expect(site.stored().plugins).toEqual(before.data?.plugins);
+      const after = await readSiteTrackingConfigVersioned(site.env, "site-1");
+      expect(after.data).toEqual({ ...before.data, trackHash: false });
+    });
+
+    it("starts new sites without diagnostics", async () => {
+      const site = memory();
+      await upsertSiteTrackingConfig(site.env, "site-1", {
+        siteDomain: "example.com",
+      });
+      expect(site.stored().plugins).toMatchObject({
+        pageview: { enabled: true },
+        vitals: { enabled: true },
+        debug: { enabled: false },
+        outbound: { enabled: false },
+      });
+      // Later saves of other settings must not turn it into an old site.
+      const next = await upsertSiteTrackingConfig(site.env, "site-1", {
+        settings: { trackHash: false },
+      });
+      expect(next.plugins.debug.enabled).toBe(false);
+    });
+
+    it("leaves v0.8 the choices it knows, in KV and in the edge cache", async () => {
+      const cache = cacheWithResponse();
+      vi.stubGlobal("caches", { open: vi.fn().mockResolvedValue(cache) });
+      const site = memory(legacy);
+      const known = {
+        autoTrackOutboundLinks: true,
+        ignoreDoNotTrack: false,
+        performanceSampleRate: 10,
+      };
+      await upsertSiteTrackingConfig(site.env, "site-1", {
+        settings: { trackHash: false },
+      });
+      expect(site.stored()).toMatchObject(known);
+      const cached = cache.put.mock.calls.at(-1)![1] as Response;
+      expect(await cached.json()).toMatchObject(known);
+
+      await upsertSiteTrackingConfig(site.env, "site-1", {
+        settings: {
+          respectPrivacySignals: false,
+          plugins: pluginPatch({
+            vitals: false,
+            outbound: { recordText: false },
+          }),
+        },
+      });
+      expect(site.stored()).toMatchObject({
+        ignoreDoNotTrack: true,
+        performanceSampleRate: 0,
+        autoTrackOutboundLinks: true,
+      });
+      // The copies are never read back.
+      const { data } = await readSiteTrackingConfigVersioned(
+        site.env,
+        "site-1",
+      );
+      expect(data).toMatchObject({
+        respectPrivacySignals: false,
+        plugins: {
+          outbound: { enabled: true },
+          vitals: { enabled: false, config: { sampleRate: 10 } },
+        },
+      });
+    });
+
+    it("takes over what v0.8 saved after a rollback", async () => {
+      const site = memory(legacy);
+      await upsertSiteTrackingConfig(site.env, "site-1", {
+        settings: { trackHash: false },
+      });
+      const { plugins: _, respectPrivacySignals: __, ...known } = site.stored();
+      const again = memory({
+        ...known,
+        autoTrackOutboundLinks: false,
+        ignoreDoNotTrack: true,
+      });
+      const { data } = await readSiteTrackingConfigVersioned(
+        again.env,
+        "site-1",
+      );
+      expect(data).toMatchObject({
+        respectPrivacySignals: false,
+        plugins: {
+          outbound: { enabled: false },
+          vitals: { config: { sampleRate: 10 } },
+        },
+      });
+    });
+
+    it("writes nothing when one plugin of a change is refused", async () => {
+      const site = memory(legacy);
+      await expect(
+        upsertSiteTrackingConfig(site.env, "site-1", {
+          settings: {
+            plugins: { spa: { enabled: false }, webMcp: { enabled: true } },
+          },
+        }),
+      ).rejects.toThrow("Plugin webMcp");
+      expect(site.put).not.toHaveBeenCalled();
+    });
+
+    it("refuses a plugin change based on an outdated version", async () => {
+      const site = memory(legacy);
+      const first = await readSiteTrackingConfigVersioned(site.env, "site-1");
+      const change = (enabled: boolean, version: string) =>
+        upsertSiteTrackingConfigVersioned(
+          site.env,
+          "site-1",
+          { settings: { plugins: { spa: { enabled } } } },
+          version,
+        );
+      const next = await change(false, first.version!);
+      await expect(change(true, first.version!)).rejects.toThrow("conflict");
+      expect(next.data.plugins.spa.enabled).toBe(false);
     });
   });
 
@@ -188,6 +575,45 @@ describe("edge site settings store", () => {
     await expect(readSiteTrackingConfig({} as Env, "site-1")).rejects.toThrow(
       "SITE_SETTINGS_KV binding is missing",
     );
+  });
+
+  it("rejects unready URL parameter policy without changing the active blocking rules", async () => {
+    const initial = JSON.stringify({
+      siteDomain: "example.com",
+      blockingRules: [
+        { version: 2, data: { queryParameters: ["internal-key"] } },
+      ],
+    });
+    const kv = {
+      get: vi.fn().mockResolvedValue(initial),
+      put: vi.fn().mockResolvedValue(undefined),
+    };
+    const env = envWithKv(kv);
+    const projection = {
+      query: { mode: "allow", keep: ["utm_source"], redact: [] },
+    };
+    await expect(
+      upsertSiteTrackingConfig(env, "site-1", {
+        settings: { urlParameterPolicy: projection },
+      }),
+    ).rejects.toThrow(
+      /^URL parameter filtering is not available for live collection$/,
+    );
+    expect(kv.put).not.toHaveBeenCalled();
+    const allowed = await upsertSiteTrackingConfig(env, "site-1", {
+      settings: { urlParameterPolicy: false },
+      blockingPatch: { referrers: ["partner.example.com"] },
+    });
+    expect(allowed).not.toHaveProperty("urlParameterPolicy");
+    expect(allowed.blockingRules).toEqual([
+      {
+        version: 2,
+        data: {
+          queryParameters: ["internal-key"],
+          referrers: ["partner.example.com"],
+        },
+      },
+    ]);
   });
 
   it("stores blocking field patches in one canonical v2 layer", async () => {

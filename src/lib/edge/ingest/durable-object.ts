@@ -43,9 +43,12 @@ import {
   prepareV1Migration,
   readMigrationMarker,
 } from "./v2/migrate-v1";
-import { rollbackToV1 } from "./v2/rollback-v1";
 import { createLogDoRuntime, instrumentLogDoStorage } from "./v2/runtime-host";
-import { isLogDoEnabled, wantsLogDo } from "./v2/selection";
+import {
+  DELETED_STREAM_EPOCH,
+  readStreamReceipt,
+  StreamEpochFencedError,
+} from "./v2/stream-receipt";
 import {
   attachPerformanceToVisit as attachPerformanceToVisitInBufferStore,
   findRecentVisitorSession as findRecentVisitorSessionInBufferStore,
@@ -117,16 +120,22 @@ import {
   type WebSocketAttachment,
   websocketCloseCode,
 } from "./websocket-support";
+const ENGINE_INIT_COOLDOWN_BASE_MS = 1_000;
+const ENGINE_INIT_COOLDOWN_MAX_MS = 15_000;
+const ALARM_INIT_RECOVERY_MAX_MS = 15 * 60_000;
+
 export class IngestDurableObject extends DurableObject {
   private readonly doState: DurableObjectState;
   private readonly doEnv: Env;
   private engineReady: Promise<void> | undefined;
   private engineInitialized = false;
-  private activeEngineCalls = 0;
   private engineRetryAt: number | null = null;
   private engineRetryAttempts = 0;
+  private lastInitError: unknown = null;
   private readonly sql: IngestSqlAccess;
   private logdo: LogDoEngine | null = null;
+  private siteDeleted = false;
+  private pendingDeletedCleanup = false;
   private readonly dictionaryIds = new Map<string, number>();
   private readonly sitePks = new Map<string, number>();
   private realtimeWidgetCache: {
@@ -161,110 +170,131 @@ export class IngestDurableObject extends DurableObject {
    * blockConcurrencyWhile, this promise can await network preparation
    * without resetting the instance on the constructor gate's timeout. */
   private get schemaReady(): Promise<void> {
-    return (this.engineReady ??= this.initializeEngine()
-      .then(() => {
-        this.engineInitialized = true;
-        if (this.engineRetryAt === null) this.engineRetryAttempts = 0;
-      })
-      .catch((error) => {
-        // Keep the rejected promise shared until all current callers have
-        // left. At the next eligible idle entry, reread authority and retry.
-        // Never serve a partially initialized engine or fall back on error.
-        this.engineInitialized = false;
-        this.deferEngineTransition();
-        throw error;
-      }));
+    return this.ensureEngineReady(false);
   }
 
-  /** Existing traffic can retry a deferred transition at an idle boundary. */
-  private enterEngine(): () => void {
+  private ensureEngineReady(bypassCooldown = false): Promise<void> {
+    if (this.engineReady) return this.engineReady;
     if (
-      this.activeEngineCalls === 0 &&
+      !bypassCooldown &&
       this.engineRetryAt !== null &&
-      Date.now() >= this.engineRetryAt
+      Date.now() < this.engineRetryAt
     ) {
-      this.engineRetryAt = null;
-      this.engineInitialized = false;
-      this.engineReady = undefined;
+      return Promise.reject(
+        this.lastInitError ?? new Error("LogDO initialization cooldown active"),
+      );
     }
-    this.activeEngineCalls++;
-    return () => {
-      this.activeEngineCalls--;
-    };
+    this.engineRetryAt = null;
+    const ready = this.initializeEngine(bypassCooldown)
+      .then(() => {
+        this.engineInitialized = true;
+        this.engineRetryAt = null;
+        this.engineRetryAttempts = 0;
+        this.lastInitError = null;
+      })
+      .catch((error) => {
+        // Evict the rejected promise immediately so subsequent retries (and
+        // alarms bypassing the request cooldown) re-attempt initialization.
+        // Never serve a partially initialized engine or fall back on error.
+        this.engineInitialized = false;
+        if (this.engineReady === ready) this.engineReady = undefined;
+        this.lastInitError = error;
+        this.deferEngineTransition();
+        throw error;
+      });
+    this.engineReady = ready;
+    return ready;
   }
 
   private deferEngineTransition() {
     const delay = Math.min(
-      15 * 60_000,
-      60_000 * 2 ** Math.min(this.engineRetryAttempts++, 4),
+      ENGINE_INIT_COOLDOWN_MAX_MS,
+      ENGINE_INIT_COOLDOWN_BASE_MS *
+        2 ** Math.min(this.engineRetryAttempts++, 4),
     );
     this.engineRetryAt = Date.now() + delay;
   }
 
-  private async initializeEngine(): Promise<void> {
+  private async scheduleInitRecoveryAlarm(
+    logger: InvocationLogger,
+    alarmInfo?: { retryCount?: number; isRetry?: boolean },
+  ): Promise<void> {
+    const now = Date.now();
+    const retryCount = Math.max(0, alarmInfo?.retryCount ?? 0);
+    const retryAt =
+      now +
+      Math.min(
+        ALARM_INIT_RECOVERY_MAX_MS,
+        D1_FLUSH_INTERVAL_MS * 2 ** Math.min(retryCount, 4),
+      );
+    const current = await this.getAlarm(logger);
+    if (current === null || current <= now || current > retryAt) {
+      await this.setAlarm(logger, retryAt);
+      if (typeof this.doState.storage.sync === "function") {
+        await this.doState.storage.sync();
+      }
+      logger.info("do.alarm.init_recovery_scheduled", {
+        previousAlarmAt: current,
+        targetAlarmAt: retryAt,
+        retryCount,
+        isRetry: Boolean(alarmInfo?.isRetry),
+      });
+    }
+  }
+
+  private async discardDeletedSiteStorage(fromAlarm: boolean): Promise<void> {
+    try {
+      await this.doState.storage.deleteAll();
+      await this.doState.storage.deleteAlarm();
+      if (typeof this.doState.storage.sync === "function") {
+        await this.doState.storage.sync();
+      }
+      this.pendingDeletedCleanup = false;
+    } catch (error) {
+      this.pendingDeletedCleanup = true;
+      if (!fromAlarm) {
+        try {
+          const logger =
+            currentInvocationLogger() ??
+            createInvocationLogger({ source: "do", trigger: "request" });
+          await this.scheduleInitRecoveryAlarm(logger);
+        } catch (scheduleError) {
+          currentInvocationLogger()?.error(
+            "do.deleted_cleanup.recovery_alarm_failed",
+            errorLogData(scheduleError),
+          );
+        }
+      }
+      throw error;
+    }
+  }
+
+  private async initializeEngine(fromAlarm = false): Promise<void> {
     const storage = instrumentLogDoStorage(this.doState.storage);
-    const marker = readMigrationMarker(storage);
     // An earlier attempt may have constructed V2 or committed a V1
     // export before a later initialization step failed.
     this.logdo = null;
+    this.siteDeleted = false;
+    if (this.pendingDeletedCleanup) {
+      await this.discardDeletedSiteStorage(fromAlarm);
+      this.siteDeleted = true;
+      return;
+    }
+    const marker = readMigrationMarker(storage);
     const name = this.doState.id?.name;
     if (name && marker && name !== marker.siteId)
       throw new Error("LogDO namespace site mismatch");
     // Some legacy wakeups have only the opaque object ID. Recover the
     // authoritative site from existing V1 rows, not a request payload.
-    const siteId =
-      marker?.siteId ??
-      name ??
-      (isLogDoEnabled(this.doEnv) ? this.readLegacySiteId() : undefined);
-    const desired = !!siteId && wantsLogDo(this.doEnv, siteId);
+    const siteId = marker?.siteId ?? name ?? this.readLegacySiteId();
 
     if (marker?.phase === "v2") {
       this.logdo = createLogDoRuntime(this.doState, this.doEnv, marker.siteId);
-      if (!desired) {
-        try {
-          const db = createDatabaseRuntime(this.doEnv.DB);
-          const sitePk = await resolveSitePk(
-            { env: this.doEnv, sitePks: this.sitePks },
-            marker.siteId,
-          );
-          await rollbackToV1({
-            storage,
-            engine: this.logdo.storageEngine,
-            db,
-            siteId: marker.siteId,
-            sitePk,
-            now: Date.now(),
-            confirmEpoch: () => this.doState.storage.sync(),
-          });
-        } catch (error) {
-          // Rollback may already have fenced the prior coordinator. Restore
-          // a fresh V2 owner only if the authoritative marker still says V2.
-          if (readMigrationMarker(storage)?.phase !== "v2") throw error;
-          console.warn("LogDO rollback deferred", errorLogData(error));
-          this.deferEngineTransition();
-          this.logdo = createLogDoRuntime(
-            this.doState,
-            this.doEnv,
-            marker.siteId,
-          );
-          await this.logdo.reconcile();
-          return;
-        }
-        // Never fall back to V2 after the export transaction committed.
-        await this.doState.storage.sync();
-        this.logdo = null;
-        this.sql.initializeSchema();
-        await this.reconcileAlarm(
-          createInvocationLogger({ source: "do", trigger: "alarm" }),
-          true,
-        );
-        return;
-      }
       await this.logdo.reconcile();
       return;
     }
 
-    if (!desired || !siteId) {
+    if (!siteId) {
       // A crash after committing the V1 marker but before scheduling the
       // exported pending work must not leave that work without an alarm.
       if (marker?.phase === "v1") {
@@ -282,6 +312,15 @@ export class IngestDurableObject extends DurableObject {
         { env: this.doEnv, sitePks: this.sitePks },
         siteId,
       );
+      // A deleted site's object has nothing to take over; discard remaining
+      // local storage and alarms, then stay idle.
+      if (
+        (await readStreamReceipt(db, sitePk))?.epoch === DELETED_STREAM_EPOCH
+      ) {
+        await this.discardDeletedSiteStorage(fromAlarm);
+        this.siteDeleted = true;
+        return;
+      }
       const prepared = await prepareV1Migration({
         db,
         siteId,
@@ -294,8 +333,7 @@ export class IngestDurableObject extends DurableObject {
       // A failed preparation/transaction leaves V1 authoritative.
       if (readMigrationMarker(storage)?.phase === "v2") throw error;
       console.warn("LogDO activation deferred", errorLogData(error));
-      this.deferEngineTransition();
-      return;
+      throw error;
     }
     await this.doState.storage.sync();
     this.logdo = createLogDoRuntime(this.doState, this.doEnv, siteId, true);
@@ -366,7 +404,6 @@ export class IngestDurableObject extends DurableObject {
     logger.setRouteKey(doRoute);
     logger.info("do.request.started");
 
-    const release = this.enterEngine();
     try {
       return await runWithInvocationLogger(logger, async () => {
         await logger.measure("do.schema_ready", () => this.schemaReady);
@@ -391,7 +428,6 @@ export class IngestDurableObject extends DurableObject {
       });
       throw error;
     } finally {
-      release();
       logger.info("do.request.completed");
       logger.emit();
     }
@@ -403,6 +439,9 @@ export class IngestDurableObject extends DurableObject {
     logger: InvocationLogger,
   ): Promise<Response> {
     if (url.pathname === "/ws") {
+      if (this.siteDeleted) {
+        return new Response("Site deleted", { status: 410 });
+      }
       return this.handleWebSocket(request, url, logger);
     }
 
@@ -415,12 +454,21 @@ export class IngestDurableObject extends DurableObject {
     }
 
     if (url.pathname === "/ingest" && request.method === "POST") {
+      if (this.siteDeleted) {
+        return new Response("Site deleted", { status: 410 });
+      }
       return this.logdo
         ? this.logdo.ingest(request)
-        : this.handleIngest(request, logger);
+        : new Response("Ingest namespace unavailable", {
+            status: 503,
+            headers: { "retry-after": "60" },
+          });
     }
 
     if (url.pathname === "/events" && request.method === "POST") {
+      if (this.siteDeleted) {
+        return new Response("Site deleted", { status: 410 });
+      }
       // Trusted server events need the LogDO WAL; the V1 engine has none.
       return this.logdo
         ? this.logdo.ingestEvents(request)
@@ -431,27 +479,42 @@ export class IngestDurableObject extends DurableObject {
     }
 
     if (url.pathname === "/snapshot" && request.method === "GET") {
+      if (this.siteDeleted) {
+        return new Response("Site deleted", { status: 410 });
+      }
       return this.logdo
         ? this.logdo.snapshot(url)
         : this.handleSnapshot(url, logger);
     }
 
     if (url.pathname === "/active" && request.method === "GET") {
+      if (this.siteDeleted) {
+        return new Response("Site deleted", { status: 410 });
+      }
       return this.logdo ? this.logdo.active() : this.handleActive(logger);
     }
     if (url.pathname === "/widget-realtime" && request.method === "GET") {
+      if (this.siteDeleted) {
+        return new Response("Site deleted", { status: 410 });
+      }
       return this.logdo
         ? this.logdo.widget()
         : this.handleWidgetRealtime(logger);
     }
 
     if (url.pathname === "/diagnostic" && request.method === "GET") {
+      if (this.siteDeleted) {
+        return new Response("Site deleted", { status: 410 });
+      }
       return this.logdo
         ? this.logdo.diagnostic()
         : this.handleDiagnostic(logger);
     }
 
     if (url.pathname === "/reconcile" && request.method === "POST") {
+      if (this.siteDeleted) {
+        return jsonResponse({ ok: true });
+      }
       const includeDiagnostic =
         url.searchParams.get("diagnostic") === "summary";
       if (this.logdo) return this.logdo.reconcile(includeDiagnostic);
@@ -517,12 +580,15 @@ export class IngestDurableObject extends DurableObject {
     }
 
     if (url.pathname === "/flush" && request.method === "POST") {
+      if (this.siteDeleted) {
+        return jsonResponse({ ok: true });
+      }
       const force =
         this.doEnv.INSIGHTFLARE_E2E === "1" &&
         url.searchParams.get("force") === "1";
       if (this.logdo) {
         if (force) return this.logdo.forceFlush();
-        await this.logdo.alarm();
+        await this.logdo.manualFlush();
         return jsonResponse({ ok: true });
       }
       logger.info("do.flush.manual_started");
@@ -547,14 +613,18 @@ export class IngestDurableObject extends DurableObject {
     registerInvocationMetrics(this.doEnv, logger);
     logger.setRouteKey("do.alarm");
     logger.info("do.alarm.started");
-    const release = this.enterEngine();
     try {
       await runWithInvocationLogger(logger, async () => {
-        await logger.measure("do.schema_ready", () => this.schemaReady);
+        await logger.measure("do.schema_ready", () =>
+          this.ensureEngineReady(true),
+        );
         logger.info("do.alarm.invocation", {
           retryCount: alarmInfo?.retryCount ?? 0,
           isRetry: Boolean(alarmInfo?.isRetry),
         });
+        if (this.siteDeleted) {
+          return;
+        }
         if (this.logdo) {
           await logger.measure("do.maintenance", () => this.logdo!.alarm());
           return;
@@ -566,16 +636,23 @@ export class IngestDurableObject extends DurableObject {
       });
     } catch (error) {
       try {
-        // The alarm platform retries a rejected invocation, but the current
-        // alarm may already have been consumed.  Reconcile the remaining
-        // backlog as a bounded, one-shot retry before preserving the original
-        // maintenance failure for the platform.
-        if (!this.engineInitialized) throw error;
-        await runWithInvocationLogger(logger, () =>
-          this.logdo
-            ? this.logdo.reconcile()
-            : this.reconcileAlarm(logger, true, alarmInfo, true),
-        );
+        if (error instanceof StreamEpochFencedError || this.siteDeleted) {
+          // A fenced or deleted isolate must never write a replacement alarm.
+        } else if (!this.engineInitialized) {
+          // Initialization failed inside alarm(); persist a bounded recovery
+          // alarm before preserving the original error for platform retries.
+          await this.scheduleInitRecoveryAlarm(logger, alarmInfo);
+        } else {
+          // The alarm platform retries a rejected invocation, but the current
+          // alarm may already have been consumed.  Reconcile the remaining
+          // backlog as a bounded, one-shot retry before preserving the original
+          // maintenance failure for the platform.
+          await runWithInvocationLogger(logger, () =>
+            this.logdo
+              ? this.logdo.reconcile()
+              : this.reconcileAlarm(logger, true, alarmInfo, true),
+          );
+        }
       } catch (reconcileError) {
         // A storage failure while scheduling recovery must not hide the
         // maintenance error that caused this invocation to fail.
@@ -584,12 +661,12 @@ export class IngestDurableObject extends DurableObject {
       logger.error("do.alarm.failed", errorLogData(error));
       throw error;
     } finally {
-      release();
       logger.info("do.alarm.completed");
       logger.emit();
     }
   }
 
+  // Legacy fixture seeding only. Public/internal ingress never routes here.
   private async handleIngest(
     request: Request,
     logger: InvocationLogger,
@@ -766,10 +843,18 @@ export class IngestDurableObject extends DurableObject {
     registerInvocationMetrics(this.doEnv, logger);
     logger.setRouteKey("do.websocket.snapshot_refresh");
     let ok = false;
-    const release = this.enterEngine();
     try {
       await runWithInvocationLogger(logger, async () => {
         await this.schemaReady;
+        if (this.siteDeleted) {
+          try {
+            socket.close(1000, "Site deleted");
+          } catch {
+            // no-op
+          }
+          ok = true;
+          return;
+        }
         ok = await logger.measure("do.websocket.refresh_snapshot", () =>
           this.pushInitialSnapshotToSocket(
             socket,
@@ -781,7 +866,6 @@ export class IngestDurableObject extends DurableObject {
     } catch (error) {
       logger.error("do.websocket.snapshot_refresh_failed", errorLogData(error));
     } finally {
-      release();
       logger.setRequest({
         route: "/ws",
         method: "WEBSOCKET",
@@ -1346,6 +1430,19 @@ export class IngestDurableObject extends DurableObject {
     record: NormalizedLeave,
     logger: InvocationLogger,
   ): Promise<void> {
+    if (record.performanceOnly) {
+      // A performance snapshot never closes the Visit. The V1 fallback engine
+      // has no per-Visit revision guard; the last report received wins.
+      if (record.performance)
+        await this.attachPerformanceToVisit(
+          record.siteId,
+          record.performanceVisitId,
+          record.performance,
+          record.receivedAt,
+        );
+      logger.info("do.ingest.performance_snapshot");
+      return;
+    }
     const visit = this.sql.sqlOne<{
       visitId: string;
       startedAt: number;

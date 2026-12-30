@@ -11,11 +11,13 @@ import {
   type FilterValue,
   type ObservationPredicatePlan,
   planObservationFilter,
+  planOwnEvents,
   type QueryOperation,
   type QueryTime,
   scopedFilterMetadata,
   type ScopedFilterPlan,
 } from "@/lib/edge/analytics/contract";
+import type { EventTargetInput } from "@/lib/edge/analytics/contract/event-identity";
 import {
   SITE_PK_FROM_SITE_ID_SQL,
   sitePksFromSiteIdsSql,
@@ -31,13 +33,16 @@ import { buildVisitFilterSql } from "./core-filters";
 import {
   buildEventAnalyticsSourceCte,
   buildVisitSourceCte,
-  EVENT_SESSION_ID_SQL,
-  EVENT_USER_ID_SQL,
-  EVENT_VISITOR_ID_SQL,
+  EVENT_IDENTITY_COLUMNS_SQL,
+  EVENT_NAMES_SQL,
+  eventNamesBindings,
   VISIT_SOURCE_COLUMNS,
 } from "./core-sources";
 import type { QueryWindow } from "./core-types";
-import { compileFilterDocument } from "./filter-compiler";
+import {
+  compileFilterDocument,
+  compileRegisteredFieldScalar,
+} from "./filter-compiler";
 import {
   boundCte,
   type BoundCteDefinition,
@@ -49,6 +54,7 @@ import {
   compileCollectionSqlQualification,
   type SqlQualificationSources,
 } from "./filter-sql-collections";
+import { normalizedSqlColumn } from "./filter-sql-scalar-compare";
 import type { SqlScalarTimeContext } from "./filter-sql-scalars";
 
 export type { SqlBinding } from "./filter-qualification";
@@ -67,8 +73,11 @@ export interface ScopedDatasetSql {
   readonly materializedEventFacts?: boolean;
   /** Canonical primary-key observations, with no amplifying qualification joins. */
   readonly uniqueObservationIds?: boolean;
+  /** It reads no events but the requested targets. */
+  readonly readsOnlyEventTargets?: boolean;
 }
 import { buildScopedFactsCtes, type ScopedFactKind } from "./scoped-facts";
+import { unionSelects } from "./union-rows";
 type ScopedDatasetTarget = {
   readonly type: "session" | "visitor";
   readonly value: string;
@@ -90,6 +99,23 @@ export interface ScopedDatasetCompilerInput {
   readonly inlineVisitEvidence?: boolean;
   /** The reader consumes only visitRelation, never the Event/entity projections. */
   readonly visitReportOnly?: boolean;
+  /** The reader keeps only these events. The dataset still has others wherever
+   * the filter needs them. */
+  readonly eventTargets?: readonly EventTargetInput[];
+}
+
+/** Whether each event qualifies by itself, so that a reader of some events
+ * needs no other: not when it takes a whole session or visitor to tell. */
+export function eventTargetsDecideRows(
+  filters: FilterDocument,
+  plan: ScopedFilterPlan,
+): boolean {
+  return (
+    filters.root === null ||
+    (plan.scope === "event" &&
+      plan.mode === "observation" &&
+      !filterDocumentUsesAdvancedExpressions(filters))
+  );
 }
 
 export function scopedDatasetFor(
@@ -343,6 +369,7 @@ function eventSource(
   siteIds: readonly string[],
   compatibility = false,
   target?: ScopedDatasetTarget,
+  onlyNamed = false,
 ): string {
   // Custom events are windowed by occurred_at. The linked visit supplies
   // identity and context even when that visit started outside the window.
@@ -362,8 +389,8 @@ function eventSource(
     (ce.event_name_id < 0) AS event_system,
     ce.source AS event_source,
     ce.occurred_at,
-    ${EVENT_VISITOR_ID_SQL} AS visitor_id,
-    ${EVENT_SESSION_ID_SQL} AS session_id,
+    ${EVENT_IDENTITY_COLUMNS_SQL.visitor},
+    ${EVENT_IDENTITY_COLUMNS_SQL.session},
     v.pathname,
     v.query_string,
     v.hash_fragment,
@@ -377,7 +404,7 @@ function eventSource(
     v.utm_term,
     v.utm_content,
     v.duration_ms,
-    ${EVENT_USER_ID_SQL} AS user_id,
+    ${EVENT_IDENTITY_COLUMNS_SQL.user},
     v.user_name,
     v.is_eu,
     v.country,
@@ -406,7 +433,9 @@ function eventSource(
     .replace("scope_raw_events AS (", "scope_raw_events AS MATERIALIZED (")
     .replace(
       `ce.site_pk = ${SITE_PK_FROM_SITE_ID_SQL}`,
-      `ce.site_pk IN ${siteIdsSql(siteIds)}`,
+      `ce.site_pk IN ${siteIdsSql(siteIds)}${
+        onlyNamed ? ` AND ce.event_name_id ${EVENT_NAMES_SQL}` : ""
+      }`,
     );
 }
 function entityColumn(entityKind: "session" | "visitor"): string {
@@ -664,6 +693,52 @@ export function assertSafeScopedObservationCtePrefix(prefix: string): string {
   return safeSqlIdentifier(prefix, "observation CTE prefix");
 }
 /**
+ * Reads the text columns that several predicates compare once per row.
+ * Trimming a value costs more than comparing it, and a predicate of a few
+ * prefixes already trims the same path once for each of them.
+ */
+function shareTextColumns(
+  sql: string,
+  source: string,
+  alias: string,
+  predicates: readonly ObservationPredicatePlan[],
+): { readonly sql: string; readonly source: string } {
+  const columns = new Set<string>();
+  const collect = (expression: FilterExpression): void => {
+    if (expression.kind === "not") return collect(expression.child);
+    if (expression.kind !== "condition")
+      return expression.children.forEach(collect);
+    if (expression.target.kind !== "field") return;
+    const field = analyticsFilterDefinition(expression.target.field);
+    if (!field || field.profile === "session-boundary") return;
+    const raw = compileRegisteredFieldScalar(field.id, alias);
+    const text = normalizedSqlColumn(field, raw);
+    // A value that takes a lookup stays behind the conditions before it.
+    if (text !== raw && !raw.includes("SELECT")) columns.add(text);
+  };
+  for (const predicate of predicates)
+    if (predicate.kind === "expression") collect(predicate.expression);
+
+  const shared: string[] = [];
+  let result = sql;
+  // One expression can hold another, so replace the longest first.
+  for (const text of [...columns].sort((a, b) => b.length - a.length)) {
+    const parts = result.split(text);
+    if (parts.length < 3) continue;
+    const name = `shared_text_${shared.length}`;
+    shared.push(`${text} AS ${name}`);
+    result = parts.join(`${alias}.${name}`);
+  }
+  return {
+    sql: result,
+    // Without the OFFSET, SQLite folds this into its reader and trims again
+    // for each use.
+    source: shared.length
+      ? `(SELECT ${alias}.*, ${shared.join(", ")} FROM ${source} LIMIT -1 OFFSET 0) ${alias}`
+      : source,
+  };
+}
+/**
  * Keep base observations and conversion flags in one stream. Both domains
  * use the same projected predicates as the matched-relation compiler.
  * CASE treats SQL NULL exactly like a failed WHERE predicate.
@@ -672,6 +747,17 @@ export function compileMarkedObservationSource(
   dataset: ScopedDatasetSql,
   filter: FilterDocument,
   includeObservedAt: boolean,
+  options: {
+    /** Marks each row for these too, as `match_1`, `match_2` and so on. */
+    readonly extraFilters?: readonly FilterDocument[];
+    /** Keeps visits and events apart, with the columns that order a funnel. */
+    readonly funnel?: boolean;
+    /** Also `visit_id`, `is_visit`, and `is_own`: whether the row matches by
+     * itself, and not as an event with the values of its visit. */
+    readonly includeVisit?: boolean;
+    /** See `FilterCompilerOptions.inlineTextLists`. */
+    readonly inlineTextLists?: boolean;
+  } = {},
 ): { readonly cte: string; readonly bindings: readonly SqlBinding[] } {
   const visitSource = safeSqlIdentifier(
     dataset.visitRelation,
@@ -681,55 +767,72 @@ export function compileMarkedObservationSource(
     dataset.eventRelation,
     "scoped event relation",
   );
-  const plan = planObservationFilter(filter.root);
+  const plans = [filter, ...(options.extraFilters ?? [])].map((item) =>
+    planObservationFilter(item.root),
+  );
   const bindings: SqlBinding[] = [];
-  const select = (
-    source: string,
-    alias: string,
-    predicate: ObservationPredicatePlan,
-    observedAt: "started_at" | "occurred_at",
-  ) => {
-    let marker = "1";
-    if (predicate.kind === "none") marker = "0";
-    else if (predicate.kind === "expression") {
-      const compiled = compileFilterDocument(
-        { version: 1, root: predicate.expression },
-        {
-          alias,
-          eventAlias: alias,
-          sessionSource: visitSource,
-          sessionAttribution: true,
-        },
-      );
-      // FilterSql.clause is either empty or starts with the compiler's WHERE.
-      const condition = compiled.clause
-        ? compiled.clause.slice("WHERE ".length)
-        : "1";
-      marker = `CASE WHEN (${condition}) THEN 1 ELSE 0 END`;
-      bindings.push(
-        ...compiled.bindings.map((value): SqlBinding => ({ value })),
-      );
-    }
-    const timestamp = includeObservedAt
-      ? `${alias}.${observedAt} AS observed_at, `
-      : "";
-    return `SELECT ${marker} AS is_goal, ${alias}.site_pk, ${timestamp}${alias}.session_id, ${alias}.visitor_id
-  FROM ${source} ${alias}`;
+  const mark = (alias: string, predicate: ObservationPredicatePlan) => {
+    if (predicate.kind === "none") return "0";
+    if (predicate.kind === "all") return "1";
+    const compiled = compileFilterDocument(
+      { version: 1, root: predicate.expression },
+      {
+        alias,
+        eventAlias: alias,
+        sessionSource: visitSource,
+        sessionAttribution: true,
+        inlineTextLists: options.inlineTextLists,
+      },
+    );
+    // FilterSql.clause is either empty or starts with the compiler's WHERE.
+    const condition = compiled.clause
+      ? compiled.clause.slice("WHERE ".length)
+      : "1";
+    bindings.push(...compiled.bindings.map((value): SqlBinding => ({ value })));
+    return `CASE WHEN (${condition}) THEN 1 ELSE 0 END`;
   };
-  const visits = select(
-    visitSource,
-    "goal_visit_filter",
-    plan.visit,
-    "started_at",
-  );
-  const events = select(
-    eventSource,
-    "goal_event_filter",
-    plan.event,
-    "occurred_at",
-  );
+  const select = (domain: "visit" | "event") => {
+    const visit = domain === "visit";
+    const alias = visit ? "goal_visit_filter" : "goal_event_filter";
+    const markers = plans.map(
+      (plan, index) =>
+        `${mark(alias, plan[domain])} AS ${index === 0 ? "is_goal" : "match_" + index}`,
+    );
+    const timestamp = includeObservedAt
+      ? `${alias}.${visit ? "started_at" : "occurred_at"} AS observed_at, `
+      : "";
+    const own = options.includeVisit
+      ? `${visit ? 1 : 0} AS is_visit, ${visit ? 1 : mark(alias, planOwnEvents(plans[0]!))} AS is_own, ${alias}.visit_id, `
+      : "";
+    const witness = !options.funnel
+      ? ""
+      : visit
+        ? ", started_at, visit_id"
+        : ", occurred_at, sequence, event_id";
+    // A funnel reads only rows that match a step, so skip a domain without any.
+    const unused =
+      options.funnel && plans.every((plan) => plan[domain].kind === "none")
+        ? " WHERE 0"
+        : "";
+    const source = `${visit ? visitSource : eventSource} ${alias}`;
+    const marked = options.funnel
+      ? shareTextColumns(
+          markers.join(", "),
+          source,
+          alias,
+          plans.map((plan) => plan[domain]),
+        )
+      : { sql: markers.join(", "), source };
+    return `SELECT ${marked.sql}, ${alias}.site_pk, ${timestamp}${own}${alias}.session_id, ${alias}.visitor_id${witness}
+  FROM ${marked.source}${unused}`;
+  };
+  const visits = select("visit");
+  const events = select("event");
   return {
-    cte: `source_observations AS (
+    cte: options.funnel
+      ? `batch_visits AS (${visits}),
+batch_events AS (${events})`
+      : `source_observations AS (
   ${visits}
   UNION ALL
   ${events}
@@ -1228,7 +1331,10 @@ ${name} AS (
           name,
           `
 ${name} AS (
-  ${children.map((child) => `SELECT site_pk, entity_id FROM ${child}`).join("\n  UNION\n  ")}
+${unionSelects(
+  children.map((child) => `  SELECT site_pk, entity_id FROM ${child}`),
+  "UNION",
+)}
 )`,
         ),
       );
@@ -2110,6 +2216,16 @@ scope_final_events AS (
     !domains &&
     qualification.kind === "entity" &&
     qualification.ctes.some((cte) => cte.name === "scope_membership_evidence");
+  const eventNames =
+    input.eventTargets && eventTargetsDecideRows(input.filters, input.plan)
+      ? eventNamesBindings(input.siteIds, input.eventTargets)
+      : [];
+  const rawEvents = eventSource(
+    input.siteIds,
+    input.compatibilityEventSource,
+    target,
+    eventNames.length > 0,
+  );
   const definitions: BoundCteDefinition[] = [
     boundCte(
       "scope_raw_visits",
@@ -2136,19 +2252,16 @@ scope_final_events AS (
       omitEventFacts
         ? emptyEventSourceCte()
         : allowSourceInlining
-          ? eventSource(
-              input.siteIds,
-              input.compatibilityEventSource,
-              target,
-            ).replace(
+          ? rawEvents.replace(
               "scope_raw_events AS MATERIALIZED (",
               "scope_raw_events AS (",
             )
-          : eventSource(input.siteIds, input.compatibilityEventSource, target),
+          : rawEvents,
       omitEventFacts
         ? []
         : [
             ...input.siteIds,
+            ...eventNames,
             input.window.startMs,
             input.window.endExclusiveMs,
             ...(target ? [target.value] : []),
@@ -2223,6 +2336,7 @@ scope_final_visitors AS (
     visitorRelation: "scope_final_visitors",
     scope: input.plan.scope,
     ...(input.visitReportOnly ? { visitReadsEventFacts: !omitEventFacts } : {}),
+    ...(eventNames.length ? { readsOnlyEventTargets: true } : {}),
     // Canonical raw Visits and Events have unique primary/source IDs.
     // Observation qualification projects those IDs with WHERE predicates;
     // matching Visit IDs use UNION. Entity membership leaves deduplicate

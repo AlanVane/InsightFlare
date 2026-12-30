@@ -1,14 +1,20 @@
+import type { PluginSettings } from "@insightflare/sdk-config/plugin-settings";
+import {
+  readPlugins,
+  readUnversionedPlugins,
+} from "@insightflare/sdk-config/plugin-settings";
+import { isRevenueCurrency } from "@insightflare/sdk-core/currencies";
+
 export type TrackingStrength = "strong" | "smart" | "weak";
 
 export interface SiteScriptSettings {
   trackingStrength: TrackingStrength;
   trackQueryParams: boolean;
   trackHash: boolean;
-  autoTrackOutboundLinks: boolean;
   domainWhitelist: string[];
   pathBlacklist: string[];
-  ignoreDoNotTrack: boolean;
-  performanceSampleRate: number;
+  /** Do Not Track and Global Privacy Control, as one opt-out. */
+  respectPrivacySignals: boolean;
   botProtectionEnabled: boolean;
   hostingProxyBlockingEnabled: boolean;
 }
@@ -31,25 +37,43 @@ export interface SiteSettingsConfig extends Omit<
   hostingProxyBlockingEnabled?: boolean;
   /** Raw versioned rules are kept for the shared blocking parser. */
   blockingRules?: SiteSettingsJsonValue;
+  /** Server-only exact aliases; never included in script settings. */
+  ingestPathRules?: SiteSettingsJsonValue;
+  /** Explicit owner opt-in to the precompiled page URL hook. */
+  pageUrlHookEnabled?: boolean;
+  /** The script runs a page's beforeSend unless this is false. Only new sites
+   * start with false: an older one may rely on its hook. */
+  beforeSendEnabled?: boolean;
+  /** Bounded ordinary-event projection used only by trusted /submit. */
+  ingestEventRules?: SiteSettingsJsonValue;
+  /** Every plugin with its version, switch and configuration. */
+  plugins?: PluginSettings;
+  /** Revenue reports convert to this currency unless another one is chosen. */
+  revenueReportCurrency?: string;
 }
 
 export interface SiteTrackingConfig extends SiteSettingsConfig {
   siteId: string;
   siteDomain: string;
   allowedHostnames: string[];
+  plugins: PluginSettings;
 }
 
 export const DEFAULT_SITE_SCRIPT_SETTINGS: SiteScriptSettings = {
   trackingStrength: "smart",
   trackQueryParams: true,
   trackHash: true,
-  autoTrackOutboundLinks: false,
   domainWhitelist: [],
   pathBlacklist: [],
-  ignoreDoNotTrack: true,
-  performanceSampleRate: 100,
+  respectPrivacySignals: false,
   botProtectionEnabled: true,
   hostingProxyBlockingEnabled: false,
+};
+
+/** What a new site starts with. */
+export const DEFAULT_SITE_SETTINGS = {
+  ...DEFAULT_SITE_SCRIPT_SETTINGS,
+  plugins: readPlugins({}),
 };
 
 const TRUE_VALUES = new Set(["1", "true", "yes", "on"]);
@@ -186,23 +210,42 @@ export function formatListInput(values: string[]): string {
   return values.join("\n");
 }
 
-export function normalizeSiteScriptSettings(
-  input: unknown,
-): SiteScriptSettings {
+function settingsRecord(input: unknown): Record<string, unknown> {
   const source =
     input && typeof input === "object"
       ? (input as Record<string, unknown>)
       : {};
-  const nestedTracking =
-    source.tracking && typeof source.tracking === "object"
-      ? (source.tracking as Record<string, unknown>)
-      : {};
-  const record = { ...source, ...nestedTracking };
-  const legacyPerformanceTrackingDisabled =
-    normalizeBoolean(
+  return source.tracking && typeof source.tracking === "object"
+    ? { ...source, ...(source.tracking as Record<string, unknown>) }
+    : source;
+}
+
+/** Stored plugins win over the older fields, which are only written so that
+ * v0.8 can still read them after a rollback. */
+function sitePlugins(input: unknown): PluginSettings {
+  const record = settingsRecord(input);
+  const { plugins } = record;
+  if (plugins && typeof plugins === "object" && !Array.isArray(plugins))
+    return readPlugins(plugins);
+  return readUnversionedPlugins({
+    trackerFeatures: record.trackerFeatures,
+    outbound: normalizeBoolean(record.autoTrackOutboundLinks, false),
+    sampleRate: normalizeBoolean(
       record.performanceTrackingEnabled ?? record.trackPerformance,
       true,
-    ) === false;
+    )
+      ? normalizeSampleRate(
+          record.performanceSampleRate ?? record.performanceSamplingRate,
+          100,
+        )
+      : 0,
+  });
+}
+
+export function normalizeSiteScriptSettings(
+  input: unknown,
+): SiteScriptSettings {
+  const record = settingsRecord(input);
 
   return {
     trackingStrength: normalizeTrackingStrength(
@@ -216,22 +259,17 @@ export function normalizeSiteScriptSettings(
       record.trackHash,
       DEFAULT_SITE_SCRIPT_SETTINGS.trackHash,
     ),
-    autoTrackOutboundLinks: normalizeBoolean(
-      record.autoTrackOutboundLinks,
-      DEFAULT_SITE_SCRIPT_SETTINGS.autoTrackOutboundLinks,
-    ),
     domainWhitelist: parseDomainWhitelist(record.domainWhitelist),
     pathBlacklist: parsePathBlacklist(record.pathBlacklist),
-    ignoreDoNotTrack: normalizeBoolean(
-      record.ignoreDoNotTrack ?? record.ignoreDnt,
-      DEFAULT_SITE_SCRIPT_SETTINGS.ignoreDoNotTrack,
+    // Ignoring was also the former default, so a stored ignoreDoNotTrack of
+    // false is a site's own choice to respect the signals. Keep it.
+    respectPrivacySignals: normalizeBoolean(
+      record.respectPrivacySignals,
+      !normalizeBoolean(
+        record.ignoreDoNotTrack ?? record.ignoreDnt,
+        !DEFAULT_SITE_SCRIPT_SETTINGS.respectPrivacySignals,
+      ),
     ),
-    performanceSampleRate: legacyPerformanceTrackingDisabled
-      ? 0
-      : normalizeSampleRate(
-          record.performanceSampleRate ?? record.performanceSamplingRate,
-          DEFAULT_SITE_SCRIPT_SETTINGS.performanceSampleRate,
-        ),
     botProtectionEnabled: normalizeBoolean(
       record.botProtectionEnabled,
       DEFAULT_SITE_SCRIPT_SETTINGS.botProtectionEnabled,
@@ -280,5 +318,21 @@ export function normalizeSiteTrackingConfig(
     ...(source.blockingRules !== undefined
       ? { blockingRules: source.blockingRules as SiteSettingsJsonValue }
       : {}),
+    ...(source.ingestEventRules !== undefined
+      ? { ingestEventRules: source.ingestEventRules as SiteSettingsJsonValue }
+      : {}),
+    ...(source.ingestPathRules !== undefined
+      ? { ingestPathRules: source.ingestPathRules as SiteSettingsJsonValue }
+      : {}),
+    ...(typeof source.pageUrlHookEnabled === "boolean"
+      ? { pageUrlHookEnabled: source.pageUrlHookEnabled }
+      : {}),
+    ...(typeof source.beforeSendEnabled === "boolean"
+      ? { beforeSendEnabled: source.beforeSendEnabled }
+      : {}),
+    ...(isRevenueCurrency(source.revenueReportCurrency)
+      ? { revenueReportCurrency: source.revenueReportCurrency }
+      : {}),
+    plugins: sitePlugins(source),
   };
 }

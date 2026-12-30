@@ -2,7 +2,6 @@ import {
   and,
   compileD1Query,
   type CompiledQuery,
-  createD1DatabaseClient,
   eq,
   filter,
   join,
@@ -20,6 +19,7 @@ import {
   type EdgeSessionClaims,
   requireSession,
 } from "@/lib/edge/auth/session-auth";
+import { createAccessDatabaseClient } from "@/lib/edge/runtime/d1-overload";
 import { memoizeRequestRead } from "@/lib/edge/runtime/request-read-cache";
 import type { Env } from "@/lib/edge/types";
 function normalizeFilterValue(value: string | null): string | undefined {
@@ -42,7 +42,7 @@ type SiteRow = SiteAccessRecord;
 const isDemoBuild = import.meta.env.VITE_DEMO_MODE === "1";
 
 function database(env: Pick<Env, "DB">) {
-  return createD1DatabaseClient(env.DB);
+  return createAccessDatabaseClient(env.DB);
 }
 
 /** All callers compile a LIMIT 1 query. Unlike D1 first(), all() retains
@@ -208,50 +208,46 @@ export async function resolvePrivateTeamForSession(
   return scope ?? notFound("Team not found", undefined, request);
 }
 
-/** Shared team ACL for already authenticated identities. Empty member scopes
- * are intentionally preserved; each caller applies its existing semantics. */
-export async function readTeamAccessForIdentity(
-  request: Request,
+type TeamAccessIdentity = Pick<EdgeSessionClaims, "userId" | "systemRole">;
+
+type TeamAccess = { id: string; allowedSiteIds?: string[] };
+
+async function readTeamAccess(
   env: Env,
   teamId: string,
-  identity: Pick<EdgeSessionClaims, "userId" | "systemRole">,
-): Promise<{ id: string; allowedSiteIds?: string[] } | null> {
-  return memoizeRequestRead(
-    request,
-    JSON.stringify(["auth:team", identity.userId, identity.systemRole, teamId]),
-    async () => {
-      if (identity.systemRole === "admin") {
-        const teams = scan(schema.teams);
-        const matchingTeams = filter(
-          teams,
-          eq(teams.columns.id, param(teamId)),
-        );
-        const team = await readAccessRow(
-          env,
-          compileD1Query(
-            limit(project(matchingTeams, { id: matchingTeams.columns.id }), 1),
-            { tag: "auth.teams.first" },
-          ),
-        );
-        return team?.id ? { id: team.id } : null;
-      }
+  identity: TeamAccessIdentity,
+): Promise<TeamAccess | null> {
+  const teams = scan(schema.teams);
+  if (identity.systemRole === "admin") {
+    const matchingTeams = filter(teams, eq(teams.columns.id, param(teamId)));
+    const team = await readAccessRow(
+      env,
+      compileD1Query(
+        limit(project(matchingTeams, { id: matchingTeams.columns.id }), 1),
+        { tag: "auth.teams.first" },
+      ),
+    );
+    return team?.id ? { id: team.id } : null;
+  }
 
-      const teams = scan(schema.teams);
-      const members = scan(schema.team_members);
-      const teamMembers = join(
-        teams,
-        members,
-        and(
-          eq(teams.columns.id, members.columns.team_id),
-          eq(members.columns.user_id, param(identity.userId)),
-        ),
-        "left",
-      );
-      const matchingTeams = filter(
-        teamMembers,
-        eq(teamMembers.columns.left_id, param(teamId)),
-      );
-      const teamQuery = limit(
+  const members = scan(schema.team_members);
+  const teamMembers = join(
+    teams,
+    members,
+    and(
+      eq(teams.columns.id, members.columns.team_id),
+      eq(members.columns.user_id, param(identity.userId)),
+    ),
+    "left",
+  );
+  const matchingTeams = filter(
+    teamMembers,
+    eq(teamMembers.columns.left_id, param(teamId)),
+  );
+  const row = await readAccessRow(
+    env,
+    compileD1Query(
+      limit(
         project(matchingTeams, {
           id: matchingTeams.columns.left_id,
           ownerUserId: matchingTeams.columns.left_owner_user_id,
@@ -259,22 +255,35 @@ export async function readTeamAccessForIdentity(
           siteIdsJson: matchingTeams.columns.right_site_ids_json,
         }),
         1,
-      );
-      const teamRow = await readAccessRow(
-        env,
-        compileD1Query(teamQuery, { tag: "auth.teams.first" }),
-      );
-      if (!teamRow || teamRow.id === null) return null;
-      const team = { ...teamRow, id: teamRow.id };
-      if (team.ownerUserId === identity.userId) return { id: team.id };
-      if (team.role === "owner" || team.role === "admin")
-        return { id: team.id };
-      if (!team.role) return null;
-      return {
-        id: team.id,
-        allowedSiteIds: parseMemberSiteIdsJson(team.siteIdsJson),
-      };
-    },
+      ),
+      { tag: "auth.teams.first" },
+    ),
+  );
+  if (!row || row.id === null) return null;
+  if (row.ownerUserId === identity.userId) return { id: row.id };
+  if (!row.role) return null;
+  return {
+    id: row.id,
+    ...(row.role === "owner" || row.role === "admin"
+      ? {}
+      : {
+          allowedSiteIds: parseMemberSiteIdsJson(row.siteIdsJson),
+        }),
+  };
+}
+
+/** Shared team ACL for already authenticated identities. Empty member scopes
+ * are intentionally preserved; each caller applies its existing semantics. */
+export async function readTeamAccessForIdentity(
+  request: Request,
+  env: Env,
+  teamId: string,
+  identity: TeamAccessIdentity,
+): Promise<TeamAccess | null> {
+  return memoizeRequestRead(
+    request,
+    JSON.stringify(["auth:team", identity.userId, identity.systemRole, teamId]),
+    () => readTeamAccess(env, teamId, identity),
   );
 }
 

@@ -1,21 +1,14 @@
-import type {
-  DashboardConfig,
-  DataSource,
-} from "@/lib/custom-dashboards/contract/config";
-import { addCard } from "@/lib/custom-dashboards/editor/draft";
+import type { DataSource } from "@/lib/custom-dashboards/contract/config";
+import type { DashboardConfigV2 } from "@/lib/custom-dashboards/contract/config-v2";
 import {
-  type DashboardTemplate,
-  findTemplate,
-  instantiateTemplate,
-  type TemplateCard,
-} from "@/lib/custom-dashboards/templates";
+  DASHBOARD_PRESETS,
+  type DashboardPreset,
+  type DashboardPresetSources,
+  instantiateDashboardPreset,
+} from "@/lib/custom-dashboards/presets/dashboards";
+import type { Locale } from "@/lib/i18n/config";
+import { localizedPresetNames } from "@/lib/i18n/generated/dashboard-presets";
 
-/**
- * The public demo seeds one dashboard per built-in template, plus a
- * conversion dashboard for the features templates cannot preset (goals,
- * funnels, fixed binding filters, text). Content stays in English like the
- * rest of the demo data.
- */
 export const DEMO_TEAM_ID = "demo-team-001";
 const CORPORATE = "demo-site-001";
 const STORE = "demo-site-002";
@@ -23,201 +16,89 @@ const NEWS = "demo-site-003";
 
 const site = (siteId: string): DataSource => ({ type: "site", siteId });
 
-const TITLES: Readonly<Record<string, string>> = {
-  viewsPerVisitor: "Views per visitor",
-  mobileShare: "Mobile visitor share",
-  eventParticipation: "Event participation",
-  signupToPurchase: "Signup to purchase",
-  mobileSignups: "Mobile signups",
-  allSites: "All three sites",
-  note: "How to read this",
-};
-
-const goal = (
-  definitionId: string,
-  goalId: string,
-  trend: "area" | "sparkline",
-  extra: Partial<TemplateCard> = {},
-): TemplateCard => ({
-  visualization: "metric",
-  size: "cube",
-  options: { trend },
-  slots: {
-    value: {
-      definitionId,
-      shape: "scalar",
-      semanticParams: { basis: "sessions" },
-      sources: ["primary"],
-      sourceParams: { goalId },
-    },
-  },
-  ...extra,
-});
-
-const funnel = (funnelId: string): TemplateCard => ({
-  visualization: "funnel",
-  size: "bigCube",
-  slots: {
-    steps: {
-      definitionId: "funnel.steps",
-      shape: "ordered-steps",
-      sources: ["primary"],
-      sourceParams: { funnelId },
-    },
-  },
-});
-
-const CONVERSIONS: DashboardTemplate = {
+// These particular goal, event and funnel keys exist only on the Demo site.
+const CONVERSIONS: DashboardPreset = {
   id: "demo-conversions",
-  version: 1,
-  sourceSlots: ["primary"],
-  defaultRange: "30d",
+  version: 2,
+  range: "30d",
+  slots: [{ id: "primary", accepts: ["site"] }],
   cards: [
-    goal("goal.conversion-rate", "demo-goal-signup", "area"),
-    goal("goal.converted", "demo-goal-signup", "sparkline"),
-    goal("goal.conversion-rate", "demo-goal-purchase", "area"),
-    goal("goal.converted", "demo-goal-purchase", "sparkline"),
     {
-      visualization: "metric",
-      size: "cube",
-      titleKey: "signupToPurchase",
-      options: { trend: "off" },
-      slots: {
-        value: {
-          definitionId: "calculated",
-          shape: "scalar",
-          sources: ["primary"],
-          semanticParams: {
-            operands: {
-              A: {
-                definitionId: "goal.converted",
-                goalId: "demo-goal-purchase",
-                semanticParams: { basis: "sessions" },
-              },
-              B: {
-                definitionId: "goal.converted",
-                goalId: "demo-goal-signup",
-                semanticParams: { basis: "sessions" },
-              },
-            },
-            formula: "A / B",
-            format: { kind: "percent", decimals: 1 },
-            polarity: "higher-better",
-          },
-        },
-      },
-    },
-    // A fixed binding filter that ignores the dashboard filter.
-    goal("goal.converted", "demo-goal-signup", "sparkline", {
-      titleKey: "mobileSignups",
-      slots: {
-        value: {
-          definitionId: "goal.converted",
-          shape: "scalar",
-          semanticParams: { basis: "sessions" },
-          sources: ["primary"],
-          sourceParams: { goalId: "demo-goal-signup" },
-          context: {
-            filterMode: "independent",
-            filterDsl: 'client.deviceType eq "mobile"',
-          },
-        },
-      },
-    }),
-    funnel("demo-funnel-signup"),
-    funnel("demo-funnel-checkout"),
-    {
-      visualization: "time-series",
-      size: "bigCube",
-      options: { style: "area" },
-      slots: {
-        series: {
-          definitionId: "goal.conversion-rate",
-          shape: "time-series",
-          semanticParams: { basis: "sessions" },
-          sources: ["primary"],
-          sourceParams: { goalId: "demo-goal-signup" },
-        },
-      },
+      preset: "goal-rate",
+      titleKey: "signupRate",
+      answers: { goal: "demo-goal-signup" },
     },
     {
-      visualization: "ranking",
-      size: "fat",
-      slots: {
-        items: {
-          definitionId: "event.count",
-          shape: "category-series",
-          semanticParams: { dimension: "event.name" },
-          sources: ["primary"],
-        },
-      },
+      preset: "goal-rate",
+      titleKey: "purchaseRate",
+      answers: { goal: "demo-goal-purchase" },
     },
     {
-      visualization: "time-series",
-      size: "fat",
-      options: { style: "bar" },
-      slots: {
-        series: {
-          definitionId: "event.count",
-          shape: "time-series",
-          sources: ["primary"],
-        },
-      },
+      preset: "goal-target",
+      titleKey: "purchaseTarget",
+      answers: { goal: "demo-goal-purchase", target: 0.3 },
     },
     {
-      visualization: "text",
-      size: "fat",
-      titleKey: "note",
-      options: {
-        text: "Conversion rates use sessions as the basis. Click any bar or row to filter the whole dashboard; the mobile signups card keeps its own fixed filter.",
-      },
-      slots: {},
+      preset: "conversion-funnel",
+      titleKey: "checkoutWindow",
+      answers: { funnel: "demo-funnel-checkout" },
+    },
+    {
+      preset: "event-trend",
+      titleKey: "ctaClicks",
+      answers: { event: "custom:cta_click" },
+    },
+    {
+      preset: "event-trend",
+      titleKey: "demoRequests",
+      answers: { event: "custom:demo_request" },
+    },
+    { preset: "event-kpi", answers: { metric: "event.visitors" } },
+    { preset: "event-participation" },
+    { preset: "events-over-time" },
+    { preset: "top-events" },
+    { preset: "entry-exit-pages", answers: { dimension: "page.entry" } },
+    {
+      preset: "device-share",
+      titleKey: "siteDevices",
+      answers: { metric: "traffic.visitors" },
+    },
+    {
+      preset: "channel-share",
+      titleKey: "siteChannels",
+      answers: { metric: "traffic.sessions" },
     },
   ],
 };
 
 function fromTemplate(
+  locale: Locale,
   id: string,
-  sources: Readonly<Record<string, DataSource>>,
-  template: DashboardTemplate | undefined = findTemplate(id),
-): DashboardConfig {
-  const config = template
-    ? instantiateTemplate(template, sources, TITLES)
-    : null;
-  if (!config) throw new Error(`demo template ${id} is incomplete`);
-  return config;
-}
-
-/** Site comparison plus a row summing every site through one "sites" source. */
-function comparisonConfig(): DashboardConfig {
-  let config = fromTemplate("site-comparison", {
-    primary: site(STORE),
-    secondary: site(CORPORATE),
+  sources: DashboardPresetSources,
+): DashboardConfigV2 {
+  const template =
+    id === CONVERSIONS.id
+      ? CONVERSIONS
+      : DASHBOARD_PRESETS.find((p) => p.id === id);
+  if (!template) throw new Error("Missing demo preset " + id);
+  let index = 0;
+  const result = instantiateDashboardPreset(template, sources, {
+    ...localizedPresetNames[locale],
+    source: (source) =>
+      source.type === "site"
+        ? ({
+            [STORE]: "E-Commerce Store",
+            [CORPORATE]: "Corporate Website",
+            [NEWS]: "News Portal",
+          }[source.siteId] ?? source.siteId)
+        : "XEOOS Team",
+    cardId: (preset) => preset + "-" + ++index,
   });
-  const all: DataSource = { type: "sites", siteIds: [CORPORATE, STORE, NEWS] };
-  const extra = fromTemplate(
-    "demo-sites",
-    { primary: all },
-    {
-      id: "demo-sites",
-      version: 1,
-      sourceSlots: ["primary"],
-      cards: (
-        ["traffic.visitors", "traffic.views", "traffic.sessions"] as const
-      ).map((definitionId, index) => ({
-        visualization: "metric",
-        size: "fat",
-        titleKey: index === 0 ? "allSites" : undefined,
-        options: { trend: "area" },
-        slots: {
-          value: { definitionId, shape: "scalar", sources: ["primary"] },
-        },
-      })),
-    },
-  );
-  for (const [index, card] of extra.cards.entries())
-    config = addCard(config, card, extra.layout.items[index]?.size);
-  return config;
+  if (!result.ok)
+    throw new Error(
+      "Invalid demo preset " + id + " " + JSON.stringify(result.issues),
+    );
+  return result.config;
 }
 
 export interface DemoShowcaseDashboard {
@@ -228,15 +109,19 @@ export interface DemoShowcaseDashboard {
   readonly description: string;
   /** Another member owns it: the demo user may view, copy and delete only. */
   readonly sharedBy?: { readonly userId: string; readonly name: string };
-  readonly config: DashboardConfig;
+  readonly config: DashboardConfigV2;
 }
 
-export function demoShowcaseDashboards(): DemoShowcaseDashboard[] {
+export function demoShowcaseDashboards(
+  locale: Locale = "en",
+): DemoShowcaseDashboard[] {
+  const build = (id: string, sources: DashboardPresetSources) =>
+    fromTemplate(locale, id, sources);
   const personal = (
     id: string,
     name: string,
     description: string,
-    config: DashboardConfig,
+    config: DashboardConfigV2,
   ): DemoShowcaseDashboard => ({
     id,
     teamId: null,
@@ -250,41 +135,64 @@ export function demoShowcaseDashboards(): DemoShowcaseDashboard[] {
       "00000000-0000-4000-8000-00000000d001",
       "Website overview",
       "Corporate Website at a glance",
-      fromTemplate("traffic-overview", { primary: site(CORPORATE) }),
+      build("traffic-overview", { primary: site(CORPORATE) }),
     ),
     personal(
       "00000000-0000-4000-8000-00000000d003",
       "Conversions",
       "Goals, funnels and the events behind them",
-      fromTemplate(
-        "demo-conversions",
-        { primary: site(CORPORATE) },
-        CONVERSIONS,
-      ),
+      build("demo-conversions", { primary: site(CORPORATE) }),
     ),
     personal(
       "00000000-0000-4000-8000-00000000d004",
       "Store vs. corporate site",
-      "Two sites side by side, plus all sites combined",
-      comparisonConfig(),
+      "Two sites side by side",
+      build("site-comparison", {
+        primary: site(STORE),
+        secondary: site(CORPORATE),
+      }),
     ),
     personal(
       "00000000-0000-4000-8000-00000000d005",
       "Web Vitals",
       "E-Commerce Store page experience",
-      fromTemplate("web-vitals", { primary: site(STORE) }),
+      build("web-vitals", { primary: site(STORE) }),
     ),
     personal(
       "00000000-0000-4000-8000-00000000d006",
       "Engagement",
       "",
-      fromTemplate("engagement", { primary: site(CORPORATE) }),
+      build("engagement", { primary: site(CORPORATE) }),
     ),
     personal(
       "00000000-0000-4000-8000-00000000d007",
       "Newsroom content",
       "What News Portal readers open and leave from",
-      fromTemplate("content", { primary: site(NEWS) }),
+      build("content", { primary: site(NEWS) }),
+    ),
+    personal(
+      "00000000-0000-4000-8000-00000000d010",
+      "Newsroom readers by place",
+      "Where News Portal readers live and which languages they read in",
+      build("geography", { primary: site(NEWS) }),
+    ),
+    personal(
+      "00000000-0000-4000-8000-00000000d011",
+      "Store today",
+      "E-Commerce Store visitors right now and what brought them today",
+      build("today", { primary: site(STORE) }),
+    ),
+    personal(
+      "00000000-0000-4000-8000-00000000d012",
+      "Traffic trends",
+      "Three months of News Portal traffic and weekly patterns",
+      build("trends", { primary: site(NEWS) }),
+    ),
+    personal(
+      "00000000-0000-4000-8000-00000000d013",
+      "Event activity",
+      "Store events, participation and traffic",
+      build("events", { primary: site(STORE) }),
     ),
     {
       id: "00000000-0000-4000-8000-00000000d002",
@@ -292,7 +200,7 @@ export function demoShowcaseDashboards(): DemoShowcaseDashboard[] {
       visibility: "team",
       name: "Team overview",
       description: "Every team site combined",
-      config: fromTemplate("team-overview", {
+      config: build("team-overview", {
         team: { type: "team", teamId: DEMO_TEAM_ID },
       }),
     },
@@ -303,7 +211,7 @@ export function demoShowcaseDashboards(): DemoShowcaseDashboard[] {
       name: "Store acquisition",
       description: "Where E-Commerce Store visitors come from",
       sharedBy: { userId: "demo-user-002", name: "Mia Chen" },
-      config: fromTemplate("acquisition", { primary: site(STORE) }),
+      config: build("acquisition", { primary: site(STORE) }),
     },
     {
       id: "00000000-0000-4000-8000-00000000d009",
@@ -311,7 +219,7 @@ export function demoShowcaseDashboards(): DemoShowcaseDashboard[] {
       visibility: "private",
       name: "Audience & devices",
       description: "",
-      config: fromTemplate("audience", { primary: site(CORPORATE) }),
+      config: build("audience", { primary: site(CORPORATE) }),
     },
   ];
 }

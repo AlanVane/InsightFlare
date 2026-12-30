@@ -1,3 +1,4 @@
+import { PluginSettingsError } from "@insightflare/sdk-config/plugin-settings";
 import {
   afterEach,
   beforeAll,
@@ -22,10 +23,11 @@ import {
   type EdgeSessionClaims,
   requireSession,
 } from "@/lib/edge/auth/session-auth";
+import type * as SettingsStoreModule from "@/lib/edge/sites/settings-store";
 import {
   deleteSiteScriptSettings,
   readSiteScriptSettings,
-  readSiteTrackingConfig,
+  readSiteTrackingConfigDirect,
   upsertSiteScriptSettings,
   upsertSiteTrackingConfig,
 } from "@/lib/edge/sites/settings-store";
@@ -34,7 +36,10 @@ import { privateAdminRoutes } from "@/lib/hono/routes/private/admin";
 import { privateSessionRoutes } from "@/lib/hono/routes/private/session";
 import { publicSessionRoutes } from "@/lib/hono/routes/public/session";
 import { deriveSecret, SECRET_PURPOSES } from "@/lib/secrets";
-import { DEFAULT_SITE_SCRIPT_SETTINGS } from "@/lib/site-settings";
+import {
+  DEFAULT_SITE_SCRIPT_SETTINGS,
+  DEFAULT_SITE_SETTINGS,
+} from "@/lib/site-settings";
 const deriveMockBytes = vi.hoisted(
   () =>
     (password: Uint8Array, nonce: Uint8Array, length: number): Uint8Array => {
@@ -61,9 +66,10 @@ vi.mock("@/lib/edge/auth/session-auth", async (importOriginal) => ({
   ...(await importOriginal<typeof SessionAuthModule>()),
   requireSession: vi.fn(),
 }));
-vi.mock("@/lib/edge/sites/settings-store", () => ({
+vi.mock("@/lib/edge/sites/settings-store", async (importOriginal) => ({
+  ...(await importOriginal<typeof SettingsStoreModule>()),
   deleteSiteScriptSettings: vi.fn(),
-  readSiteTrackingConfig: vi.fn(),
+  readSiteTrackingConfigDirect: vi.fn(),
   readSiteScriptSettings: vi.fn(),
   upsertSiteTrackingConfig: vi.fn(),
   upsertSiteScriptSettings: vi.fn(),
@@ -108,7 +114,7 @@ type ActualSessionAuth = {
 const requireSessionMock = vi.mocked(requireSession);
 const readSiteScriptSettingsMock = vi.mocked(readSiteScriptSettings);
 const upsertSiteScriptSettingsMock = vi.mocked(upsertSiteScriptSettings);
-const readSiteTrackingConfigMock = vi.mocked(readSiteTrackingConfig);
+const readSiteTrackingConfigMock = vi.mocked(readSiteTrackingConfigDirect);
 const upsertSiteTrackingConfigMock = vi.mocked(upsertSiteTrackingConfig);
 const deleteSiteScriptSettingsMock = vi.mocked(deleteSiteScriptSettings);
 const adminSession: EdgeSessionClaims = {
@@ -2260,8 +2266,10 @@ describe("private admin edge handler", () => {
     it("deletes teams and cascades site data cleanup", async () => {
       setSession(adminSession);
       deleteSiteScriptSettingsMock.mockResolvedValue(undefined);
-      // Legacy-table inspection, 13 site-data deletions, then the team row.
-      const deleteStatements = Array.from({ length: 15 }, () => statement());
+      // Two stream fences, legacy-table inspection, 14 site-data deletions,
+      // then the team row.
+      const fences = [statement(), statement()];
+      const deleteStatements = Array.from({ length: 16 }, () => statement());
       const { env } = createEnv([
         statement({ first: userRow() }),
         statement({
@@ -2275,6 +2283,7 @@ describe("private admin edge handler", () => {
           },
         }),
         statement({ all: [{ id: "site-1" }, { id: "site-2" }] }),
+        ...fences,
         ...deleteStatements,
       ]);
 
@@ -2289,17 +2298,22 @@ describe("private admin edge handler", () => {
         ok: true,
         data: { teamId: "team-1", removed: true },
       });
-      expect(deleteStatements[1].bind).toHaveBeenCalledWith("site-1", "site-2");
-      expect(deleteStatements[8].bind).toHaveBeenCalledWith("site-1", "site-2");
-      expect(deleteStatements[10].bind).toHaveBeenCalledWith(
+      expect(fences[1].bind).toHaveBeenCalledWith(
+        Number.MAX_SAFE_INTEGER,
         "site-1",
         "site-2",
       );
-      expect(deleteStatements[13].bind).toHaveBeenCalledWith(
+      expect(deleteStatements[1].bind).toHaveBeenCalledWith("site-1", "site-2");
+      expect(deleteStatements[8].bind).toHaveBeenCalledWith("site-1", "site-2");
+      expect(deleteStatements[11].bind).toHaveBeenCalledWith(
+        "site-1",
+        "site-2",
+      );
+      expect(deleteStatements[14].bind).toHaveBeenCalledWith(
         "site:site-1",
         "site:site-2",
       );
-      expect(deleteStatements[14].bind).toHaveBeenCalledWith("team-1");
+      expect(deleteStatements[15].bind).toHaveBeenCalledWith("team-1");
       expect(deleteSiteScriptSettingsMock).toHaveBeenCalledWith(env, "site-1");
       expect(deleteSiteScriptSettingsMock).toHaveBeenCalledWith(env, "site-2");
     });
@@ -2524,7 +2538,10 @@ describe("private admin edge handler", () => {
         "00000000-0000-4000-8000-000000000301",
         {
           siteDomain: "docs.example.test",
-          settings: DEFAULT_SITE_SCRIPT_SETTINGS,
+          settings: {
+            ...DEFAULT_SITE_SCRIPT_SETTINGS,
+            beforeSendEnabled: false,
+          },
         },
       );
     });
@@ -2808,8 +2825,9 @@ describe("private admin edge handler", () => {
     it("removes sites and ignores best-effort settings cleanup failures", async () => {
       setSession(adminSession);
       deleteSiteScriptSettingsMock.mockRejectedValue(new Error("kv down"));
-      // Legacy-table inspection plus 14 site deletions.
-      const deleteStatements = Array.from({ length: 15 }, () => statement());
+      // Two stream fences, legacy-table inspection, then 15 site deletions.
+      const fences = [statement(), statement()];
+      const deleteStatements = Array.from({ length: 16 }, () => statement());
       const { env } = createEnv([
         statement({ first: userRow() }),
         statement({
@@ -2822,6 +2840,7 @@ describe("private admin edge handler", () => {
             publicSlug: null,
           },
         }),
+        ...fences,
         ...deleteStatements,
       ]);
 
@@ -2837,9 +2856,9 @@ describe("private admin edge handler", () => {
         data: { siteId: "site-1", teamId: "team-1", removed: true },
       });
       expect(deleteStatements[2].bind).toHaveBeenCalledWith("site-1");
-      expect(deleteStatements[11].bind).toHaveBeenCalledWith("site-1");
       expect(deleteStatements[12].bind).toHaveBeenCalledWith("site-1");
-      expect(deleteStatements[14].bind).toHaveBeenCalledWith("site-1");
+      expect(deleteStatements[13].bind).toHaveBeenCalledWith("site-1");
+      expect(deleteStatements[15].bind).toHaveBeenCalledWith("site-1");
       expect(deleteSiteScriptSettingsMock).toHaveBeenCalledWith(env, "site-1");
     });
   });
@@ -2913,11 +2932,11 @@ describe("private admin edge handler", () => {
         jsonInit({ teamId: "team-1", userId: "member-1" }),
       );
 
+      setSession(adminSession);
       const missingUser = await dispatch(
         "/api/private/admin/members",
         createEnv([
-          statement({ first: actor }),
-          statement({ first: { id: "team-1", ownerUserId: "user-1" } }),
+          statement({ first: userRow() }),
           statement({ first: { id: "team-1", ownerUserId: "user-1" } }),
           statement({ first: null }),
         ]).env,
@@ -2957,7 +2976,7 @@ describe("private admin edge handler", () => {
     });
 
     it("adds members by identifier with requested non-owner roles", async () => {
-      setSession(userSession);
+      setSession(adminSession);
       const member = userRow({
         id: "member-1",
         username: "member",
@@ -2967,8 +2986,7 @@ describe("private admin edge handler", () => {
       });
       const upsertMember = statement();
       const { env } = createEnv([
-        statement({ first: userRow({ id: "user-1", system_role: "user" }) }),
-        statement({ first: { id: "team-1", ownerUserId: "user-1" } }),
+        statement({ first: userRow() }),
         statement({ first: { id: "team-1", ownerUserId: "user-1" } }),
         statement({ first: member }),
         statement({ first: null }),
@@ -3004,6 +3022,95 @@ describe("private admin edge handler", () => {
         "admin",
         "[]",
       );
+    });
+
+    it("blocks non-admin team owners from directly adding other users or probing existence", async () => {
+      setSession(userSession);
+      const ownerActor = userRow({
+        id: "user-1",
+        username: "alice",
+        email: "alice@example.test",
+        system_role: "user",
+      });
+
+      const payloads = [
+        { teamId: "team-1", identifier: "bob", role: "member" },
+        { teamId: "team-1", email: "bob-canary@example.test", role: "member" },
+        { teamId: "team-1", userId: "user-bob", role: "member" },
+        { teamId: "team-1", identifier: "does-not-exist", role: "member" },
+      ];
+
+      for (const payload of payloads) {
+        const { env, prepare } = createEnv([
+          statement({ first: ownerActor }),
+          statement({ first: { id: "team-1", ownerUserId: "user-1" } }),
+          statement({ first: { id: "team-1", ownerUserId: "user-1" } }),
+        ]);
+
+        const response = await dispatch(
+          "/api/private/admin/members",
+          env,
+          jsonInit(payload),
+        );
+        const text = await response.text();
+
+        expect(response.status).toBe(403);
+        expect(JSON.parse(text)).toMatchObject({
+          ok: false,
+          error: {
+            message:
+              "Only system admins can directly add members; use team invites instead",
+          },
+        });
+        expect(text).not.toContain("bob-canary@example.test");
+        expect(text).not.toContain("User not found");
+        // Only actor lookup, team lookup, and canManageTeam owner lookup should run — no cross-user lookup or insert.
+        expect(prepare).toHaveBeenCalledTimes(3);
+      }
+    });
+
+    it("allows non-admin team owners to re-ensure their own owner row without a cross-user lookup", async () => {
+      setSession(userSession);
+      const ownerActor = userRow({
+        id: "user-1",
+        username: "alice",
+        email: "alice@example.test",
+        name: "Alice",
+        system_role: "user",
+      });
+      const upsertOwner = statement();
+      const { env, prepare } = createEnv([
+        statement({ first: ownerActor }),
+        statement({ first: { id: "team-1", ownerUserId: "user-1" } }),
+        statement({ first: { id: "team-1", ownerUserId: "user-1" } }),
+        upsertOwner,
+      ]);
+
+      const response = await dispatch(
+        "/api/private/admin/members",
+        env,
+        jsonInit({ teamId: "team-1", userId: "user-1" }),
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        ok: true,
+        data: {
+          teamId: "team-1",
+          userId: "user-1",
+          role: "owner",
+          username: "alice",
+          email: "alice@example.test",
+          name: "Alice",
+        },
+      });
+      expect(upsertOwner.bind).toHaveBeenCalledWith(
+        "team-1",
+        "user-1",
+        "owner",
+        "owner",
+      );
+      expect(prepare).toHaveBeenCalledTimes(4);
     });
 
     it("upserts owner membership when adding the team owner", async () => {
@@ -3344,6 +3451,50 @@ describe("private admin edge handler", () => {
   });
 
   describe("site config and script snippet routes", () => {
+    it("checks plugin writes before saving and excludes projects without a domain", async () => {
+      setSession(adminSession);
+      const makeEnv = (domain: string) =>
+        createEnv([
+          statement({ first: userRow() }),
+          statement({ first: { team_id: "team-1" } }),
+          statement({ first: { domain } }),
+        ]).env;
+      const post = (env: Env, config: unknown) =>
+        dispatch(
+          "/api/private/admin/site-config",
+          env,
+          jsonInit({ siteId: "site-1", config }),
+        );
+      const plugins = { spa: { enabled: false } };
+      // Sent by a settings page that was open before an upgrade.
+      for (const outdated of [
+        { trackerFeatures: { spa: false } },
+        { autoTrackOutboundLinks: true },
+        { performanceSampleRate: 10 },
+        { ignoreDoNotTrack: false },
+      ]) {
+        const response = await post(makeEnv("site.example.test"), outdated);
+        expect(response.status).toBe(422);
+        expect(await response.json()).toMatchObject({
+          error: expect.stringContaining("Reload this page"),
+        });
+      }
+      expect((await post(makeEnv(""), { plugins })).status).toBe(422);
+      expect(upsertSiteTrackingConfigMock).not.toHaveBeenCalled();
+      const env = makeEnv("site.example.test");
+      expect((await post(env, { plugins })).status).toBe(200);
+      expect(upsertSiteTrackingConfigMock).toHaveBeenCalledWith(env, "site-1", {
+        siteDomain: "site.example.test",
+        settings: { plugins },
+      });
+      upsertSiteTrackingConfigMock.mockRejectedValueOnce(
+        new PluginSettingsError("spa", "invalid settings"),
+      );
+      expect(
+        (await post(makeEnv("site.example.test"), { plugins })).status,
+      ).toBe(422);
+    });
+
     it("loads default script settings for readable sites", async () => {
       setSession(userSession);
       readSiteTrackingConfigMock.mockResolvedValue(null);
@@ -3489,7 +3640,7 @@ describe("private admin edge handler", () => {
 
     it("saves site config after confirming site ownership and domain", async () => {
       setSession(userSession);
-      const saved = { ...DEFAULT_SITE_SCRIPT_SETTINGS, trackHash: false };
+      const saved = { ...DEFAULT_SITE_SETTINGS, trackHash: false };
       upsertSiteTrackingConfigMock.mockResolvedValue({
         siteId: "site-1",
         siteDomain: "site.example.test",

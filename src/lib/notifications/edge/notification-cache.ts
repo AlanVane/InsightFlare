@@ -1,13 +1,12 @@
+import {
+  REPORT_SUMMARY_TIME_MS,
+  type ReportSummaryTime,
+} from "@/lib/edge/ai/report-summary";
 import type { queryOverviewAggregate } from "@/lib/edge/analytics/providers/d1/internal/overview";
 import type { NotificationEmailConfig } from "@/lib/notifications/email-config";
+import type { NotificationPlaces } from "@/lib/notifications/links";
 
-import type {
-  MetricValueResult,
-  NotificationMetric,
-  NotificationMetricWindow,
-  NotificationReportType,
-  ReportData,
-} from "./report-data";
+import type { NotificationReportType, ReportData } from "./report-data";
 
 export type NotificationOverviewLoaderResult = Awaited<
   ReturnType<typeof queryOverviewAggregate>
@@ -16,6 +15,7 @@ export type NotificationOverviewLoaderResult = Awaited<
 export interface NotificationSiteInfo {
   name: string;
   domain: string;
+  teamId: string;
 }
 
 /**
@@ -26,11 +26,14 @@ export interface NotificationInvocationCache {
   sites: Map<string, Promise<NotificationSiteInfo | null>>;
   overviews: Map<string, Promise<NotificationOverviewLoaderResult>>;
   reports: Map<string, Promise<ReportData | null>>;
-  metrics: Map<string, Promise<MetricValueResult>>;
-  previousMetrics: Map<string, Promise<MetricValueResult>>;
+  /** Unfiltered event counts of a window, by event name id. */
+  eventCounts: Map<string, Promise<Map<number, number>>>;
+  eventTotals: Map<string, Promise<number>>;
   cumulativeMetrics: Map<string, Promise<number>>;
   lastSeenAt: Map<string, Promise<number | null>>;
   emailConfig: Promise<NotificationEmailConfig> | null;
+  places: Map<string, Promise<NotificationPlaces>>;
+  reportSummaryTime: ReportSummaryTime;
 }
 
 export function createNotificationInvocationCache(): NotificationInvocationCache {
@@ -38,11 +41,13 @@ export function createNotificationInvocationCache(): NotificationInvocationCache
     sites: new Map(),
     overviews: new Map(),
     reports: new Map(),
-    metrics: new Map(),
-    previousMetrics: new Map(),
+    eventCounts: new Map(),
+    eventTotals: new Map(),
     cumulativeMetrics: new Map(),
     lastSeenAt: new Map(),
     emailConfig: null,
+    places: new Map(),
+    reportSummaryTime: { leftMs: REPORT_SUMMARY_TIME_MS },
   };
 }
 
@@ -70,15 +75,6 @@ export function notificationCacheKey(parts: readonly unknown[]): string {
     })
     .join("|");
 }
-
-export type NotificationMetricCacheKey = readonly [
-  string,
-  NotificationMetric,
-  NotificationMetricWindow,
-  number,
-  number,
-  string,
-];
 
 export type NotificationReportCacheKey = readonly [
   string,

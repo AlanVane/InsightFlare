@@ -1,5 +1,5 @@
 import { useCallback, useMemo } from "react";
-import { queryOptions, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 
 import {
   dashboardComparisonLabel,
@@ -14,27 +14,18 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { parentGeoLocationValue } from "@/lib/analytics/geo-location";
 import {
   GEO_PAGE_POINT_LIMIT,
-  geoPageStatsLimit,
+  geoAnalyticsQueryOptions,
   resolveGeoPageRequest,
-  shouldUseGeoLiveBaseline,
 } from "@/lib/dashboard/client/data/geo";
-import {
-  fetchOverviewGeoDimensionTab,
-  fetchOverviewGeoPoints,
-  type OverviewGeoTabRows,
-} from "@/lib/dashboard/client/data/index";
-import type { PrivateReadTransport } from "@/lib/dashboard/client/data/types";
+import { type OverviewGeoTabRows } from "@/lib/dashboard/client/data/index";
 import {
   pushUrlWithoutNavigation,
   useLiveSearchParams,
 } from "@/lib/dashboard/client/history";
 import { type DeferredPrivateReads } from "@/lib/dashboard/client/request";
-import type { DashboardComparisonQuery } from "@/lib/dashboard/comparison-query";
 import { filterQueryKey } from "@/lib/dashboard/filter-query-key";
 import { serializeDashboardSearchParams } from "@/lib/dashboard/filter-state";
-import type { TimeWindow } from "@/lib/dashboard/query-state";
 import dynamic from "@/lib/dynamic";
-import type { FilterDocument } from "@/lib/filter-contract";
 import { resolveCountryLabel } from "@/lib/i18n/code-labels";
 import type { Locale } from "@/lib/i18n/config";
 import type { AppMessages } from "@/lib/i18n/messages";
@@ -77,127 +68,17 @@ interface GeoClientPageProps {
   siteId: string;
   deferredReads?: DeferredPrivateReads | null;
   realtimeAuthorizationScope?: string;
+  allowSubCountryDrilldown?: boolean;
 }
 // World Bank, World, GDP per capita (current US$), most recent value for 2024.
 
-export function geoAnalyticsQueryOptions(input: {
-  siteId: string;
-  window: TimeWindow;
-  filters: FilterDocument;
-  comparisonQuery: DashboardComparisonQuery | null;
-  locationValue: string | null;
-  transport?: PrivateReadTransport;
-  enabled?: boolean;
-  realtime?: boolean;
-}) {
-  const {
-    siteId,
-    window,
-    filters,
-    comparisonQuery,
-    locationValue,
-    transport,
-    enabled: queryReady = true,
-    realtime = false,
-  } = input;
-  const {
-    location: activeLocation,
-    filters: requestFilters,
-    statsTab,
-    comparison: comparisonRequest,
-  } = resolveGeoPageRequest(filters, comparisonQuery, locationValue);
-  const locationKey = activeLocation?.canonical ?? "";
-  const requestFiltersKey = filterQueryKey(requestFilters);
-  const comparisonFiltersKey = comparisonRequest
-    ? filterQueryKey(comparisonRequest.filters)
-    : "none";
-  const baseKey = [
-    siteId,
-    window.from,
-    window.to,
-    window.interval,
-    window.timeZone,
-    locationKey,
-    requestFiltersKey,
-  ];
-  const liveBaseline = shouldUseGeoLiveBaseline(
-    siteId,
-    window,
-    filters,
-    comparisonQuery,
-    locationValue,
-    realtime,
-  );
-  const points = queryOptions({
-    queryKey: [
-      "dashboard",
-      "geo-points",
-      ...baseKey,
-      ...(liveBaseline ? ["live-cut"] : []),
-    ],
-    queryFn: async ({ signal }) => ({
-      siteId,
-      locationKey,
-      value: await fetchOverviewGeoPoints(siteId, window, requestFilters, {
-        limit: GEO_PAGE_POINT_LIMIT,
-        applyGeoFilter: Boolean(activeLocation),
-        liveGeoCut: liveBaseline,
-        signal,
-        ...(transport ? { transport } : {}),
-      }),
-    }),
-    placeholderData: (previous) =>
-      previous?.siteId === siteId && previous.locationKey === locationKey
-        ? previous
-        : undefined,
-    enabled: queryReady,
-  });
-  const stats = queryOptions({
-    queryKey: [
-      "dashboard",
-      "geo-stats",
-      ...baseKey,
-      statsTab,
-      comparisonRequest?.mode ?? "none",
-      comparisonRequest?.window.from ?? "none",
-      comparisonRequest?.window.to ?? "none",
-      comparisonRequest?.window.interval ?? "none",
-      comparisonRequest?.window.timeZone ?? "none",
-      comparisonFiltersKey,
-    ],
-    queryFn: async ({ signal }) => ({
-      siteId,
-      locationKey,
-      value: await fetchOverviewGeoDimensionTab(
-        siteId,
-        window,
-        statsTab,
-        requestFilters,
-        {
-          limit: geoPageStatsLimit(statsTab),
-          comparison: comparisonRequest,
-          comparisonMetric: "views",
-          comparisonSortBy: "current",
-          signal,
-          ...(transport ? { transport } : {}),
-        },
-      ),
-    }),
-    placeholderData: (previous) =>
-      previous?.siteId === siteId && previous.locationKey === locationKey
-        ? previous
-        : undefined,
-    enabled: queryReady && !liveBaseline,
-  });
-
-  return { points, stats, liveBaseline };
-}
 export function GeoClientPage({
   locale,
   messages,
   siteId,
   deferredReads,
   realtimeAuthorizationScope,
+  allowSubCountryDrilldown = true,
 }: GeoClientPageProps) {
   const isMobile = useIsMobile();
   const { window, filters, queryReady } = useDashboardQuery();
@@ -208,8 +89,11 @@ export function GeoClientPage({
   const geoInvestigationMessages = geoMessages.investigation;
   const locationValue = searchParams.get("location");
   const { location: activeLocation } = useMemo(
-    () => resolveGeoPageRequest(filters, comparisonQuery, locationValue),
-    [filters, comparisonQuery, locationValue],
+    () =>
+      resolveGeoPageRequest(filters, comparisonQuery, locationValue, {
+        allowSubCountryDrilldown,
+      }),
+    [allowSubCountryDrilldown, filters, comparisonQuery, locationValue],
   );
   const locationKey = activeLocation?.canonical ?? "";
   const options = geoAnalyticsQueryOptions({
@@ -221,6 +105,7 @@ export function GeoClientPage({
     transport,
     enabled: queryReady,
     realtime: Boolean(realtimeAuthorizationScope),
+    allowSubCountryDrilldown,
   });
   const pointsQuery = useQuery(options.points);
   const fallbackStats =
@@ -344,8 +229,9 @@ export function GeoClientPage({
   );
 
   const statsEntries = useMemo<GeoStatsEntry[]>(() => {
-    const fallbackRows: GeoDimensionCount[] =
-      activeLocation?.level === "country"
+    const fallbackRows: GeoDimensionCount[] = !allowSubCountryDrilldown
+      ? []
+      : activeLocation?.level === "country"
         ? geoPointsData.regionCounts
         : geoPointsData.cityCounts;
     const fallbackMap = new globalThis.Map(
@@ -412,6 +298,7 @@ export function GeoClientPage({
       .filter((row): row is GeoStatsEntry => Boolean(row))
       .filter((row) => row.key.length > 0 && row.label.length > 0);
   }, [
+    allowSubCountryDrilldown,
     geoDirectoryEntries,
     geoPointsData.cityCounts,
     geoPointsData.countryCounts,
@@ -540,10 +427,10 @@ export function GeoClientPage({
   );
   const handleSelectEntry = useMemo(
     () =>
-      statsEntries.length > 0
+      allowSubCountryDrilldown && statsEntries.length > 0
         ? (key: string) => updateLocation(key)
         : undefined,
-    [statsEntries.length, updateLocation],
+    [allowSubCountryDrilldown, statsEntries.length, updateLocation],
   );
 
   const statsPanel = (
@@ -576,7 +463,7 @@ export function GeoClientPage({
         viewsLabel={messages.common.views}
         visitorsLabel={messages.common.visitors}
         sessionsLabel={messages.common.sessions}
-        onSelectLocation={updateLocation}
+        onSelectLocation={allowSubCountryDrilldown ? updateLocation : undefined}
       />
 
       <div className="pointer-events-none absolute inset-x-0 top-0 h-40 bg-gradient-to-b from-background via-background/60 to-transparent" />
@@ -603,7 +490,7 @@ export function GeoClientPage({
           delta?.countryViews.reduce((n, row) => n + row[1], 0) ?? 0
         }
       >
-        <div className="relative h-[min(68svh,calc(100svh-10.5rem))] min-h-[19rem] overflow-hidden">
+        <div className="relative h-[min(68svh,calc(100svh-13rem))] min-h-[19rem] overflow-hidden">
           {mapViewport}
         </div>
 

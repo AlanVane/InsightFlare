@@ -120,7 +120,7 @@ CREATE TABLE configs (
   created_at INTEGER NOT NULL DEFAULT (unixepoch())
 );
 
-CREATE TABLE dashboards (
+CREATE TABLE "dashboards" (
   id TEXT PRIMARY KEY,
   owner_user_id TEXT NOT NULL,
   team_id TEXT,
@@ -135,7 +135,7 @@ CREATE TABLE dashboards (
   -- Cards with bindings plus defaults and layout. The application contract
   -- for config_version validates it.
   config_json TEXT NOT NULL
-    CHECK (length(config_json) <= 262144),
+    CHECK (length(CAST(config_json AS BLOB)) <= 1048576),
   config_version INTEGER NOT NULL DEFAULT 1
     CHECK (config_version >= 1),
   -- Optimistic concurrency token incremented on every write.
@@ -299,7 +299,7 @@ CREATE TABLE event_property_value_catalog (
     REFERENCES event_property_definitions(site_pk, event_name_id, path_id, value_type)
 ) WITHOUT ROWID;
 
-CREATE TABLE events (
+CREATE TABLE "events" (
   event_pk INTEGER PRIMARY KEY,
   site_pk INTEGER NOT NULL REFERENCES site_identities(site_pk) CHECK (site_pk > 0),
   event_id TEXT NOT NULL CHECK (length(event_id) BETWEEN 1 AND 128),
@@ -322,9 +322,9 @@ CREATE TABLE events (
   UNIQUE (site_pk, event_id),
   FOREIGN KEY (name_owner_scope, event_name_id) REFERENCES event_names(owner_scope, id),
   CHECK (visit_id IS NULL OR (session_id IS NULL AND visitor_id IS NULL AND user_id IS NULL)),
-  -- System facts always carry typed business keys so the partial UNIQUE
+  -- Purchases and refunds keep their typed business keys so the partial UNIQUE
   -- indexes below can never be bypassed by NULL keys.
-  CHECK (event_name_id >= 0
+  CHECK (event_name_id NOT IN (-1, -2)
     OR (event_name_id = -1 AND json_type(properties_json, '$.orderId') IS 'text'
       AND json_type(properties_json, '$.amountMinor') IS 'integer'
       AND json_type(properties_json, '$.currency') IS 'text')
@@ -340,6 +340,7 @@ CREATE INDEX idx_events_direct_visitor_time ON events(site_pk, visitor_id, occur
 CREATE INDEX idx_events_purchase_currency ON events(site_pk, json_extract(properties_json, '$.currency'), occurred_at, purchase_amount_minor_gen) WHERE event_name_id = -1;
 CREATE UNIQUE INDEX idx_events_purchase_order ON events(site_pk, json_extract(properties_json, '$.orderId')) WHERE event_name_id = -1;
 CREATE UNIQUE INDEX idx_events_refund_id ON events(site_pk, json_extract(properties_json, '$.refundId')) WHERE event_name_id = -2;
+CREATE INDEX idx_events_refund_order ON events(site_pk, json_extract(properties_json, '$.orderId')) WHERE event_name_id = -2;
 CREATE INDEX idx_events_site_name_time ON events(site_pk, event_name_id, occurred_at);
 CREATE INDEX idx_events_site_time ON events(site_pk, occurred_at);
 CREATE INDEX idx_events_site_visit_time ON events(site_pk, visit_id, occurred_at) WHERE visit_id IS NOT NULL;
@@ -552,6 +553,25 @@ CREATE TABLE oauth_limits (
 
 CREATE INDEX oauth_limits_expiry ON oauth_limits(expires_at);
 
+CREATE TABLE revenue_conflicts (
+  id INTEGER PRIMARY KEY,
+  site_pk INTEGER NOT NULL REFERENCES site_identities(site_pk) CHECK (site_pk > 0),
+  event_name_id INTEGER NOT NULL CHECK (event_name_id IN (-1, -2)),
+  order_id TEXT NOT NULL,
+  -- Empty for purchases.
+  refund_id TEXT NOT NULL,
+  currency TEXT NOT NULL,
+  amount_minor INTEGER NOT NULL,
+  occurred_at INTEGER NOT NULL,
+  -- The purchase or refund it was rejected for; NULL if it was another event.
+  recorded_event_id TEXT,
+  -- Set once a manager ignores it.
+  dismissed_at INTEGER,
+  UNIQUE (site_pk, order_id, event_name_id, refund_id, currency, amount_minor)
+);
+
+CREATE INDEX idx_revenue_conflicts_time ON revenue_conflicts(site_pk, occurred_at);
+
 CREATE TABLE saved_filters (
   id TEXT PRIMARY KEY,
   site_id TEXT NOT NULL,
@@ -648,6 +668,82 @@ CREATE TABLE site_identities (
   site_pk INTEGER PRIMARY KEY,
   site_id TEXT NOT NULL UNIQUE
 );
+
+CREATE TABLE site_insight_changes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  insight_id TEXT NOT NULL REFERENCES site_insights(id) ON DELETE CASCADE,
+  site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  day INTEGER NOT NULL,
+  -- 0 for days that were analyzed afterwards.
+  notifiable INTEGER NOT NULL CHECK (notifiable IN (0, 1)),
+  data_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(data_json)),
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX idx_site_insight_changes_insight
+  ON site_insight_changes(insight_id, id);
+CREATE INDEX idx_site_insight_changes_site
+  ON site_insight_changes(site_id, id);
+
+CREATE TABLE site_insight_days (
+  site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+  -- Days since 1970-01-01 on the calendar of the time zone.
+  day INTEGER NOT NULL CHECK (day >= 0),
+  time_zone TEXT NOT NULL,
+  data_json TEXT NOT NULL CHECK (json_valid(data_json)),
+  -- By goal ID and with the fingerprint of the condition that was counted.
+  goals_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(goals_json)),
+  schema_version INTEGER NOT NULL,
+  PRIMARY KEY (site_id, day)
+);
+
+CREATE TABLE site_insight_settings (
+  site_id TEXT PRIMARY KEY NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+  enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+  time_zone TEXT NOT NULL,
+  -- Half hours after midnight in the time zone at which the site is analyzed.
+  run_slot INTEGER NOT NULL CHECK (run_slot BETWEEN 0 AND 47),
+  -- Work asked for by a person that does not wait for the slot.
+  pending TEXT CHECK (pending IN ('history', 'run')),
+  -- First day with data. Days are counted like in site_insight_days.
+  first_day INTEGER,
+  -- Last day that was analyzed. No day is analyzed twice.
+  last_day INTEGER,
+  last_run_at INTEGER,
+  -- Set while the last attempt has failed.
+  failed_at INTEGER,
+  -- Levels that became normal and scale the days before them.
+  levels_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(levels_json)),
+  updated_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  updated_at INTEGER NOT NULL,
+  decisions INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE site_insights (
+  id TEXT PRIMARY KEY NOT NULL,
+  site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+  family TEXT NOT NULL,
+  direction TEXT NOT NULL CHECK (direction IN ('up', 'down')),
+  status TEXT NOT NULL CHECK (status IN ('open', 'recovered', 'level', 'trend')),
+  important INTEGER NOT NULL DEFAULT 0 CHECK (important IN (0, 1)),
+  start_day INTEGER NOT NULL,
+  -- Last day on which the change was seen.
+  last_day INTEGER NOT NULL,
+  time_zone TEXT NOT NULL,
+  data_json TEXT NOT NULL CHECK (json_valid(data_json)),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  handling TEXT
+  CHECK (handling IN ('ignored', 'normal')),
+  handled_by_user_id TEXT
+  REFERENCES users(id) ON DELETE SET NULL,
+  handled_at INTEGER,
+  handled_peak REAL
+);
+
+CREATE INDEX idx_site_insights_site_day
+  ON site_insights(site_id, last_day DESC, id DESC);
 
 CREATE TABLE sites (
   id TEXT PRIMARY KEY,
@@ -812,6 +908,12 @@ CREATE TABLE visits (
   site_pk INTEGER NOT NULL REFERENCES site_identities(site_pk)
 );
 
+CREATE INDEX idx_visits_active_last_activity
+  ON visits(last_activity_at)
+  WHERE status IN ('open', 'hidden_pending');
+CREATE INDEX idx_visits_active_site_pk_started_at
+  ON visits(site_pk, started_at, status)
+  WHERE status IN ('open', 'hidden_pending');
 CREATE INDEX idx_visits_created_at_site_pk_performance
   ON visits(created_at, site_pk, started_at, visit_id);
 CREATE INDEX idx_visits_open_last_activity
@@ -843,7 +945,7 @@ CREATE TABLE widgets (
 
 CREATE INDEX idx_widgets_site_type ON widgets(site_id, type);
 
-INSERT INTO event_names (id, site_pk, name, created_at) VALUES (-2, NULL, '@refund', 0), (-1, NULL, '@purchase', 0);
+INSERT INTO event_names (id, site_pk, name, created_at) VALUES (-130, NULL, '#engagement', 0), (-129, NULL, '#ui_interaction', 0), (-128, NULL, '#anchor_navigation', 0), (-127, NULL, '#file_select', 0), (-126, NULL, '#network_change', 0), (-125, NULL, '#print', 0), (-124, NULL, '#form_field', 0), (-123, NULL, '#share', 0), (-122, NULL, '#contact_click', 0), (-121, NULL, '#internal_click', 0), (-118, NULL, '#pwa_launch', 0), (-117, NULL, '#pwa_install', 0), (-116, NULL, '#pwa_install_prompt', 0), (-115, NULL, '#site_search', 0), (-114, NULL, '#media_error', 0), (-113, NULL, '#media_end', 0), (-112, NULL, '#media_progress', 0), (-111, NULL, '#media_pause', 0), (-110, NULL, '#media_start', 0), (-109, NULL, '#webmcp_call', 0), (-108, NULL, '#copy', 0), (-107, NULL, '#form_submit', 0), (-106, NULL, '#form_start', 0), (-105, NULL, '#element_impression', 0), (-104, NULL, '#element_click', 0), (-103, NULL, '#file_download', 0), (-102, NULL, '#404', 0), (-100, NULL, '#outbound_click', 0), (-2, NULL, '@refund', 0), (-1, NULL, '@purchase', 0);
 
 INSERT INTO "scheduled_task_schedule_state" ("task_key", "enabled", "next_run_at", "last_run_at", "claim_token", "claim_expires_at", "last_error", "schedule_json", "schedule_anchor_at") VALUES ('background_upgrade', 1, 0, NULL, NULL, NULL, NULL, '{}', unixepoch());
 
@@ -919,4 +1021,12 @@ INSERT INTO d1_migrations (name) VALUES
   ('0059_event_m3_foundation.sql'),
   ('0060_mcp_site_onboarding.sql'),
   ('0061_oauth_dynamic_authorization.sql'),
-  ('0062_project_model.sql');
+  ('0062_project_model.sql'),
+  ('0063_tracker_observation_events.sql'),
+  ('0064_refund_order_index.sql'),
+  ('0065_visit_active_partial_indexes.sql'),
+  ('0066_revenue_conflicts.sql'),
+  ('0067_site_insight_days.sql'),
+  ('0068_site_insights.sql'),
+  ('0069_site_insight_handling.sql'),
+  ('0070_expand_dashboard_config_limit.sql');

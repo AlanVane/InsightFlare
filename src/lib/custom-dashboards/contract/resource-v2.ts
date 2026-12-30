@@ -1,0 +1,143 @@
+import { z } from "zod";
+
+import { AnalyticsTimeRangeInputDtoSchema } from "@/lib/api-v1/contract/dto/analytics";
+import { parseBindingFilter } from "@/lib/custom-dashboards/query/effective-filters";
+import { FILTER_DSL_MAX_LENGTH } from "@/lib/filter-contract/filter-dsl";
+
+import { dashboardDefaultsSchema } from "./config";
+import {
+  dashboardConfigInputSchema,
+  type DashboardConfigV2,
+  dashboardConfigV2Schema,
+} from "./config-v2";
+import {
+  dashboardCreateFields,
+  type DashboardDetail,
+  dashboardUpdateFields,
+} from "./resource";
+
+export const createCanvasDashboardMetadataSchema = z
+  .strictObject(dashboardCreateFields)
+  .refine((input) => input.teamId !== null || input.visibility === "private", {
+    message: "personal dashboards are private",
+    path: ["visibility"],
+  });
+export const createCanvasDashboardInputSchema =
+  createCanvasDashboardMetadataSchema.safeExtend({
+    config: dashboardConfigInputSchema,
+  });
+export const updateCanvasDashboardInputSchema = z.strictObject({
+  ...dashboardUpdateFields,
+  config: dashboardConfigInputSchema.optional(),
+});
+
+export type CanvasDashboardDetail = Omit<
+  DashboardDetail,
+  "config" | "configVersion"
+> & {
+  config: DashboardConfigV2;
+  configVersion: 2;
+  storedConfigVersion: 1 | 2;
+};
+export type DashboardTransportDetail = DashboardDetail | CanvasDashboardDetail;
+
+export const canvasReferenceSelectionSchema = z
+  .strictObject({
+    mode: z.enum(["same", "previous"]),
+    filterDsl: dashboardDefaultsSchema.shape.filterDsl.unwrap().optional(),
+  })
+  .refine(
+    (reference) =>
+      reference.mode === "previous" || Boolean(reference.filterDsl?.trim()),
+    { message: "a same-window reference needs a filter", path: ["filterDsl"] },
+  );
+export type CanvasReferenceSelection = z.output<
+  typeof canvasReferenceSelectionSchema
+>;
+
+/** Parse using the same registered private-dashboard audience as current
+ * filters. Provider authority separately checks permissions for both reads. */
+export function parseCanvasCardReference(
+  reference: CanvasReferenceSelection | undefined,
+) {
+  if (!reference) return undefined;
+  if (reference.filterDsl === undefined) return { mode: reference.mode };
+  const filters = parseBindingFilter(reference.filterDsl);
+  if (!filters || (reference.mode === "same" && !filters.root)) return null;
+  return { mode: reference.mode, filters };
+}
+
+const canvasSelection = {
+  timeRange: AnalyticsTimeRangeInputDtoSchema.optional(),
+  interval: z.enum(["minute", "hour", "day", "week", "month"]).optional(),
+  filterDsl: dashboardDefaultsSchema.shape.filterDsl.unwrap().optional(),
+  scopePreference: dashboardDefaultsSchema.shape.scopePreference
+    .unwrap()
+    .optional(),
+  comparison: z.enum(["off", "previous"]).optional(),
+  reference: canvasReferenceSelectionSchema.optional(),
+};
+export const canvasCardSelectionSchema = z.strictObject(canvasSelection);
+export const previewCanvasCardSchema = z.strictObject({
+  ...canvasSelection,
+  config: dashboardConfigV2Schema,
+});
+
+export function parseCanvasCardSelection(search: URLSearchParams) {
+  const names = [
+    "timeRange",
+    "interval",
+    "filterDsl",
+    "scopePreference",
+    "comparison",
+    "reference",
+  ] as const;
+  if (names.some((name) => search.getAll(name).length > 1)) return null;
+  const encodedTime = search.get("timeRange");
+  const encodedReference = search.get("reference");
+  let timeRange: unknown;
+  let reference: unknown;
+  try {
+    if (encodedTime !== null) {
+      if (encodedTime.length > 2048) return null;
+      timeRange = JSON.parse(encodedTime);
+    }
+    if (encodedReference !== null) {
+      // A legal DSL UTF-16 code unit needs at most six JSON characters.
+      if (encodedReference.length > 6 * FILTER_DSL_MAX_LENGTH + 128)
+        return null;
+      reference = JSON.parse(encodedReference);
+    }
+  } catch {
+    return null;
+  }
+  const result = canvasCardSelectionSchema.safeParse({
+    timeRange,
+    interval: search.get("interval") ?? undefined,
+    reference,
+    filterDsl: search.get("filterDsl") ?? undefined,
+    scopePreference: search.get("scopePreference") ?? undefined,
+    comparison: search.get("comparison") ?? undefined,
+  });
+  return result.success ? result.data : null;
+}
+
+export function applyCanvasCardSelection<
+  T extends Pick<DashboardConfigV2, "defaults">,
+>(
+  config: T,
+  selection: z.output<typeof canvasCardSelectionSchema>,
+): Omit<T, "defaults"> & Pick<DashboardConfigV2, "defaults"> {
+  return {
+    ...config,
+    defaults: {
+      ...config.defaults,
+      filterDsl: selection.filterDsl ?? config.defaults.filterDsl,
+      scopePreference:
+        selection.scopePreference ?? config.defaults.scopePreference,
+      comparison: selection.comparison
+        ? { mode: selection.comparison }
+        : config.defaults.comparison,
+    },
+  };
+}

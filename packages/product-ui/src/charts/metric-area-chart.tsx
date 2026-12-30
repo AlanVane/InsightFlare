@@ -4,8 +4,25 @@ import {
   ChartTooltip,
   ChartTooltipIndicator,
 } from "@insightflare/ui/chart";
-import { Area, AreaChart, type TooltipProps, YAxis } from "recharts";
+import {
+  Area,
+  AreaChart,
+  Bar,
+  BarChart,
+  CartesianGrid,
+  type TooltipProps,
+  XAxis,
+  YAxis,
+} from "recharts";
 
+import {
+  CHART_FLUSH_MARGIN,
+  CHART_GRID,
+  CHART_MIN_TICK_GAP,
+  CHART_TICK,
+  CHART_Y_AXIS_WIDTH,
+} from "./chart-chrome";
+import { intlLocale } from "./chart-format";
 import { createChartTooltipDateFormatter } from "./chart-time";
 import type { ChartLocale as Locale, DashboardInterval } from "./types";
 import {
@@ -19,7 +36,8 @@ export interface MetricAreaPoint {
 }
 
 export interface MetricAreaChartProps {
-  points: ReadonlyArray<MetricAreaPoint>;
+  /** Null leaves a gap: nothing is known, which is not zero. */
+  points: ReadonlyArray<{ timestampMs: number; value: number | null }>;
   color: string;
   locale: Locale;
   timeZone: string;
@@ -27,7 +45,7 @@ export interface MetricAreaChartProps {
   label: string;
   formatValue: (value: number) => string;
   animationKey: string;
-  comparisonPoints?: ReadonlyArray<MetricAreaPoint>;
+  comparisonPoints?: MetricAreaChartProps["points"];
   comparisonColor?: string;
   comparisonLabel?: string;
   /**
@@ -39,6 +57,10 @@ export interface MetricAreaChartProps {
   edgeFade?: boolean;
   /** "step" draws the realtime page's square, per-bucket steps. */
   curve?: "linear" | "step";
+  /** Bars are used for the compact live-online history in metric tiles. */
+  mark?: "area" | "bar";
+  /** Time and value axes with a grid, for an enlarged tile. Default off. */
+  showAxes?: boolean;
 }
 
 function MetricAreaTooltip({
@@ -63,10 +85,11 @@ function MetricAreaTooltip({
 
   const point = payload[0]?.payload as {
     timestampMs?: number;
-    value?: number;
+    value?: number | null;
     comparisonValue?: number | null;
   } | null;
   const timestamp = Number(point?.timestampMs ?? label ?? 0);
+  if (point?.value === null) return null;
   const value = Number(point?.value ?? 0);
   const comparisonValue = point?.comparisonValue;
 
@@ -116,6 +139,8 @@ export const MetricAreaChart = memo(function MetricAreaChart({
   valueDomain = "zero",
   edgeFade = true,
   curve = "linear",
+  mark = "area",
+  showAxes = false,
 }: MetricAreaChartProps) {
   const gradientId = useId().replace(/:/g, "");
   const { containerRef, isVisible, hasMeasuredVisibility } =
@@ -135,10 +160,13 @@ export const MetricAreaChart = memo(function MetricAreaChart({
     const normalized = points.map((point, index) => ({
       index,
       timestampMs: Number.isFinite(point.timestampMs) ? point.timestampMs : 0,
-      value: Number.isFinite(point.value) ? Math.max(0, point.value) : 0,
+      value:
+        point.value === null || Number.isFinite(point.value) ? point.value : 0,
     }));
 
-    if (normalized.length >= 2) return normalized;
+    // A line needs two points. A second bar would be a second value.
+    if (normalized.length >= 2 || (mark === "bar" && normalized.length === 1))
+      return normalized;
     if (normalized.length === 1) {
       const first = normalized[0] ?? { index: 0, value: 0, timestampMs: 0 };
       return [
@@ -154,35 +182,116 @@ export const MetricAreaChart = memo(function MetricAreaChart({
       { index: 0, value: 0, timestampMs: 0 },
       { index: 1, value: 0, timestampMs: 1 },
     ];
-  }, [points]);
+  }, [mark, points]);
   const chartDataWithComparison = useMemo(() => {
     if (!comparisonPoints) return chartData;
 
     return chartData.map((point, index) => ({
       ...point,
       comparisonValue: Number.isFinite(comparisonPoints[index]?.value)
-        ? Math.max(0, comparisonPoints[index]?.value ?? 0)
+        ? (comparisonPoints[index]?.value ?? 0)
         : null,
     }));
   }, [chartData, comparisonPoints]);
-  const fittedDomain = useMemo((): [number, number] => {
+  const { min, max } = useMemo(() => {
     const values = chartDataWithComparison.flatMap((point) => {
       const comparison = (point as { comparisonValue?: number | null })
         .comparisonValue;
-      return typeof comparison === "number"
-        ? [point.value, comparison]
-        : [point.value];
+      return [point.value, comparison].filter(
+        (value) => typeof value === "number",
+      );
     });
-    const min = Math.min(...values);
-    const max = Math.max(...values);
+    if (values.length === 0) return { min: 0, max: 0 };
+    return { min: Math.min(...values), max: Math.max(...values) };
+  }, [chartDataWithComparison]);
+  const fittedDomain = useMemo((): [number, number] => {
     // At least a quarter of the peak as range: small wobbles stay small,
     // and flat series sit mid-chart instead of on an edge.
-    const span = Math.max(max - min, Math.abs(max) * 0.25) || 1;
+    const span =
+      Math.max(max - min, Math.max(Math.abs(min), Math.abs(max)) * 0.25) || 1;
     // Any range added beyond the data is split evenly above and below, so a
     // near-flat line runs through the middle of the tile, not along its foot.
     const slack = (span - (max - min)) / 2;
-    return [Math.max(0, min - slack - span * 0.25), max + slack + span * 0.15];
-  }, [chartDataWithComparison]);
+    const floor = min - slack - span * 0.25;
+    // Room below a series that never goes negative stops at zero.
+    return [min < 0 ? floor : Math.max(0, floor), max + slack + span * 0.15];
+  }, [min, max]);
+  // A "zero" area with values below zero keeps zero inside its range, so the
+  // fill still runs from the zero line.
+  const signedZeroAxis =
+    valueDomain === "zero" && min < 0 ? (
+      <YAxis hide domain={[min, Math.max(0, max)]} />
+    ) : null;
+  // A fitted series wholly below zero fills from the bottom, not from the top.
+  const baseValue =
+    valueDomain === "data" && chartData.every((point) => (point.value ?? 0) < 0)
+      ? ("dataMin" as const)
+      : undefined;
+  const tickDate = useMemo(
+    () =>
+      new Intl.DateTimeFormat(
+        intlLocale(locale),
+        interval === "minute" || interval === "hour"
+          ? { hour: "2-digit", minute: "2-digit", timeZone }
+          : { month: "short", day: "numeric", timeZone },
+      ),
+    [locale, interval, timeZone],
+  );
+  // An array, not a fragment: Recharts 2 does not look inside one.
+  const axes = showAxes
+    ? [
+        <CartesianGrid key="grid" {...CHART_GRID} />,
+        <XAxis
+          key="x"
+          dataKey="timestampMs"
+          tick={CHART_TICK}
+          tickLine={false}
+          axisLine={false}
+          minTickGap={CHART_MIN_TICK_GAP}
+          tickFormatter={(value: number) => tickDate.format(value)}
+        />,
+        <YAxis
+          key="y"
+          width={CHART_Y_AXIS_WIDTH}
+          tick={CHART_TICK}
+          tickLine={false}
+          axisLine={false}
+          tickFormatter={formatValue}
+          domain={[Math.min(0, min), "auto"]}
+        />,
+      ]
+    : null;
+  const margin = showAxes
+    ? { top: 8, right: 24, bottom: 0, left: 8 }
+    : CHART_FLUSH_MARGIN;
+  // Between two gaps there is no line to see, only a point.
+  /** Between two gaps there is no line to see, so such values are points. */
+  const pointsAlone = (
+    data: readonly { value?: number | null; comparisonValue?: number | null }[],
+    key: "value" | "comparisonValue",
+    fill: string,
+  ) => {
+    const isAlone = (index: number) =>
+      typeof data[index]?.[key] === "number" &&
+      typeof data[index - 1]?.[key] !== "number" &&
+      typeof data[index + 1]?.[key] !== "number";
+    return data.some((_, index) => isAlone(index))
+      ? ({
+          cx,
+          cy,
+          index = 0,
+        }: {
+          cx?: number;
+          cy?: number;
+          index?: number;
+        }) =>
+          isAlone(index) ? (
+            <circle key={index} cx={cx} cy={cy} r={2} fill={fill} />
+          ) : (
+            <g key={index} />
+          )
+      : false;
+  };
   const areaChartSwitchKey = useMemo(() => {
     const firstTimestamp = chartData[0]?.timestampMs ?? 0;
     const lastTimestamp = chartData[chartData.length - 1]?.timestampMs ?? 0;
@@ -205,66 +314,104 @@ export const MetricAreaChart = memo(function MetricAreaChart({
           className="h-full w-full aspect-auto"
           config={chartConfig}
         >
-          <AreaChart
-            data={chartDataWithComparison}
-            margin={{ top: 12, right: 0, left: 0, bottom: 0 }}
-          >
-            <defs>
-              <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={color} stopOpacity={0.36} />
-                <stop offset="100%" stopColor={color} stopOpacity={0.04} />
-              </linearGradient>
-            </defs>
-            {valueDomain === "data" ? (
-              <YAxis hide domain={fittedDomain} />
-            ) : null}
-            <ChartTooltip
-              cursor={false}
-              allowEscapeViewBox={{ x: false, y: true }}
-              wrapperStyle={{ zIndex: 20 }}
-              content={
-                <MetricAreaTooltip
-                  labelText={label}
-                  comparisonLabel={comparisonLabel}
-                  dateFormatter={dateFormatter}
-                  formatValue={formatValue}
-                  color={color}
-                  comparisonColor={comparisonColor}
-                />
-              }
-            />
-            <Area
-              type={curve}
-              dataKey="value"
-              name={label}
-              stroke={color}
-              fill={`url(#${gradientId})`}
-              strokeWidth={1.5}
-              dot={false}
-              activeDot={{ r: 2, stroke: color, fill: color }}
-              isAnimationActive={isAreaAnimationActive}
-              animationDuration={isAreaAnimationActive ? 280 : 0}
-            />
-            {comparisonPoints ? (
-              <Area
-                type={curve}
-                dataKey="comparisonValue"
-                name={comparisonLabel}
-                stroke={comparisonColor}
-                fill="none"
-                strokeWidth={1.5}
-                dot={false}
-                connectNulls
-                activeDot={{
-                  r: 2,
-                  stroke: comparisonColor,
-                  fill: comparisonColor,
-                }}
+          {mark === "bar" ? (
+            <BarChart
+              data={chartDataWithComparison}
+              margin={showAxes ? margin : { ...margin, left: 6, right: 6 }}
+              barCategoryGap="18%"
+            >
+              {axes ?? signedZeroAxis}
+              <ChartTooltip
+                cursor={false}
+                allowEscapeViewBox={{ x: false, y: true }}
+                wrapperStyle={{ zIndex: 20 }}
+                content={
+                  <MetricAreaTooltip
+                    labelText={label}
+                    comparisonLabel={comparisonLabel}
+                    dateFormatter={dateFormatter}
+                    formatValue={formatValue}
+                    color={color}
+                    comparisonColor={comparisonColor}
+                  />
+                }
+              />
+              <Bar
+                dataKey="value"
+                name={label}
+                fill={color}
+                maxBarSize={16}
+                radius={[1, 1, 0, 0]}
                 isAnimationActive={isAreaAnimationActive}
                 animationDuration={isAreaAnimationActive ? 280 : 0}
               />
-            ) : null}
-          </AreaChart>
+            </BarChart>
+          ) : (
+            <AreaChart data={chartDataWithComparison} margin={margin}>
+              <defs>
+                <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor={color} stopOpacity={0.36} />
+                  <stop offset="100%" stopColor={color} stopOpacity={0.04} />
+                </linearGradient>
+              </defs>
+              {axes ??
+                (valueDomain === "data" ? (
+                  <YAxis hide domain={fittedDomain} />
+                ) : (
+                  signedZeroAxis
+                ))}
+              <ChartTooltip
+                cursor={false}
+                allowEscapeViewBox={{ x: false, y: true }}
+                wrapperStyle={{ zIndex: 20 }}
+                content={
+                  <MetricAreaTooltip
+                    labelText={label}
+                    comparisonLabel={comparisonLabel}
+                    dateFormatter={dateFormatter}
+                    formatValue={formatValue}
+                    color={color}
+                    comparisonColor={comparisonColor}
+                  />
+                }
+              />
+              <Area
+                type={curve}
+                dataKey="value"
+                name={label}
+                stroke={color}
+                fill={`url(#${gradientId})`}
+                baseValue={baseValue}
+                strokeWidth={1.5}
+                dot={pointsAlone(chartData, "value", color)}
+                activeDot={{ r: 2, stroke: color, fill: color }}
+                isAnimationActive={isAreaAnimationActive}
+                animationDuration={isAreaAnimationActive ? 280 : 0}
+              />
+              {comparisonPoints ? (
+                <Area
+                  type={curve}
+                  dataKey="comparisonValue"
+                  name={comparisonLabel}
+                  stroke={comparisonColor}
+                  fill="none"
+                  strokeWidth={1.5}
+                  dot={pointsAlone(
+                    chartDataWithComparison,
+                    "comparisonValue",
+                    comparisonColor,
+                  )}
+                  activeDot={{
+                    r: 2,
+                    stroke: comparisonColor,
+                    fill: comparisonColor,
+                  }}
+                  isAnimationActive={isAreaAnimationActive}
+                  animationDuration={isAreaAnimationActive ? 280 : 0}
+                />
+              ) : null}
+            </AreaChart>
+          )}
         </ChartContainer>
         {edgeFade ? (
           <div className="pointer-events-none absolute inset-y-0 left-0 z-10 w-5 bg-gradient-to-r from-card via-card/80 to-transparent" />

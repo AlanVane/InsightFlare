@@ -1,3 +1,5 @@
+import { keepPreviousData, queryOptions } from "@tanstack/react-query";
+
 import { fetchOverviewSourceCardTab } from "@/lib/dashboard/client/data/tabs";
 import type {
   DashboardListRequestOptions,
@@ -11,7 +13,11 @@ import {
   withFilters,
   withPagination,
 } from "@/lib/dashboard/client/utils";
-import { resolveDashboardComparisonQuery } from "@/lib/dashboard/comparison-query";
+import {
+  type DashboardComparisonQuery,
+  resolveDashboardComparisonQuery,
+} from "@/lib/dashboard/comparison-query";
+import { filterQueryKey } from "@/lib/dashboard/filter-query-key";
 import {
   parseFilterDocumentFromSearchParams,
   type TimeWindow,
@@ -21,6 +27,7 @@ import type {
   DimensionData,
   ReferrerChannelTrendData,
   ReferrerRadarData,
+  ReferrerRadarItem,
   ReferrersData,
   ReferrerSummaryData,
 } from "@/lib/dashboard-api/client/edge";
@@ -252,6 +259,54 @@ export const REFERRER_TREND_LIMIT = 5;
 export const REFERRER_RADAR_LIMIT = 24;
 export const REFERRER_TABLE_LIMIT = 100;
 
+/** Starts reads at once, so that they can share a statement. */
+type RunReadBatch = (
+  reads: readonly (() => Promise<unknown>)[],
+) => Promise<unknown>;
+
+/** Reads the reports of each period and the first tab of each table. A table
+ * that compares two periods has a statement of its own, so it cannot join. */
+function startInitialReads({
+  window,
+  search,
+  reports,
+  tables,
+  runBatch,
+}: {
+  window: TimeWindow;
+  search: URLSearchParams;
+  reports: (
+    window: TimeWindow,
+    filters: FilterDocument,
+  ) => readonly (() => Promise<unknown>)[];
+  tables: (
+    filters: FilterDocument,
+    options: DashboardListRequestOptions,
+  ) => readonly (() => Promise<unknown>)[];
+  runBatch: RunReadBatch;
+}): void {
+  const document = parseFilterDocumentFromSearchParams(search);
+  const filters = document.root
+    ? document
+    : attachFilterScopePreference(document, "auto");
+  const comparison = resolveDashboardComparisonQuery(search, window, filters);
+  const tableReads = tables(filters, {
+    sort: "views",
+    direction: "desc",
+    comparison,
+    comparisonMetric: "views",
+    comparisonSortBy: comparison ? "current" : undefined,
+  });
+  void runBatch([
+    ...reports(window, filters),
+    ...(comparison
+      ? reports(comparison.window, comparison.filters)
+      : tableReads),
+  ]);
+  if (comparison)
+    for (const read of tableReads) void read().catch(() => undefined);
+}
+
 /** Only the default domain/channel tabs are read. Links and metadata remain
  * lazy client requests; the reference period is independent for each chart. */
 export function startReferrersInitialReads(
@@ -259,53 +314,39 @@ export function startReferrersInitialReads(
   window: TimeWindow,
   search: URLSearchParams,
   transport: PrivateReadTransport,
+  runBatch: RunReadBatch,
 ): void {
-  const document = parseFilterDocumentFromSearchParams(search);
-  const filters = document.root
-    ? document
-    : attachFilterScopePreference(document, "auto");
-  const comparison = resolveDashboardComparisonQuery(search, window, filters);
-  const ignore = (promise: Promise<unknown>) => {
-    void promise.catch(() => undefined);
-  };
-  const startPeriod = (
-    requestedWindow: TimeWindow,
-    requestedFilters: FilterDocument,
-  ) => {
-    ignore(
-      fetchReferrerSummary(siteId, requestedWindow, requestedFilters, {
-        topN: REFERRER_SUMMARY_TOP_N,
-        transport,
-      }),
-    );
-    ignore(
-      fetchReferrerAndChannelTrend(siteId, requestedWindow, requestedFilters, {
-        limit: REFERRER_TREND_LIMIT,
-        transport,
-      }),
-    );
-    ignore(
-      fetchReferrerRadar(siteId, requestedWindow, requestedFilters, {
-        limit: REFERRER_RADAR_LIMIT,
-        transport,
-      }),
-    );
-  };
-  startPeriod(window, filters);
-  if (comparison) startPeriod(comparison.window, comparison.filters);
-  for (const tab of ["domain", "channel"] as const) {
-    ignore(
-      fetchOverviewSourceCardTab(siteId, window, tab, filters, {
-        limit: REFERRER_TABLE_LIMIT,
-        sort: "views",
-        direction: "desc",
-        comparison,
-        comparisonMetric: "views",
-        comparisonSortBy: comparison ? "current" : undefined,
-        transport,
-      }),
-    );
-  }
+  startInitialReads({
+    window,
+    search,
+    runBatch,
+    reports: (w, f) => [
+      () =>
+        fetchReferrerSummary(siteId, w, f, {
+          topN: REFERRER_SUMMARY_TOP_N,
+          transport,
+        }),
+      () =>
+        fetchReferrerAndChannelTrend(siteId, w, f, {
+          limit: REFERRER_TREND_LIMIT,
+          transport,
+        }),
+      () =>
+        fetchReferrerRadar(siteId, w, f, {
+          limit: REFERRER_RADAR_LIMIT,
+          transport,
+        }),
+    ],
+    tables: (f, options) =>
+      (["domain", "channel"] as const).map(
+        (tab) => () =>
+          fetchOverviewSourceCardTab(siteId, window, tab, f, {
+            ...options,
+            limit: REFERRER_TABLE_LIMIT,
+            transport,
+          }),
+      ),
+  });
 }
 
 export const CAMPAIGN_TABLE_LIMIT = 100;
@@ -317,47 +358,281 @@ export function startCampaignsInitialReads(
   window: TimeWindow,
   search: URLSearchParams,
   transport: PrivateReadTransport,
+  runBatch: RunReadBatch,
 ): void {
-  const document = parseFilterDocumentFromSearchParams(search);
-  const filters = document.root
-    ? document
-    : attachFilterScopePreference(document, "auto");
-  const comparison = resolveDashboardComparisonQuery(search, window, filters);
-  const ignore = (promise: Promise<unknown>) => {
-    void promise.catch(() => undefined);
+  startInitialReads({
+    window,
+    search,
+    runBatch,
+    reports: (w, f) =>
+      (["source", "medium", "campaign", "term", "content"] as const).map(
+        (tab) => () =>
+          fetchUtmTrend(siteId, w, tab, f, {
+            limit: CAMPAIGN_TREND_LIMIT,
+            transport,
+          }),
+      ),
+    tables: (f, options) =>
+      CAMPAIGN_INITIAL_TABS.map(
+        (tab) => () =>
+          fetchUtmDimension(siteId, window, tab, f, {
+            ...options,
+            limit: CAMPAIGN_TABLE_LIMIT,
+            transport,
+          }),
+      ),
+  });
+}
+
+function emptyReferrerTrendSlice(
+  interval: TimeWindow["interval"],
+): BrowserTrendData {
+  return {
+    ok: true,
+    interval,
+    series: [],
+    data: [],
   };
-  for (const tab of [
-    "source",
-    "medium",
-    "campaign",
-    "term",
-    "content",
-  ] as const) {
-    ignore(
-      fetchUtmTrend(siteId, window, tab, filters, {
-        limit: CAMPAIGN_TREND_LIMIT,
-        transport,
-      }),
-    );
-    if (comparison)
-      ignore(
-        fetchUtmTrend(siteId, comparison.window, tab, comparison.filters, {
-          limit: CAMPAIGN_TREND_LIMIT,
-          transport,
+}
+
+function emptyReferrerChannelTrend(interval: TimeWindow["interval"]) {
+  return {
+    ok: true as const,
+    interval,
+    source: emptyReferrerTrendSlice(interval),
+    channel: emptyReferrerTrendSlice(interval),
+  };
+}
+
+function fallbackUnlessAborted<T>(error: unknown, fallback: () => T): T {
+  if (error instanceof Error && error.name === "AbortError") throw error;
+  return fallback();
+}
+
+export function referrerRadarQueryOptions(input: {
+  siteId: string;
+  window: TimeWindow;
+  filters: FilterDocument;
+  comparisonQuery: DashboardComparisonQuery | null;
+  transport?: PrivateReadTransport;
+  enabled?: boolean;
+}) {
+  const {
+    siteId,
+    window: tw,
+    filters,
+    comparisonQuery,
+    transport,
+    enabled: queryReady = true,
+  } = input;
+  const filtersKey = filterQueryKey(filters);
+  const comparisonFiltersKey = comparisonQuery
+    ? filterQueryKey(comparisonQuery.filters)
+    : "none";
+  return queryOptions({
+    queryKey: [
+      "dashboard",
+      "referrer-performance-radar",
+      siteId,
+      tw.from,
+      tw.to,
+      tw.timeZone,
+      filtersKey,
+      comparisonQuery?.mode ?? "none",
+      comparisonQuery?.window.from ?? "none",
+      comparisonQuery?.window.to ?? "none",
+      comparisonQuery?.window.interval ?? "none",
+      comparisonQuery?.window.timeZone ?? "none",
+      comparisonFiltersKey,
+    ],
+    queryFn: async ({ signal }) => {
+      const fetchRadarData = async (
+        requestedWindow: TimeWindow,
+        requestedFilters: FilterDocument,
+      ) => {
+        try {
+          const response = await fetchReferrerRadar(
+            siteId,
+            requestedWindow,
+            requestedFilters,
+            {
+              limit: REFERRER_RADAR_LIMIT,
+              signal,
+              ...(transport ? { transport } : {}),
+            },
+          );
+          return Array.isArray(response.data)
+            ? response.data.slice(0, REFERRER_RADAR_LIMIT)
+            : [];
+        } catch (error) {
+          if (error instanceof Error && error.name === "AbortError")
+            throw error;
+          return [] as ReferrerRadarItem[];
+        }
+      };
+
+      const [current, comparison] = await Promise.all([
+        fetchRadarData(tw, filters),
+        comparisonQuery
+          ? fetchRadarData(comparisonQuery.window, comparisonQuery.filters)
+          : Promise.resolve(null),
+      ]);
+      return { current, comparison };
+    },
+    enabled: queryReady,
+  });
+}
+
+export function referrerTrendQueryOptions(input: {
+  siteId: string;
+  window: TimeWindow;
+  filters: FilterDocument;
+  comparisonQuery: DashboardComparisonQuery | null;
+  transport?: PrivateReadTransport;
+  enabled?: boolean;
+}) {
+  const {
+    siteId,
+    window,
+    filters,
+    comparisonQuery,
+    transport,
+    enabled: queryReady = true,
+  } = input;
+  const filtersKey = filterQueryKey(filters);
+  const comparisonFiltersKey = comparisonQuery
+    ? filterQueryKey(comparisonQuery.filters)
+    : "none";
+  const currentDataWindow = {
+    from: window.from,
+    to: window.to,
+    interval: window.interval,
+    timeZone: window.timeZone,
+  };
+  const comparisonDataWindow = comparisonQuery
+    ? {
+        from: comparisonQuery.window.from,
+        to: comparisonQuery.window.to,
+        interval: comparisonQuery.window.interval,
+        timeZone: comparisonQuery.window.timeZone,
+      }
+    : null;
+  return queryOptions({
+    queryKey: [
+      "dashboard",
+      "referrer-channel-trend",
+      siteId,
+      window.from,
+      window.to,
+      window.interval,
+      window.timeZone,
+      filtersKey,
+      comparisonQuery?.mode ?? "none",
+      comparisonQuery?.window.from ?? "none",
+      comparisonQuery?.window.to ?? "none",
+      comparisonQuery?.window.interval ?? "none",
+      comparisonQuery?.window.timeZone ?? "none",
+      comparisonFiltersKey,
+      REFERRER_TREND_LIMIT,
+    ],
+    queryFn: async ({ signal }) => {
+      const fetchTrendData = (
+        requestedWindow: TimeWindow,
+        requestedFilters: FilterDocument,
+      ) =>
+        fetchReferrerAndChannelTrend(
+          siteId,
+          requestedWindow,
+          requestedFilters,
+          {
+            limit: REFERRER_TREND_LIMIT,
+            signal,
+            ...(transport ? { transport } : {}),
+          },
+        ).catch((error) =>
+          fallbackUnlessAborted(error, () =>
+            emptyReferrerChannelTrend(requestedWindow.interval),
+          ),
+        );
+      const [trendData, comparisonTrendData] = await Promise.all([
+        fetchTrendData(window, filters),
+        comparisonQuery
+          ? fetchTrendData(comparisonQuery.window, comparisonQuery.filters)
+          : Promise.resolve(null),
+      ]);
+      return {
+        trendData,
+        comparisonTrendData,
+        dataWindow: currentDataWindow,
+        comparisonDataWindow,
+      };
+    },
+    enabled: queryReady,
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function referrerSummaryQueryOptions(input: {
+  siteId: string;
+  window: TimeWindow;
+  filters: FilterDocument;
+  comparisonQuery: DashboardComparisonQuery | null;
+  transport?: PrivateReadTransport;
+  enabled?: boolean;
+}) {
+  const {
+    siteId,
+    window,
+    filters,
+    comparisonQuery,
+    transport,
+    enabled: queryReady = true,
+  } = input;
+  const filtersKey = filterQueryKey(filters);
+  const comparisonFiltersKey = comparisonQuery
+    ? filterQueryKey(comparisonQuery.filters)
+    : "none";
+  const requestWindow = window;
+  const requestFilters = filters;
+  return queryOptions({
+    queryKey: [
+      "dashboard",
+      "referrer-summary",
+      siteId,
+      window.from,
+      window.to,
+      window.interval,
+      window.timeZone,
+      filtersKey,
+      comparisonQuery?.mode ?? "none",
+      comparisonQuery?.window.from ?? "none",
+      comparisonQuery?.window.to ?? "none",
+      comparisonQuery?.window.interval ?? "none",
+      comparisonQuery?.window.timeZone ?? "none",
+      comparisonFiltersKey,
+    ],
+    queryFn: async ({ signal }) => {
+      const [current, comparison] = await Promise.all([
+        fetchReferrerSummary(siteId, requestWindow, requestFilters, {
+          topN: REFERRER_SUMMARY_TOP_N,
+          signal,
+          ...(transport ? { transport } : {}),
         }),
-      );
-  }
-  for (const tab of CAMPAIGN_INITIAL_TABS) {
-    ignore(
-      fetchUtmDimension(siteId, window, tab, filters, {
-        limit: CAMPAIGN_TABLE_LIMIT,
-        sort: "views",
-        direction: "desc",
-        comparison,
-        comparisonMetric: "views",
-        comparisonSortBy: comparison ? "current" : undefined,
-        transport,
-      }),
-    );
-  }
+        comparisonQuery
+          ? fetchReferrerSummary(
+              siteId,
+              comparisonQuery.window,
+              comparisonQuery.filters,
+              {
+                topN: REFERRER_SUMMARY_TOP_N,
+                signal,
+                ...(transport ? { transport } : {}),
+              },
+            )
+          : Promise.resolve(null),
+      ]);
+      return { current, comparison };
+    },
+    enabled: queryReady,
+  });
 }

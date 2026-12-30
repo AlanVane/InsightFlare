@@ -38,6 +38,10 @@ import {
   useDashboardComparisonQuery,
 } from "@/components/dashboard/comparison/use-dashboard-comparison-query";
 import { DETAIL_QUERY_PARAM } from "@/components/dashboard/site-pages/common/detail-query-param";
+import {
+  analysisReadKey,
+  useCardReadGroups,
+} from "@/components/dashboard/site-pages/common/use-card-read-groups";
 import { useDashboardQuery } from "@/components/dashboard/site-pages/common/use-dashboard-query";
 import {
   createGoal,
@@ -151,6 +155,14 @@ function GoalsClientPageContent({
         : undefined,
   });
   const goals = list.data?.pages.flatMap((page) => page.data.items) ?? [];
+  const cardReads = useCardReadGroups({
+    ids: goals.map((goal) => goal.id),
+    // A drawer reads its own analysis, so the cards behind it wait.
+    readKey: detailId
+      ? null
+      : analysisReadKey(window, filterKey, comparisonQuery),
+    queryKey: ["dashboard", "goal-summary", siteId],
+  });
   const selected = goals.find((goal) => goal.id === detailId);
   const detailDefinition = useQuery({
     queryKey: goalDefinitionQueryKey(siteId, detailId),
@@ -331,10 +343,14 @@ function GoalsClientPageContent({
             }
           />
         ) : (
-          <div className="grid min-w-0 items-stretch gap-4 md:grid-cols-2">
+          <div
+            ref={cardReads.gridRef}
+            className="grid min-w-0 items-stretch gap-4 md:grid-cols-2"
+          >
             {goals.map((goal) => (
               <GoalCard
                 key={goal.id}
+                active={cardReads.isActive(goal.id)}
                 goal={goal}
                 siteId={siteId}
                 locale={locale}

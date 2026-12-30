@@ -1,38 +1,38 @@
+import { TRACKER_FRAGMENTS } from "@insightflare/sdk-browser/fragments.generated";
+import { DEFAULT_TRACKER_FEATURE_SETTINGS } from "@insightflare/sdk-config/plugin-settings";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { handleTrackerScriptRequest } from "@/lib/edge/collector/script-endpoint";
 import type * as SiteSettingsStoreModule from "@/lib/edge/sites/settings-store";
-import { readSiteTrackingConfig } from "@/lib/edge/sites/settings-store";
 import type { Env } from "@/lib/edge/types";
-import type { SiteTrackingConfig } from "@/lib/site-settings";
+import type * as SiteSettingsModule from "@/lib/site-settings";
+import type { SiteSettingsJsonValue } from "@/lib/site-settings";
 
-vi.mock("@/tracker/sdk.min", () => ({
-  SDK_MIN: '"use strict";full-sdk',
+// These hold what KV may contain; the real reader brings it up to date.
+const { readSiteTrackingConfigMock } = vi.hoisted(() => ({
+  readSiteTrackingConfigMock: vi.fn(),
 }));
-
-vi.mock("@/tracker/sdk.no-perf.min", () => ({
-  SDK_MIN: "no-perf-sdk",
-}));
-
 vi.mock("@/lib/edge/sites/settings-store", async () => {
   const actual = await vi.importActual<typeof SiteSettingsStoreModule>(
     "@/lib/edge/sites/settings-store",
   );
+  const { normalizeSiteTrackingConfig } = await vi.importActual<
+    typeof SiteSettingsModule
+  >("@/lib/site-settings");
   return {
     ...actual,
-    readSiteTrackingConfig: vi.fn(),
+    readSiteTrackingConfig: async (...args: unknown[]) => {
+      const stored: unknown = await readSiteTrackingConfigMock(...args);
+      return stored && normalizeSiteTrackingConfig(stored);
+    },
   };
 });
 
-const readSiteTrackingConfigMock = vi.mocked(readSiteTrackingConfig);
-
-function makeEnv(overrides: Partial<Env> = {}): Env {
+function makeEnv(overrides: Partial<Env> & Record<string, unknown> = {}): Env {
   return overrides as Env;
 }
 
-function makeSettings(
-  overrides: Partial<SiteTrackingConfig> = {},
-): SiteTrackingConfig {
+function makeSettings(overrides: Record<string, unknown> = {}) {
   return {
     siteId: "site-1",
     siteDomain: "example.com",
@@ -40,10 +40,9 @@ function makeSettings(
     trackingStrength: "smart",
     trackQueryParams: true,
     trackHash: true,
-    autoTrackOutboundLinks: false,
     domainWhitelist: [],
     pathBlacklist: [],
-    ignoreDoNotTrack: true,
+    respectPrivacySignals: false,
     performanceSampleRate: 50,
     ...overrides,
   };
@@ -143,7 +142,7 @@ describe("edge script endpoint", () => {
     expect(response.status).toBe(404);
   });
 
-  it("injects site settings into the full SDK and writes cache entries", async () => {
+  it("v7: injects site settings into the full SDK and writes cache entries", async () => {
     const cache = {
       match: vi.fn().mockResolvedValue(null),
       put: vi.fn().mockResolvedValue(undefined),
@@ -155,7 +154,7 @@ describe("edge script endpoint", () => {
         trackingStrength: "smart",
         trackQueryParams: false,
         trackHash: true,
-        ignoreDoNotTrack: false,
+        respectPrivacySignals: true,
         autoTrackOutboundLinks: true,
         performanceSampleRate: 125,
       }),
@@ -168,6 +167,7 @@ describe("edge script endpoint", () => {
         ip: "203.0.113.9",
       }),
       makeEnv({
+        TRACKER_SDK: "v6",
         MAIN_SECRET: "main-secret",
         SCRIPT_CACHE_TTL_SECONDS: "12.9",
         SESSION_WINDOW_MINUTES: "0",
@@ -180,11 +180,14 @@ describe("edge script endpoint", () => {
       "application/javascript; charset=utf-8",
     );
     expect(response.headers.get("access-control-allow-origin")).toBe("*");
-    expect(response.headers.get("cache-control")).toBe("private, no-store");
-    expect(script).toMatch(
-      /^"use strict";globalThis\["__insightflare_tracker_runtime_config__"\] = \{"siteId":"site-1","isEUMode":true,"trackQueryParams":false,"trackHash":true,"ignoreDoNotTrack":false,"autoTrackOutboundLinks":true,"performanceSampleRate":100,"sessionWindowMs":1800000,"collectToken":"eyJ/,
-    );
-    expect(script).toMatch(/\nfull-sdk$/);
+    expect(response.headers.get("cache-control")).toBe("private, max-age=12");
+    expect(script).toContain('"site":"site-1"');
+    expect(script).not.toContain('"query":');
+    expect(script).toContain('"hash":true');
+    expect(script).toContain('"window":1800000');
+    expect(script).toContain('"vitals":100');
+    expect(script).not.toContain('"token":');
+    expect(response.headers.get("x-insightflare-sdk")).toContain("outbound");
     expect(storage.open).toHaveBeenCalledWith("insightflare-script-cache");
     expect(cache.match).toHaveBeenCalledTimes(1);
     expect(cache.put).toHaveBeenCalledTimes(1);
@@ -195,6 +198,27 @@ describe("edge script endpoint", () => {
     expect((cache.put.mock.calls[0]![0] as Request).url).toContain(
       "https://insightflare.internal/__script/site-1?eu=1&fp=",
     );
+  });
+
+  it("never issues the dormant URL projection from a stray stored settings key", async () => {
+    const legacy = {
+      ...makeSettings(),
+      urlParameterPolicy: {
+        query: { mode: "allow", keep: ["isolated-fixture"], redact: [] },
+      },
+    };
+    readSiteTrackingConfigMock.mockResolvedValueOnce(legacy);
+    const response = await handleTrackerScriptRequest(
+      makeRequest({}),
+      makeEnv({
+        MAIN_SECRET: "main-secret",
+      }),
+    );
+    expect(response.status).toBe(200);
+    const script = await response.text();
+    expect(script).toContain('"query":true');
+    expect(script).not.toContain("urlParameterPolicy");
+    expect(script).not.toContain("isolated-fixture");
   });
 
   it("uses cached script responses before rendering a new SDK", async () => {
@@ -217,11 +241,11 @@ describe("edge script endpoint", () => {
 
     await expect(response.text()).resolves.toBe("cached script");
     expect(response.headers.get("x-cache-hit")).toBe("1");
-    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(response.headers.get("cache-control")).toBe("private, max-age=300");
     expect(cache.put).not.toHaveBeenCalled();
   });
 
-  it("serves no-perf scripts and clamps weak-mode cache/session settings", async () => {
+  it("v7: serves no-perf scripts and clamps weak-mode cache/session settings", async () => {
     readSiteTrackingConfigMock.mockResolvedValueOnce(
       makeSettings({
         trackingStrength: "weak",
@@ -234,19 +258,21 @@ describe("edge script endpoint", () => {
     const response = await handleTrackerScriptRequest(
       makeRequest({ isEUCountry: false }),
       makeEnv({
+        TRACKER_SDK: "v6",
         MAIN_SECRET: "main-secret",
         SCRIPT_CACHE_TTL_SECONDS: "999999",
         SESSION_WINDOW_MINUTES: "99999",
       }),
     );
 
-    await expect(response.text()).resolves.toMatch(
-      /^globalThis\["__insightflare_tracker_runtime_config__"\] = \{"siteId":"site-1","isEUMode":true,"trackQueryParams":true,"trackHash":false,"ignoreDoNotTrack":true,"autoTrackOutboundLinks":false,"performanceSampleRate":0,"sessionWindowMs":86400000,"collectToken":"eyJ/,
-    );
-    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    const script = await response.text();
+    expect(script).toContain('"window":86400000');
+    expect(script).not.toContain("PerformanceObserver");
+    expect(response.headers.get("x-insightflare-sdk")).not.toContain("visitor");
+    expect(response.headers.get("cache-control")).toBe("public, max-age=300");
   });
 
-  it("forces strong-mode non-EU scripts and ignores unavailable caches", async () => {
+  it("v7: forces strong-mode non-EU scripts and ignores unavailable caches", async () => {
     vi.stubGlobal("caches", {
       open: vi.fn().mockRejectedValue(new Error("cache unavailable")),
     });
@@ -260,34 +286,265 @@ describe("edge script endpoint", () => {
     const response = await handleTrackerScriptRequest(
       makeRequest({ isEUCountry: true }),
       makeEnv({
+        TRACKER_SDK: "v6",
         MAIN_SECRET: "main-secret",
         SCRIPT_CACHE_TTL_SECONDS: "-1",
         SESSION_WINDOW_MINUTES: "abc",
       }),
     );
 
-    await expect(response.text()).resolves.toContain('"isEUMode":false');
-    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(response.headers.get("x-insightflare-sdk")).toContain("visitor");
+    expect(response.headers.get("cache-control")).toBe("public, max-age=300");
   });
 
-  it("varies script cache entries by client IP because collect tokens are IP-bound", async () => {
+  it("shares one script cache entry between visitors", async () => {
     const cache = {
       match: vi.fn().mockResolvedValue(null),
       put: vi.fn().mockResolvedValue(undefined),
     };
     vi.stubGlobal("caches", cacheStorageWith(cache));
 
-    await handleTrackerScriptRequest(
-      makeRequest({ ip: "203.0.113.1" }),
-      makeEnv({ MAIN_SECRET: "main-secret" }),
-    );
-    await handleTrackerScriptRequest(
-      makeRequest({ ip: "203.0.113.2" }),
-      makeEnv({ MAIN_SECRET: "main-secret" }),
-    );
+    for (const ip of ["203.0.113.1", "203.0.113.2"])
+      await handleTrackerScriptRequest(makeRequest({ ip }), makeEnv());
 
-    const firstKey = (cache.match.mock.calls[0]![0] as Request).url;
-    const secondKey = (cache.match.mock.calls[1]![0] as Request).url;
-    expect(firstKey).not.toBe(secondKey);
+    const [first, second] = cache.match.mock.calls.map(
+      ([key]) => (key as Request).url,
+    );
+    expect(second).toBe(first);
+  });
+
+  describe("v7 modular SDK", () => {
+    async function serve(
+      overrides: Record<string, unknown> = {},
+      request: Parameters<typeof makeRequest>[0] = {},
+    ) {
+      readSiteTrackingConfigMock.mockResolvedValueOnce(makeSettings(overrides));
+      const response = await handleTrackerScriptRequest(
+        makeRequest(request),
+        makeEnv({ TRACKER_SDK: "v7", MAIN_SECRET: "main-secret" }),
+      );
+      return { response, script: await response.text() };
+    }
+    const configOf = (script: string) =>
+      JSON.parse(script.slice(script.lastIndexOf("})(") + 3, -3));
+
+    it("serves the v6-equivalent default feature set for sites without trackerFeatures", async () => {
+      const { response, script } = await serve();
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe(
+        "private, max-age=300",
+      );
+      expect(response.headers.get("x-insightflare-sdk")).toMatch(
+        /^7; build=[0-9a-f]{16}; features=visitor,hints,pageview,spa,lifecycle,vitals,click,form,debug$/,
+      );
+      expect(script.startsWith("(cfg=>{")).toBe(true);
+      expect(configOf(script)).toMatchObject({
+        site: "site-1",
+        query: true,
+        hash: true,
+        vitals: 50,
+        window: 1800000,
+      });
+      expect(configOf(script)).not.toHaveProperty("respectPrivacySignals");
+      expect(script).not.toContain("doNotTrack");
+    });
+
+    it("only ships the page URL validator for an explicitly enabled site without raw URL requirements", async () => {
+      const { script: defaultScript } = await serve();
+      expect(defaultScript).toContain("transformUrl"); // tiny fail-closed no-feature guard
+      expect(defaultScript).not.toContain("5500"); // validation is statically absent
+      expect(configOf(defaultScript)).not.toHaveProperty("allowPageUrlHook");
+      const chosen = await serve({ pageUrlHookEnabled: true });
+      expect(chosen.script).toContain("5500");
+      expect(configOf(chosen.script)).not.toHaveProperty("allowPageUrlHook");
+      const disabled = await serve({ pageUrlHookEnabled: false });
+      expect(disabled.script).not.toContain("5500");
+      expect(
+        (await serve({ pageUrlHookEnabled: true, pathBlacklist: ["/private"] }))
+          .script,
+      ).not.toContain("5500");
+      const deniedContexts: SiteSettingsJsonValue[] = [
+        { paths: ["/private"] },
+        { queryParameters: ["token"] },
+        { referrers: ["private.example.com"] },
+        { queryParameters: ["bad value"] },
+      ];
+      for (const data of deniedContexts) {
+        const r = await serve({
+          pageUrlHookEnabled: true,
+          blockingRules: [{ version: 2, data }],
+        });
+        expect(r.response.status).toBe(200);
+        expect(r.script).not.toContain("5500");
+        expect(r.script).not.toContain("private.example.com");
+      }
+      const allowed = await serve({
+        pageUrlHookEnabled: true,
+        blockingRules: [{ version: 2, data: { domains: ["example.com"] } }],
+      });
+      expect(allowed.script).toContain("5500");
+    });
+
+    it("leaves the beforeSend code out only for sites that turned it off", async () => {
+      const code = TRACKER_FRAGMENTS.beforeSend;
+      for (const overrides of [{}, { beforeSendEnabled: true }]) {
+        const { script } = await serve(overrides);
+        expect(script).toContain(code);
+        expect(configOf(script)).not.toHaveProperty("beforeSend");
+      }
+      const { response, script } = await serve({ beforeSendEnabled: false });
+      expect(response.status).toBe(200);
+      expect(script).not.toContain(code);
+      expect(configOf(script)).not.toHaveProperty("beforeSend");
+    });
+
+    it("includes the browser privacy probe only for sites that respect it", async () => {
+      const ignored = await serve();
+      const respected = await serve({ respectPrivacySignals: true });
+      const ignoredConfig = configOf(ignored.script);
+      const respectedConfig = configOf(respected.script);
+      for (const signal of ["doNotTrack", "globalPrivacyControl"]) {
+        expect(ignored.script).not.toContain(signal);
+        expect(respected.script).toContain(signal);
+      }
+      expect(respected.response.status).toBe(200);
+      expect(respected.response.headers.get("x-insightflare-sdk")).toBe(
+        ignored.response.headers.get("x-insightflare-sdk"),
+      );
+      for (const config of [ignoredConfig, respectedConfig])
+        expect(config).not.toHaveProperty("respectPrivacySignals");
+    });
+
+    it("ships only the server-selected features", async () => {
+      const { response, script } = await serve({
+        performanceSampleRate: 0,
+        autoTrackOutboundLinks: true,
+        trackerFeatures: {
+          visitor: false,
+          hints: false,
+          pageview: false,
+          spa: false,
+          lifecycle: false,
+          click: false,
+          form: false,
+          debug: false,
+          deferred: { max: 10, ttlSeconds: 60 },
+          queue: { batch: 5, waitMs: 500, retries: 1, max: 50 },
+        },
+      });
+      expect(response.headers.get("x-insightflare-sdk")).toMatch(
+        /features=outbound,deferred,queue$/,
+      );
+      expect(script).not.toContain("localStorage");
+      expect(script).not.toContain("PerformanceObserver");
+      expect(configOf(script)).toMatchObject({
+        deferred: { max: 10, ttl: 60000 },
+        queue: { batch: 5, wait: 500, retries: 1, max: 50 },
+      });
+    });
+
+    it("does not ship visitor storage in EU mode", async () => {
+      const { response, script } = await serve({}, { isEUCountry: true });
+      expect(response.headers.get("x-insightflare-sdk")).not.toContain(
+        "visitor",
+      );
+      expect(script).not.toContain("localStorage");
+    });
+
+    it("serves the same plugins with and without rules that block pages", async () => {
+      const trackerFeatures = {
+        ...DEFAULT_TRACKER_FEATURE_SETTINGS,
+        pwa: true,
+        youtube: true,
+        notFound: true,
+      };
+      const served = async (site = {}) => {
+        const { response } = await serve({ trackerFeatures, ...site });
+        expect(response.status).toBe(200);
+        return response.headers.get("x-insightflare-sdk")!;
+      };
+      const sdk = await served();
+      for (const feature of ["pwa", "youtube", "notFound"])
+        expect(sdk).toContain(feature);
+      expect(await served({ pathBlacklist: ["/private"] })).toBe(sdk);
+    });
+
+    it("serves v7 even with obsolete rollout settings", async () => {
+      for (const rollout of [
+        {},
+        { TRACKER_SDK: "v6" },
+        { TRACKER_SDK: "v7", INGEST_ENGINE: "v1" },
+        { TRACKER_SDK: "v7", INGEST_ENGINE_V2_SITES: "other" },
+      ] as const) {
+        const response = await handleTrackerScriptRequest(
+          makeRequest({}),
+          makeEnv({ MAIN_SECRET: "main-secret", ...rollout }),
+        );
+        expect(response.headers.get("x-insightflare-sdk")).toMatch(/^7;/);
+      }
+    });
+
+    it("keys the cache by build and feature selection", async () => {
+      const cache = {
+        match: vi.fn().mockResolvedValue(null),
+        put: vi.fn().mockResolvedValue(undefined),
+      };
+      vi.stubGlobal("caches", cacheStorageWith(cache));
+      await serve();
+      await serve({
+        trackerFeatures: {
+          visitor: true,
+          hints: false,
+          pageview: true,
+          spa: true,
+          lifecycle: true,
+          click: true,
+          form: true,
+          debug: true,
+          deferred: false,
+          queue: false,
+        },
+      });
+      const [first, second] = cache.match.mock.calls.map(
+        ([request]) => (request as Request).url,
+      );
+      // Hashed, so that long rule lists cannot outgrow a cache key.
+      expect(first).toMatch(/&fp=[0-9a-f]{64}$/);
+      expect(first).not.toBe(second);
+    });
+
+    it("embeds the collector submit endpoint and separates cache keys by collector origin", async () => {
+      const cache = {
+        match: vi.fn().mockResolvedValue(null),
+        put: vi.fn().mockResolvedValue(undefined),
+      };
+      vi.stubGlobal("caches", cacheStorageWith(cache));
+
+      const firstRes = await handleTrackerScriptRequest(
+        makeRequest({
+          url: "https://a.collector.example/script.js?siteId=site-1",
+        }),
+        makeEnv({ MAIN_SECRET: "main-secret" }),
+      );
+      const secondRes = await handleTrackerScriptRequest(
+        makeRequest({
+          url: "https://b.collector.example/script.js?siteId=site-1",
+        }),
+        makeEnv({ MAIN_SECRET: "main-secret" }),
+      );
+
+      expect(firstRes.status).toBe(200);
+      expect(secondRes.status).toBe(200);
+      expect(configOf(await firstRes.text()).endpoint).toBe(
+        "https://a.collector.example/submit",
+      );
+      expect(configOf(await secondRes.text()).endpoint).toBe(
+        "https://b.collector.example/submit",
+      );
+      const [firstKey, secondKey] = cache.match.mock.calls.map(
+        ([request]) => (request as Request).url,
+      );
+      expect(firstKey).not.toBe(secondKey);
+    });
   });
 });

@@ -1,5 +1,8 @@
 import type { DatabaseRuntime, DatabaseStatement } from "@/lib/db";
 
+/** No stream can register above this epoch: the site of the stream is gone. */
+export const DELETED_STREAM_EPOCH = Number.MAX_SAFE_INTEGER;
+
 export interface StreamReceipt {
   epoch: number;
   to_seq: number;
@@ -114,6 +117,60 @@ export async function readStreamReceipt(
   return db.first<StreamReceipt>(streamReceiptStatement(sitePk));
 }
 
+/**
+ * Run before deleting the data of sites. What their Durable Objects still hold
+ * then fails in the same D1 transaction that would have written it.
+ */
+export async function fenceDeletedSiteStreams(
+  db: DatabaseRuntime,
+  siteIds: readonly string[],
+): Promise<void> {
+  // One binding is left for the epoch.
+  for (let offset = 0; offset < siteIds.length; offset += 99) {
+    const ids = siteIds.slice(offset, offset + 99);
+    const marks = ids.map(() => "?").join(",");
+    // A site that never flushed has no identity yet, and could still do so.
+    await db.run({
+      sql: `INSERT OR IGNORE INTO site_identities (site_id)
+        SELECT id FROM sites WHERE id IN (${marks})`,
+      bindings: ids,
+      tag: "ingest.v2.stream.delete_identity",
+    });
+    await db.run({
+      sql: `INSERT INTO ingest_streams (site_pk, epoch, to_seq)
+        SELECT site_pk, ?, 0 FROM site_identities WHERE site_id IN (${marks})
+        ON CONFLICT(site_pk) DO UPDATE SET epoch = excluded.epoch`,
+      bindings: [DELETED_STREAM_EPOCH, ...ids],
+      tag: "ingest.v2.stream.delete_fence",
+    });
+  }
+}
+
+export class StreamEpochFencedError extends Error {
+  readonly sitePk: number;
+  readonly localEpoch: number;
+  readonly remoteEpoch: number | null;
+  readonly remoteSeq: number | null;
+
+  constructor(
+    message: string,
+    details: {
+      sitePk: number;
+      localEpoch: number;
+      remoteEpoch: number | null;
+      remoteSeq?: number | null;
+    },
+    options?: { cause?: unknown },
+  ) {
+    super(message, options);
+    this.name = "StreamEpochFencedError";
+    this.sitePk = details.sitePk;
+    this.localEpoch = details.localEpoch;
+    this.remoteEpoch = details.remoteEpoch;
+    this.remoteSeq = details.remoteSeq ?? null;
+  }
+}
+
 export async function registerStreamEpoch(
   db: DatabaseRuntime,
   sitePk: number,
@@ -121,19 +178,58 @@ export async function registerStreamEpoch(
 ): Promise<StreamReceipt> {
   await db.run(streamRegistrationStatement(sitePk, epoch));
   const receipt = await readStreamReceipt(db, sitePk);
-  if (!receipt || receipt.epoch !== epoch)
-    throw new Error("LogDO stream epoch fenced during registration");
+  if (!receipt) {
+    throw new Error("LogDO stream receipt missing after registration");
+  }
+  if (!Number.isSafeInteger(receipt.epoch)) {
+    throw new Error("LogDO stream receipt epoch is invalid after registration");
+  }
+  if (receipt.epoch > epoch) {
+    throw new StreamEpochFencedError(
+      "LogDO stream epoch fenced during registration",
+      {
+        sitePk,
+        localEpoch: epoch,
+        remoteEpoch: receipt.epoch,
+        remoteSeq: Number.isSafeInteger(receipt.to_seq) ? receipt.to_seq : null,
+      },
+    );
+  }
+  if (receipt.epoch < epoch) {
+    throw new Error(
+      "LogDO stream epoch registration did not advance remote receipt",
+    );
+  }
   return receipt;
 }
 
 export async function commitStreamBatch(
   db: DatabaseRuntime,
   plan: StreamBatchPlan,
+  insertedEventIds?: string[],
 ): Promise<StreamReceipt> {
   const result = await db.batch(plan.statements);
   const receipt = result.at(-1)?.results?.[0] as StreamReceipt | undefined;
   if (receipt?.epoch !== plan.epoch || receipt.to_seq !== plan.to) {
     throw new Error("LogDO D1 batch did not return its committed receipt");
+  }
+  if (insertedEventIds) {
+    // The stream receipt proves commit; only the targeted INSERT's RETURNING
+    // rows prove which facts were new in that transaction.
+    for (const [index, statement] of plan.statements.entries()) {
+      if (statement.tag !== "ingest.m3.insert.returning") continue;
+      const insert = result[index];
+      if (!insert?.success) continue;
+      for (const row of insert.results ?? []) {
+        if (
+          row &&
+          typeof row === "object" &&
+          "event_id" in row &&
+          typeof row.event_id === "string"
+        )
+          insertedEventIds.push(row.event_id);
+      }
+    }
   }
   return receipt;
 }

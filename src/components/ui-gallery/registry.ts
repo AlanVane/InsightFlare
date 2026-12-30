@@ -7,7 +7,9 @@ import {
   useState,
 } from "react";
 import { analyticsTooltipContract } from "@insightflare/product-ui/analytics-tooltip";
+import { canvasPairsChartContract } from "@insightflare/product-ui/canvas-charts";
 import {
+  changeBarChartContract,
   changeQuadrantChartContract,
   donutChartContract,
   eventTrendBarChartContract,
@@ -15,6 +17,8 @@ import {
   metricAreaChartContract,
   performanceRadarChartContract,
   performanceTrendChartContract,
+  revenueTrendChartContract,
+  sankeyChartContract,
   shareTrendAreaChartContract,
   sitePulseHeatmapContract,
   siteTrafficStackChartContract,
@@ -1981,6 +1985,19 @@ const galleryContracts = {
       ),
     ]),
   ]),
+  canvasPairs: registerPropCards(canvasPairsChartContract, [
+    propCard("scene", [
+      ...canvasPairsChartContract.fixtures.map((fixture) =>
+        propValue(
+          fixture.props.scene.mode,
+          fixture.title,
+          { scene: fixture.props.scene, legend: fixture.props.legend },
+          false,
+        ),
+      ),
+    ]),
+    propCard("showAxes", [propValue(true), propValue(false)]),
+  ]),
   retention: registerPropCards(retentionMatrixContract, [
     propCard("loading", [propValue(false), propValue(true)]),
     propCard("comparisonLabel", [
@@ -2081,6 +2098,14 @@ const galleryContracts = {
     ]),
   ]),
   changeQuadrantChart: registerPropCards(changeQuadrantChartContract, [
+    propCard("locale", [propValue("en-US"), propValue("zh-CN")]),
+    propCard("scenario", [
+      propValue("default"),
+      propValue("showcase"),
+      propValue("empty"),
+    ]),
+  ]),
+  sankeyChart: registerPropCards(sankeyChartContract, [
     propCard("locale", [propValue("en-US"), propValue("zh-CN")]),
     propCard("scenario", [
       propValue("default"),
@@ -2327,6 +2352,9 @@ const galleryContracts = {
   analyticsTooltip: registerPropCards(analyticsTooltipContract, [
     propCard("retentionMode", [propValue("target"), propValue("table-column")]),
   ]),
+  changeBarChart: registerPropCards(changeBarChartContract, [
+    propCard("label", [propValue("Visitors"), propValue("Views")]),
+  ]),
   metricAreaChart: registerPropCards(metricAreaChartContract, [
     propCard("label", [propValue("Visitors"), propValue("Views")]),
     propCard("comparisonPoints", [
@@ -2358,6 +2386,18 @@ const galleryContracts = {
         "previous-period",
         "Previous period",
         { ...eventTrendBarChartContract.fixtures[3].props },
+        false,
+      ),
+    ]),
+  ]),
+  revenueTrendChart: registerPropCards(revenueTrendChartContract, [
+    propCard("loading", [propValue(false), propValue(true)]),
+    propCard("comparison", [
+      propValue("none", "No comparison", {}, false),
+      propValue(
+        "previous-period",
+        "Previous period",
+        { ...revenueTrendChartContract.fixtures[3].props },
         false,
       ),
     ]),
@@ -2733,6 +2773,13 @@ export const uiGalleryRegistry: readonly UiGalleryEntry[] = [
     contract: galleryContracts.goalTimeseries,
   },
   {
+    slug: "canvas-pairs",
+    packageType: "product-ui",
+    apiEntry: "@insightflare/product-ui/canvas-charts",
+    previewAlignment: "start",
+    contract: galleryContracts.canvasPairs,
+  },
+  {
     slug: "retention",
     packageType: "product-ui",
     apiEntry: "@insightflare/product-ui/retention",
@@ -2837,6 +2884,14 @@ export const uiGalleryRegistry: readonly UiGalleryEntry[] = [
     contract: galleryContracts.changeQuadrantChart,
   },
   {
+    slug: "sankey-chart",
+    packageType: "product-ui",
+    apiEntry: "@insightflare/product-ui/charts",
+    maxValuesPerRow: 1,
+    previewAlignment: "start",
+    contract: galleryContracts.sankeyChart,
+  },
+  {
     slug: "traffic-pair-bar-chart",
     packageType: "product-ui",
     apiEntry: "@insightflare/product-ui/charts",
@@ -2850,6 +2905,14 @@ export const uiGalleryRegistry: readonly UiGalleryEntry[] = [
     apiEntry: "@insightflare/product-ui/charts",
     maxValuesPerRow: 2,
     contract: galleryContracts.donutChart,
+  },
+  {
+    slug: "change-bar-chart",
+    packageType: "product-ui",
+    apiEntry: "@insightflare/product-ui/charts",
+    maxValuesPerRow: 2,
+    previewAlignment: "start",
+    contract: galleryContracts.changeBarChart,
   },
   {
     slug: "metric-area-chart",
@@ -2874,6 +2937,14 @@ export const uiGalleryRegistry: readonly UiGalleryEntry[] = [
     maxValuesPerRow: 2,
     previewAlignment: "start",
     contract: galleryContracts.eventTrendBarChart,
+  },
+  {
+    slug: "revenue-trend-chart",
+    packageType: "product-ui",
+    apiEntry: "@insightflare/product-ui/charts",
+    maxValuesPerRow: 2,
+    previewAlignment: "start",
+    contract: galleryContracts.revenueTrendChart,
   },
   {
     slug: "stacked-breakdown-bar-chart",

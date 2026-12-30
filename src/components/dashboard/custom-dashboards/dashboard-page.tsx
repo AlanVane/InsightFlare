@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -51,6 +53,7 @@ import {
   RiAddLine,
   RiArrowGoBackLine,
   RiArrowGoForwardLine,
+  RiBarChartBoxLine,
   RiCalendarCheckLine,
   RiCheckLine,
   RiCloseLine,
@@ -62,6 +65,7 @@ import {
   RiLayoutMasonryLine,
   RiMoreLine,
   RiSettings3Line,
+  RiShareForwardLine,
 } from "@remixicon/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -71,40 +75,36 @@ import {
   useDashboardQueryControls,
 } from "@/components/dashboard/shell/dashboard-query-provider";
 import {
-  createDashboard,
-  dashboardDetailQueryOptions,
+  canvasDashboardDetailQueryOptions,
+  createCanvasDashboard,
   dashboardKeys,
   DashboardRequestError,
   deleteDashboard,
-  updateDashboard,
+  updateCanvasDashboard,
 } from "@/lib/custom-dashboards/client/api";
-import type {
-  DashboardCard,
-  DashboardConfig,
-} from "@/lib/custom-dashboards/contract/config";
-import type {
-  DashboardDetail,
-  DashboardResponse,
-} from "@/lib/custom-dashboards/contract/resource";
+import {
+  type DashboardCardV2,
+  type DashboardConfigV2,
+} from "@/lib/custom-dashboards/contract/config-v2";
+import { type CanvasDashboardDetail } from "@/lib/custom-dashboards/contract/resource-v2";
 import {
   BASE_LAYOUT_COLUMNS,
   type CardSize,
   type LayoutColumnCount,
 } from "@/lib/custom-dashboards/contract/sizes";
-import { VISUALIZATIONS } from "@/lib/custom-dashboards/contract/visualizations";
 import {
-  addCard,
-  type CopyResource,
-  dashboardCopySources,
-  duplicateCard,
-  freshDashboardCopy,
-  moveCard,
-  planDashboardCopy,
-  removeCard,
-  resetLayoutOverride,
-  setCardSize,
-  updateCard,
-} from "@/lib/custom-dashboards/editor/draft";
+  canvasCardSizes,
+  dashboardCanvasCopySources,
+  duplicateCanvasCard,
+  freshCanvasCopy,
+  moveCanvasCard,
+  planCanvasCopy,
+  putCanvasCard,
+  removeCanvasCard,
+  resetCanvasLayout,
+  resizeCanvasCard,
+} from "@/lib/custom-dashboards/editor/canvas-draft";
+import type { CopyResource } from "@/lib/custom-dashboards/editor/draft";
 import {
   draftHistoryReducer,
   emptyDraftHistory,
@@ -113,23 +113,23 @@ import {
   effectiveLayoutItems,
   isAutomaticLayout,
 } from "@/lib/custom-dashboards/layout/solver";
+import { withoutCanvasTimeBrush } from "@/lib/custom-dashboards/query/canvas-selection";
+import {
+  currentDashboardOpening,
+  type DashboardOpening,
+  type DashboardOpeningReads,
+  showDashboard,
+} from "@/lib/custom-dashboards/route-loader";
 import { fetchFunnels } from "@/lib/dashboard/client/data";
 import {
   replaceUrlWithoutNavigation,
   useLiveSearchParams,
 } from "@/lib/dashboard/client/history";
-import type { DeferredPrivateReads } from "@/lib/dashboard/client/request";
 import { filterQueryKey } from "@/lib/dashboard/filter-query-key";
+import { serializeDashboardSearchParams } from "@/lib/dashboard/filter-state";
 import {
-  DASHBOARD_FILTER_CONTROL_KEYS,
-  serializeDashboardSearchParams,
-} from "@/lib/dashboard/filter-state";
-import {
-  analyticsFilterRegistry,
   attachFilterScopePreference,
-  FILTER_DOCUMENT_VERSION,
   formatFilterDsl,
-  parseFilterDsl,
 } from "@/lib/filter-contract";
 import type { Locale } from "@/lib/i18n/config";
 import type { AppMessages } from "@/lib/i18n/messages";
@@ -138,19 +138,29 @@ import { navigateWithTransition } from "@/lib/page-transition";
 import { useRouter, useSearchParams } from "@/lib/router";
 import { cn } from "@/lib/utils";
 
+import { AddCardDialog, type AddCardItem } from "./add-card-dialog";
 import { DashboardAutoRefreshControl } from "./auto-refresh-control";
 import {
   activeDashboardRefreshQueries,
-  DashboardRefreshContext,
   refetchUnchangedDashboardQueries,
   refreshSelection,
   type RefreshSnapshot,
 } from "./auto-refresh-state";
+import { CanvasCard, useCanvasCardSelection } from "./canvas-card";
+import { canvasDefaultTitle } from "./canvas-card-heading";
+import { canvasChartLabel, canvasCopy } from "./canvas-editor-copy";
+import {
+  type CanvasExpandTrigger,
+  rememberCanvasExpand,
+  restoreCanvasExpand,
+} from "./canvas-expand-focus";
+import { canvasPresetHeaderGlyph } from "./canvas-preset-glyph";
+import { dashboardCanvasReadHost } from "./canvas-read-host";
+import { filterFromCanvasMark } from "./canvas-selection-client";
 import { scheduleCardRead, siteGoalsQueryOptions } from "./card-data";
-import { CardEditorDialog } from "./card-editor-dialog";
-import { CardRenderer } from "./card-renderer";
 import { CardChromeProvider } from "./card-shell";
 import { DashboardGrid } from "./dashboard-grid";
+import { HoverHint } from "./hover-hint";
 import { DashboardReadTransportProvider } from "./read-transport";
 import {
   DashboardSettingsFields,
@@ -159,28 +169,26 @@ import {
 import {
   type CatalogTeam,
   type SourceCatalog,
+  uniqueSiteNames,
   useSourceCatalog,
 } from "./source-catalog";
-import { headerIcon } from "./visualization-icons";
+import {
+  type ShownPeriod,
+  useCanvasSavedDefaults,
+  useShownPeriod,
+} from "./use-saved-defaults";
+
+const CanvasEditorDialog = lazy(() =>
+  import("./canvas-editor-dialog").then(({ CanvasEditorDialog }) => ({
+    default: CanvasEditorDialog,
+  })),
+);
 
 export interface DashboardPageLinks {
   /** Where to go after deleting (workspace or team home). */
   readonly home: string;
-  readonly dashboard: (id: string) => string;
-}
-
-/** Explicit link filters take precedence over saved defaults; unrelated
- * route state (such as edit) must not suppress the default. */
-function hasExplicitFilter(search: URLSearchParams): boolean {
-  return [...search.keys()].some(
-    (key) =>
-      key.startsWith("filter[") ||
-      key === "scope" ||
-      key === "geoCountry" ||
-      key === "geoRegion" ||
-      key === "geoCity" ||
-      (DASHBOARD_FILTER_CONTROL_KEYS as readonly string[]).includes(key),
-  );
+  /** One of this page's own kind, unless the team, or none, is named. */
+  readonly dashboard: (id: string, teamId?: string | null) => string;
 }
 
 function errorToast(messages: AppMessages, error: unknown) {
@@ -194,6 +202,16 @@ function errorToast(messages: AppMessages, error: unknown) {
   return toast.error(copy.saveFailed);
 }
 
+/** The card's chart glyph, the same one the chart list shows. */
+function canvasHeaderIcon(card: Pick<DashboardCardV2, "visualization">) {
+  const id =
+    card.visualization.mode === "preset"
+      ? card.visualization.presetId
+      : card.visualization.presetHint;
+  if (id === "metric" || id === "metric-list" || id === "text") return null;
+  return (id && canvasPresetHeaderGlyph(id)) || RiBarChartBoxLine;
+}
+
 function EditableCard({
   card,
   size,
@@ -202,17 +220,19 @@ function EditableCard({
   messages,
   onChange,
   onEdit,
+  onCopy,
   onDragStart,
   onDrop,
   children,
 }: {
-  readonly card: DashboardCard;
+  readonly card: DashboardCardV2;
   readonly size: CardSize;
   readonly columns: LayoutColumnCount;
-  readonly config: DashboardConfig;
+  readonly config: DashboardConfigV2;
   readonly messages: AppMessages;
-  readonly onChange: (config: DashboardConfig) => void;
+  readonly onChange: (config: DashboardConfigV2) => void;
   readonly onEdit: () => void;
+  readonly onCopy: () => void;
   readonly onDragStart: () => void;
   readonly onDrop: () => void;
   readonly children: React.ReactNode;
@@ -224,6 +244,9 @@ function EditableCard({
   const index = order.indexOf(card.id);
   const [over, setOver] = useState(false);
   const [lifted, setLifted] = useState(false);
+  // A dialog opens once the menu has closed; opened sooner, the menu takes
+  // focus back and closes it.
+  const afterMenu = useRef<(() => void) | null>(null);
   return (
     <div
       className={cn(
@@ -258,7 +281,7 @@ function EditableCard({
     >
       <CardChromeProvider
         value={{
-          icon: headerIcon(card.visualization.type),
+          icon: canvasHeaderIcon(card),
           actions: (
             // One menu instead of separate edit/more buttons, so the title
             // keeps its width; double-clicking a card also opens the editor.
@@ -274,8 +297,21 @@ function EditableCard({
                     <RiMoreLine />
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem onSelect={onEdit}>
+                <DropdownMenuContent
+                  align="end"
+                  onCloseAutoFocus={(event) => {
+                    const next = afterMenu.current;
+                    if (!next) return;
+                    afterMenu.current = null;
+                    event.preventDefault();
+                    next();
+                  }}
+                >
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      afterMenu.current = onEdit;
+                    }}
+                  >
                     <RiEditLine />
                     {copy.cardActions.edit}
                   </DropdownMenuItem>
@@ -285,31 +321,31 @@ function EditableCard({
                       {copy.cardActions.size}
                     </DropdownMenuSubTrigger>
                     <DropdownMenuSubContent>
-                      {VISUALIZATIONS[card.visualization.type].sizes.map(
-                        (item) => (
-                          <DropdownMenuItem
-                            key={item}
-                            onSelect={() =>
-                              onChange(
-                                setCardSize(config, card.id, item, columns),
-                              )
-                            }
-                          >
-                            {item === size ? (
-                              <RiCheckLine />
-                            ) : (
-                              <span className="size-4" />
-                            )}
-                            {(copy.sizes as Record<string, string>)[item]}
-                          </DropdownMenuItem>
-                        ),
-                      )}
+                      {canvasCardSizes(card).map((item) => (
+                        <DropdownMenuItem
+                          key={item}
+                          onSelect={() =>
+                            onChange(
+                              resizeCanvasCard(config, card.id, item, columns),
+                            )
+                          }
+                        >
+                          {item === size ? (
+                            <RiCheckLine />
+                          ) : (
+                            <span className="size-4" />
+                          )}
+                          {(copy.sizes as Record<string, string>)[item]}
+                        </DropdownMenuItem>
+                      ))}
                     </DropdownMenuSubContent>
                   </DropdownMenuSub>
                   <DropdownMenuItem
                     disabled={index <= 0}
                     onSelect={() =>
-                      onChange(moveCard(config, card.id, index - 1, columns))
+                      onChange(
+                        moveCanvasCard(config, card.id, index - 1, columns),
+                      )
                     }
                   >
                     {copy.cardActions.moveEarlier}
@@ -317,21 +353,33 @@ function EditableCard({
                   <DropdownMenuItem
                     disabled={index < 0 || index >= order.length - 1}
                     onSelect={() =>
-                      onChange(moveCard(config, card.id, index + 1, columns))
+                      onChange(
+                        moveCanvasCard(config, card.id, index + 1, columns),
+                      )
                     }
                   >
                     {copy.cardActions.moveLater}
                   </DropdownMenuItem>
                   <DropdownMenuItem
-                    onSelect={() => onChange(duplicateCard(config, card.id))}
+                    onSelect={() =>
+                      onChange(duplicateCanvasCard(config, card.id))
+                    }
                   >
                     <RiFileCopyLine />
                     {copy.cardActions.duplicate}
                   </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      afterMenu.current = onCopy;
+                    }}
+                  >
+                    <RiShareForwardLine />
+                    {copy.cardActions.copyTo}
+                  </DropdownMenuItem>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
                     variant="destructive"
-                    onSelect={() => onChange(removeCard(config, card.id))}
+                    onSelect={() => onChange(removeCanvasCard(config, card.id))}
                   >
                     <RiDeleteBinLine />
                     {copy.cardActions.remove}
@@ -421,16 +469,19 @@ function DashboardBody({
   messages,
   catalog,
   links,
-  reads,
+  opening,
+  openedPeriod,
   appliedDefaults,
 }: {
-  readonly dashboard: DashboardDetail;
+  readonly dashboard: CanvasDashboardDetail;
   readonly userId: string;
   readonly locale: Locale;
   readonly messages: AppMessages;
   readonly catalog: SourceCatalog;
   readonly links: DashboardPageLinks;
-  readonly reads?: DeferredPrivateReads | null;
+  /** First cards read ahead; undefined until that is known. */
+  readonly opening: DashboardOpeningReads | null | undefined;
+  readonly openedPeriod: ShownPeriod;
   readonly appliedDefaults: { current: string | null };
 }) {
   const copy = messages.customDashboards;
@@ -438,19 +489,19 @@ function DashboardBody({
   const searchParams = useSearchParams();
   const queryClient = useQueryClient();
   const [history, dispatchHistory] = useReducer(
-    draftHistoryReducer<DashboardConfig>,
+    draftHistoryReducer<DashboardConfigV2>,
     dashboard.canEdit && searchParams.get("edit") === "1"
       ? dashboard.config
       : null,
-    emptyDraftHistory<DashboardConfig>,
+    emptyDraftHistory<DashboardConfigV2>,
   );
   const draft = history.present;
   const setDraft = useCallback(
     (
       next:
-        | DashboardConfig
+        | DashboardConfigV2
         | null
-        | ((current: DashboardConfig | null) => DashboardConfig | null),
+        | ((current: DashboardConfigV2 | null) => DashboardConfigV2 | null),
     ) =>
       dispatchHistory(
         typeof next === "function"
@@ -464,7 +515,7 @@ function DashboardBody({
   const [columns, setColumns] =
     useState<LayoutColumnCount>(BASE_LAYOUT_COLUMNS);
   const [editorTarget, setEditorTarget] = useState<{
-    card?: DashboardCard;
+    card?: DashboardCardV2;
     size?: CardSize;
   } | null>(null);
   // The editor stays mounted with its last card while it animates closed.
@@ -476,6 +527,8 @@ function DashboardBody({
     setLastEditorTarget(editorTarget);
     setEditorSession((session) => session + 1);
   }
+  const [copying, setCopying] = useState<AddCardItem | null>(null);
+  const [copyingOpen, setCopyingOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   // A dialog opened while the menu is still closing loses focus to the
   // menu and closes at once; open it only after the menu has closed.
@@ -490,12 +543,12 @@ function DashboardBody({
     Record<string, string>
   >({});
   const copySources = useMemo(
-    () => dashboardCopySources(dashboard.config),
+    () => dashboardCanvasCopySources(dashboard.config),
     [dashboard.config],
   );
   const copyPlan = useMemo(
     () =>
-      planDashboardCopy(
+      planCanvasCopy(
         dashboard.config,
         sourceReplacements,
         resourceReplacements,
@@ -518,7 +571,13 @@ function DashboardBody({
   });
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [dragging, setDragging] = useState<string | null>(null);
-  const [expanded, setExpanded] = useState<DashboardCard | null>(null);
+  const expandTrigger = useRef<CanvasExpandTrigger | null>(null);
+  const [expanded, setExpanded] = useState<{
+    card: DashboardCardV2;
+    size: CardSize;
+  } | null>(null);
+  // The card outlives the open state so the dialog keeps it while closing.
+  const [expandOpen, setExpandOpen] = useState(false);
 
   const editing = draft !== null;
   const config = draft ?? dashboard.config;
@@ -527,7 +586,50 @@ function DashboardBody({
     () => new Map(config.cards.map((card) => [card.id, card])),
     [config.cards],
   );
-  const showComparison = config.defaults.comparison.mode !== "off";
+  const canvasSelection = useCanvasCardSelection();
+  const canvasHost = useMemo(
+    () => dashboardCanvasReadHost(userId, dashboard.id, dashboard.revision),
+    [userId, dashboard.id, dashboard.revision],
+  );
+  const savedCards = useMemo(
+    () => new Map(dashboard.config.cards.map((card) => [card.id, card])),
+    [dashboard.config.cards],
+  );
+  const siteNames = useMemo(
+    () => uniqueSiteNames(catalog.sites),
+    [catalog.sites],
+  );
+  const renderCard = (card: DashboardCardV2, size: CardSize, focus = false) => {
+    return (
+      <CanvasCard
+        card={card}
+        size={size}
+        locale={locale}
+        messages={messages}
+        host={canvasHost}
+        selection={canvasSelection}
+        sourceLabel={catalog.label}
+        siteNames={siteNames}
+        onSelect={(mark, datasets) => {
+          const scoped = filterFromCanvasMark(
+            mark,
+            card,
+            datasets,
+            currentFilters,
+          );
+          if (scoped)
+            setUiFilters(
+              attachFilterScopePreference(scoped.filter, currentScope),
+              formatFilterDsl(scoped.filter),
+            );
+          else toast.info(canvasCopy(locale, "selectionNotApplicable"));
+        }}
+        draftConfig={draft ?? undefined}
+        savedCard={savedCards.get(card.id)}
+        focus={focus}
+      />
+    );
+  };
 
   // Each visit gets its saved defaults. A revision-only remount (saving
   // settings/cards) must keep the viewer's temporary analysis selection.
@@ -539,47 +641,17 @@ function DashboardBody({
     filters: currentFilters,
     scopePreference: currentScope,
   } = useDashboardQuery();
-  const { setRange, setUiFilters, setScopePreference, refreshWindow } =
-    useDashboardQueryControls();
-  const [rangeApplied, setRangeApplied] = useState(
-    () => appliedDefaults.current === dashboard.id,
-  );
-  useEffect(() => {
-    if (appliedDefaults.current !== dashboard.id) {
-      appliedDefaults.current = dashboard.id;
-      if (currentRange !== defaultRange) setRange(defaultRange);
-      if (!hasExplicitFilter(searchParams)) {
-        const { filterDsl, scopePreference } = dashboard.config.defaults;
-        try {
-          const filters = filterDsl.trim()
-            ? parseFilterDsl(filterDsl, analyticsFilterRegistry, {
-                audience: "private-dashboard",
-              })
-            : { version: FILTER_DOCUMENT_VERSION, root: null };
-          const scope = filters.root ? scopePreference : "auto";
-          setUiFilters(attachFilterScopePreference(filters, scope), filterDsl);
-          setScopePreference(scope);
-        } catch {
-          // Keep historical configurations editable without inheriting another dashboard's filter.
-          setUiFilters({ version: FILTER_DOCUMENT_VERSION, root: null }, "");
-          setScopePreference("auto");
-        }
-      }
-    }
-    setRangeApplied(true);
-    // The ref guard applies defaults once per dashboard; later runs (new
-    // search params, setters, defaults after a save) only confirm the range.
-  }, [
-    appliedDefaults,
-    currentRange,
-    dashboard.config.defaults,
+  const { setUiFilters, refreshWindow } = useDashboardQueryControls();
+  const defaultFilters = withoutCanvasTimeBrush(currentFilters);
+  const hasTemporaryBrush = defaultFilters !== currentFilters;
+  const rangeApplied = useCanvasSavedDefaults(
     dashboard.id,
-    defaultRange,
+    dashboard.config.defaults,
     searchParams,
-    setRange,
-    setScopePreference,
-    setUiFilters,
-  ]);
+    appliedDefaults,
+    opening,
+    openedPeriod,
+  );
 
   const liveSearch = useLiveSearchParams().toString();
   const selection = refreshSelection(
@@ -662,8 +734,8 @@ function DashboardBody({
   }, [dirty]);
 
   const store = useCallback(
-    (next: DashboardDetail) => {
-      queryClient.setQueryData(dashboardKeys.detail(userId, next.id), {
+    (next: CanvasDashboardDetail) => {
+      queryClient.setQueryData(dashboardKeys.canvasDetail(userId, next.id), {
         dashboard: next,
       });
       void queryClient.invalidateQueries({
@@ -680,7 +752,7 @@ function DashboardBody({
         onClick: () => {
           setDraft(null);
           void queryClient.invalidateQueries({
-            queryKey: dashboardKeys.detail(userId, dashboard.id),
+            queryKey: dashboardKeys.canvasDetail(userId, dashboard.id),
           });
         },
       },
@@ -688,8 +760,8 @@ function DashboardBody({
   }, [copy.toasts, dashboard.id, queryClient, setDraft, userId]);
 
   const save = useMutation({
-    mutationFn: (input: Parameters<typeof updateDashboard>[1]) =>
-      updateDashboard(dashboard.id, input),
+    mutationFn: (input: Parameters<typeof updateCanvasDashboard>[1]) =>
+      updateCanvasDashboard(dashboard.id, input),
     onSuccess: ({ dashboard: next }) => {
       store(next);
       toast.success(copy.toasts.saved);
@@ -704,7 +776,7 @@ function DashboardBody({
     mutationFn: () => deleteDashboard(dashboard.id),
     onSuccess: () => {
       queryClient.removeQueries({
-        queryKey: dashboardKeys.detail(userId, dashboard.id),
+        queryKey: dashboardKeys.canvasDetail(userId, dashboard.id),
       });
       void queryClient.invalidateQueries({
         queryKey: [...dashboardKeys.all(userId), "list"],
@@ -716,13 +788,13 @@ function DashboardBody({
   });
   const duplicate = useMutation({
     mutationFn: () =>
-      createDashboard({
+      createCanvasDashboard({
         teamId: dashboard.teamId,
         name: copyName.trim(),
         description: dashboard.description,
         icon: dashboard.icon,
         visibility: "private",
-        config: freshDashboardCopy(copyPlan.config),
+        config: freshCanvasCopy(copyPlan.config),
       }),
     onSuccess: ({ dashboard: next }) => {
       setDuplicateOpen(false);
@@ -811,8 +883,18 @@ function DashboardBody({
               {copy.actions.saveDefaultRange}
             </DropdownMenuItem>
           ) : null}
+          {hasTemporaryBrush ? (
+            <DropdownMenuItem
+              onSelect={() =>
+                setUiFilters(defaultFilters, formatFilterDsl(defaultFilters))
+              }
+            >
+              <RiCloseLine />
+              {canvasCopy(locale, "clearTimeBrush")}
+            </DropdownMenuItem>
+          ) : null}
           {dashboard.canEdit &&
-          (formatFilterDsl(currentFilters) !==
+          (formatFilterDsl(defaultFilters) !==
             dashboard.config.defaults.filterDsl ||
             currentScope !== dashboard.config.defaults.scopePreference) ? (
             <DropdownMenuItem
@@ -825,8 +907,8 @@ function DashboardBody({
                       ...dashboard.config,
                       defaults: {
                         ...dashboard.config.defaults,
-                        filterDsl: formatFilterDsl(currentFilters),
-                        scopePreference: currentFilters.root
+                        filterDsl: formatFilterDsl(defaultFilters),
+                        scopePreference: defaultFilters.root
                           ? currentScope
                           : "auto",
                       },
@@ -840,7 +922,9 @@ function DashboardBody({
               }
             >
               <RiCheckLine />
-              {copy.actions.saveDefaultFilters}
+              {hasTemporaryBrush
+                ? canvasCopy(locale, "saveFiltersWithoutTimeBrush")
+                : copy.actions.saveDefaultFilters}
             </DropdownMenuItem>
           ) : null}
           {dashboard.canEdit ? (
@@ -1006,7 +1090,7 @@ function DashboardBody({
                       onClick={() =>
                         setDraft((current) =>
                           current
-                            ? resetLayoutOverride(current, columns)
+                            ? resetCanvasLayout(current, columns)
                             : current,
                         )
                       }
@@ -1018,28 +1102,30 @@ function DashboardBody({
                     <span />
                   )}
                 </AutoTransition>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  disabled={history.past.length === 0}
-                  aria-label={copy.actions.undo}
-                  title={`${copy.actions.undo} (Ctrl+Z)`}
-                  onClick={undo}
-                >
-                  <RiArrowGoBackLine />
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  disabled={history.future.length === 0}
-                  aria-label={copy.actions.redo}
-                  title={`${copy.actions.redo} (Ctrl+Shift+Z)`}
-                  onClick={redo}
-                >
-                  <RiArrowGoForwardLine />
-                </Button>
+                <HoverHint content={`${copy.actions.undo} (Ctrl+Z)`}>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    disabled={history.past.length === 0}
+                    aria-label={copy.actions.undo}
+                    onClick={undo}
+                  >
+                    <RiArrowGoBackLine />
+                  </Button>
+                </HoverHint>
+                <HoverHint content={`${copy.actions.redo} (Ctrl+Shift+Z)`}>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    disabled={history.future.length === 0}
+                    aria-label={copy.actions.redo}
+                    onClick={redo}
+                  >
+                    <RiArrowGoForwardLine />
+                  </Button>
+                </HoverHint>
               </div>
             </div>
           ) : (
@@ -1058,13 +1144,13 @@ function DashboardBody({
             {copy.empty}
           </p>
         ) : (
-          // SSR planned card reads for the default range; hand them over only
-          // once that range is applied so the first render matches them.
+          // The first cards were read for the default range; hand them over
+          // only once that range is applied, so the first render matches them.
           <DashboardReadTransportProvider
             ready={rangeApplied}
             reads={
               !hasRefreshed && rangeApplied && currentRange === defaultRange
-                ? reads
+                ? opening?.reads
                 : null
             }
           >
@@ -1074,34 +1160,36 @@ function DashboardBody({
               renderCard={(placement) => {
                 const card = cards.get(placement.cardId);
                 if (!card) return null;
-                const body = (
-                  <CardRenderer
-                    card={card}
-                    size={placement.size}
-                    locale={locale}
-                    messages={messages}
-                    showComparison={showComparison}
-                    catalog={catalog}
-                  />
-                );
+                const body = renderCard(card, placement.size);
                 if (!draft) {
                   return (
                     <div className="group/card h-full">
                       <CardChromeProvider
                         value={{
-                          icon: headerIcon(card.visualization.type),
+                          icon: canvasHeaderIcon(card),
                           actions: (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-xs"
-                              className="opacity-0 transition-opacity group-hover/card:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
-                              aria-label={copy.card.expand}
-                              title={copy.card.expand}
-                              onClick={() => setExpanded(card)}
-                            >
-                              <RiFullscreenLine />
-                            </Button>
+                            <HoverHint content={copy.card.expand}>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-xs"
+                                className="opacity-0 transition-opacity group-hover/card:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
+                                aria-label={copy.card.expand}
+                                data-canvas-expand-dashboard={dashboard.id}
+                                data-canvas-expand-card={card.id}
+                                onClick={(event) => {
+                                  expandTrigger.current = rememberCanvasExpand(
+                                    event.currentTarget,
+                                    dashboard.id,
+                                    card.id,
+                                  );
+                                  setExpanded({ card, size: placement.size });
+                                  setExpandOpen(true);
+                                }}
+                              >
+                                <RiFullscreenLine />
+                              </Button>
+                            </HoverHint>
                           ),
                         }}
                       >
@@ -1121,6 +1209,14 @@ function DashboardBody({
                     onEdit={() =>
                       setEditorTarget({ card, size: placement.size })
                     }
+                    onCopy={() => {
+                      setCopying({
+                        card,
+                        size: placement.size,
+                        name: canvasDefaultTitle(card, messages),
+                      });
+                      setCopyingOpen(true);
+                    }}
                     onDragStart={() => setDragging(card.id)}
                     onDrop={() => {
                       if (!dragging || dragging === card.id) return;
@@ -1129,7 +1225,7 @@ function DashboardBody({
                         columns,
                       ).map((item) => item.cardId);
                       setDraft(
-                        moveCard(
+                        moveCanvasCard(
                           draft,
                           dragging,
                           order.indexOf(card.id),
@@ -1171,59 +1267,80 @@ function DashboardBody({
       </AutoResizer>
 
       {lastEditorTarget ? (
-        <CardEditorDialog
-          key={editorSession}
-          open={editorTarget !== null}
-          onOpenChange={(open) => {
-            if (!open) setEditorTarget(null);
-          }}
-          card={lastEditorTarget.card}
-          size={lastEditorTarget.size}
-          catalog={catalog}
-          locale={locale}
-          messages={messages}
-          onSubmit={(card, size) => {
-            setDraft((current) => {
-              const base = current ?? dashboard.config;
-              if (!lastEditorTarget.card) return addCard(base, card, size);
-              const updated = updateCard(base, card);
-              return size === lastEditorTarget.size
-                ? updated
-                : setCardSize(updated, card.id, size, columns);
-            });
-            setEditorTarget(null);
-          }}
-        />
+        <Suspense fallback={null}>
+          <CanvasEditorDialog
+            key={editorSession}
+            open={editorTarget !== null}
+            onOpenChange={(open) => {
+              if (!open) setEditorTarget(null);
+            }}
+            initialCard={lastEditorTarget.card}
+            initialSize={lastEditorTarget.size}
+            config={config}
+            columns={columns}
+            catalog={catalog}
+            locale={locale}
+            messages={messages}
+            host={canvasHost}
+            selection={canvasSelection}
+            onSubmit={(card, size) => {
+              setDraft((current) =>
+                putCanvasCard(current ?? dashboard.config, card, size, columns),
+              );
+              setEditorTarget(null);
+            }}
+          />
+        </Suspense>
       ) : null}
 
-      <ResponsiveDialog
-        open={expanded !== null}
-        onOpenChange={(open) => {
-          if (!open) setExpanded(null);
-        }}
-      >
-        <ResponsiveDialogContent desktopClassName="max-w-5xl">
-          <ResponsiveDialogHeader>
+      <AddCardDialog
+        item={copying}
+        open={copyingOpen}
+        onOpenChange={setCopyingOpen}
+        userId={userId}
+        currentId={dashboard.id}
+        catalog={catalog}
+        dashboardHref={dirty ? undefined : links.dashboard}
+        messages={messages}
+      />
+
+      <ResponsiveDialog open={expandOpen} onOpenChange={setExpandOpen}>
+        <ResponsiveDialogContent
+          // Fade only: charts measure themselves while a zoom is still
+          // running, then jump to their real size.
+          desktopClassName="max-w-6xl px-0 data-open:zoom-in-100 data-closed:zoom-out-100"
+          // Focusing the first control would open its tooltip.
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            (event.currentTarget as HTMLElement).focus();
+          }}
+          onCloseAutoFocus={(event) => {
+            const trigger = expandTrigger.current;
+            expandTrigger.current = null;
+            if (!trigger) return;
+            event.preventDefault();
+            restoreCanvasExpand(
+              trigger,
+              event.target instanceof Node ? event.target : null,
+            );
+          }}
+        >
+          <ResponsiveDialogHeader className="md:px-4">
             <ResponsiveDialogTitle icon={RiFullscreenLine}>
-              {expanded?.title ||
-                (copy.visualizations as Record<string, string>)[
-                  expanded?.visualization.type ?? ""
-                ] ||
-                copy.card.expand}
+              {expanded?.card.title ||
+                (expanded && canvasDefaultTitle(expanded.card, messages)) ||
+                (expanded?.card.visualization.mode === "preset"
+                  ? canvasChartLabel(
+                      expanded.card.visualization.presetId,
+                      locale,
+                    )
+                  : copy.card.expand)}
             </ResponsiveDialogTitle>
           </ResponsiveDialogHeader>
-          <ResponsiveDialogBody>
+          <ResponsiveDialogBody className="px-0">
             {expanded ? (
-              // The densest size keeps every renderer readable when enlarged.
-              <div className="h-[min(70dvh,40rem)]">
-                <CardRenderer
-                  card={expanded}
-                  size="bigCube"
-                  locale={locale}
-                  messages={messages}
-                  showComparison={showComparison}
-                  catalog={catalog}
-                />
+              <div key={expanded.card.id} className="h-[min(75dvh,46rem)]">
+                {renderCard(expanded.card, expanded.size, true)}
               </div>
             ) : null}
           </ResponsiveDialogBody>
@@ -1416,17 +1533,53 @@ function DashboardBody({
       </AlertDialog>
     </div>
   );
-  return (
-    <DashboardRefreshContext.Provider value={activeRefreshSnapshot}>
-      {content}
-    </DashboardRefreshContext.Provider>
-  );
+  return content;
+}
+
+/** How long the page waits for what was started ahead; it then reads the rest
+ * itself. The server gives up earlier, so only a lost connection takes this
+ * long. */
+const OPENING_LIMIT_MS = 20_000;
+
+function useOpeningReads(
+  opening: DashboardOpening | null,
+): DashboardOpeningReads | null | undefined {
+  const [started, setStarted] = useState<
+    DashboardOpeningReads | null | undefined
+  >(opening ? undefined : null);
+  useEffect(() => {
+    if (!opening) return;
+    let current = true;
+    // One limit for the answer and for every card in it.
+    const limit = new Promise<null>((resolve) => {
+      setTimeout(() => resolve(null), OPENING_LIMIT_MS);
+    });
+    void Promise.race([opening.reads.catch(() => null), limit]).then(
+      (value) => {
+        if (!current) return;
+        setStarted(
+          value && {
+            ...value,
+            reads: Object.fromEntries(
+              Object.entries(value.reads).map(([key, read]) => [
+                key,
+                Promise.race([read, limit]),
+              ]),
+            ),
+          },
+        );
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [opening]);
+  return started;
 }
 
 export function CustomDashboardPage({
   dashboardId,
-  deferred,
-  reads,
+  opening: routeOpening,
   userId,
   locale,
   messages,
@@ -1434,10 +1587,8 @@ export function CustomDashboardPage({
   links,
 }: {
   readonly dashboardId: string;
-  /** SSR snapshot of the config; null on client navigation. */
-  readonly deferred?: Promise<DashboardResponse | null> | null;
-  /** First-screen card reads streamed by SSR. */
-  readonly reads?: DeferredPrivateReads | null;
+  /** The config and first cards from SSR; null on client navigation. */
+  readonly opening?: DashboardOpening | null;
   readonly userId: string;
   readonly locale: Locale;
   readonly messages: AppMessages;
@@ -1447,8 +1598,19 @@ export function CustomDashboardPage({
 }) {
   const copy = messages.customDashboards;
   const appliedDefaults = useRef<string | null>(null);
+  const [opening] = useState(
+    () => routeOpening ?? currentDashboardOpening(dashboardId),
+  );
+  useEffect(() => showDashboard(dashboardId, opening), [dashboardId, opening]);
+  const openingReads = useOpeningReads(opening);
+  const [openedPeriod] = useState(useShownPeriod());
   const query = useQuery(
-    dashboardDetailQueryOptions(userId, dashboardId, deferred),
+    canvasDashboardDetailQueryOptions(
+      userId,
+      dashboardId,
+      opening?.deferred,
+      opening?.startedAt,
+    ),
   );
   const teamId = query.data?.dashboard.teamId;
   const catalogTeams = useMemo(
@@ -1475,8 +1637,14 @@ export function CustomDashboardPage({
           messages={messages}
           catalog={catalog}
           links={links}
-          reads={reads}
+          opening={
+            openingReads &&
+            openingReads.revision !== query.data.dashboard.revision
+              ? null
+              : openingReads
+          }
           appliedDefaults={appliedDefaults}
+          openedPeriod={openedPeriod}
         />
       ) : state === "loading" ? (
         <div className="flex min-h-64 items-center justify-center">

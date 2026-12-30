@@ -1,10 +1,18 @@
 import { z } from "zod";
 
+import {
+  type AgentIssue,
+  AgentValidationError,
+} from "@/lib/agent/validation/issues";
 import { resolveApiV1TimeRange } from "@/lib/api-v1/analytics/time-range";
 import {
   AnalyticsTimeRangeInputDtoSchema,
+  revenueCurrencyShape,
+  revenueOrderShape,
   SiteQueryFilterDtoSchema,
 } from "@/lib/api-v1/contract/dto/analytics";
+import { publicRule } from "@/lib/api-v1/contract/dto/public-rule";
+import { SessionPathSearchDtoSchema } from "@/lib/api-v1/contract/dto/session-path-options";
 import {
   CreateAnnotationBodySchema,
   CreateFunnelBodySchema,
@@ -41,6 +49,14 @@ import {
 import { eventTargetFromKey } from "@/lib/edge/analytics/contract/event-identity";
 import { assertAnalyticsFilterAccess } from "@/lib/edge/analytics/contract/filter-access";
 import { isReportingTimeZone } from "@/lib/edge/analytics/contract/helpers";
+import type {
+  CanonicalSession,
+  CanonicalVisitor,
+} from "@/lib/edge/analytics/contract/operation-results";
+import {
+  readInsight,
+  readInsightChanges,
+} from "@/lib/edge/insights/insight-store";
 import { reportWindow } from "@/lib/edge/performance-report/ae";
 import { collectScheduledTaskPerformance } from "@/lib/edge/performance-report/tasks";
 import { SCHEDULED_TASKS } from "@/lib/edge/scheduled-tasks/registry";
@@ -56,9 +72,18 @@ import {
   previewResourceUpdate,
 } from "@/lib/resources/mutation/preview";
 import { assertExpectedVersion } from "@/lib/resources/mutation/version";
+import { projectRevenueOrders } from "@/lib/revenue/results";
+import { sessionPathContext } from "@/lib/session-paths/results";
 
 import { runAnnotation } from "./annotation-resource";
-import { throwMcpAnalyticsError } from "./errors";
+import { dashboardCardReadIds } from "./dashboard-resource";
+import { McpFilterError, throwMcpAnalyticsError } from "./errors";
+import { filterIssueOf } from "./filter-issue";
+import {
+  assertOneRevenueCurrency,
+  orderRecord,
+  revenueResult,
+} from "./revenue";
 import {
   createSavedFilterSchema,
   runSavedFilter,
@@ -82,30 +107,109 @@ const event = {
   type: z.enum(["event", "visitor", "session"]),
   timeRange: AnalyticsTimeRangeInputDtoSchema,
 };
+const orderFields = { ...revenueCurrencyShape, ...revenueOrderShape };
+/** The parameters that only a search for orders has. */
+function orderSearch(input: object) {
+  const search = z.object(orderFields).parse(input);
+  assertOneRevenueCurrency(search, [], { topic: "search_records" });
+  return search;
+}
+/** Arguments of a record search that do not go together. */
+function recordSearchConflicts(input: { type: string }): AgentIssue[] {
+  const given = (key: string) =>
+    (input as Record<string, unknown>)[key] !== undefined;
+  const { type } = input;
+  const conflict = (key: string, reason: string, suggestion: string) =>
+    given(key) ? [{ path: [key], reason, suggestion }] : [];
+  const related = given("relatedTo");
+  return [
+    ...(type === "order"
+      ? conflict(
+          "relatedTo",
+          "not_supported_for_type",
+          "Use relatedTo with type=event, or omit it.",
+        )
+      : Object.keys(orderFields).flatMap((key) =>
+          conflict(key, "not_supported_for_type", "Only for type=order."),
+        )),
+    ...(type === "event" && !related
+      ? []
+      : conflict(
+          "eventKey",
+          related ? "not_supported_with_relatedTo" : "not_supported_for_type",
+          "Use eventKey with type=event and without relatedTo.",
+        )),
+    ...(type === "session" && !related
+      ? []
+      : conflict(
+          "sessionPath",
+          related ? "not_supported_with_relatedTo" : "not_supported_for_type",
+          "Use sessionPath with type=session and without relatedTo.",
+        )),
+    ...(type === "order" ||
+    (type === "event" && !related) ||
+    (type === "session" && !related && given("sessionPath"))
+      ? []
+      : conflict(
+          "filter",
+          related ? "not_supported_with_relatedTo" : "not_supported_for_type",
+          related
+            ? "relatedTo already selects one visitor or session. Omit filter."
+            : type === "session"
+              ? "Add sessionPath={} to filter sessions, or filter with type=event."
+              : "Filter with type=event, or with type=session and sessionPath={}.",
+        )),
+  ];
+}
 export const extra = {
   get_resource: {
     scope: "analysis:read",
     description:
-      "Read a definition, data or both. Use a site ID matching subject.id for site overview or Project definition (type, stable slug and domain; null domain indicates legacy data needing repair). Use includeConfig=true for site management metadata, or tracking_settings for the current tracking configuration. Data returns goal summary, funnel analysis or overview with the shared filter applied.",
-    schema: z.strictObject({
-      subject: resourceSubject,
-      type: z.enum([
-        "site",
-        "project",
-        "tracking_settings",
-        "goal",
-        "funnel",
-        "saved_filter",
-        "annotation",
-        "dashboard",
-      ]),
-      id,
-      view: z.enum(["definition", "data", "both"]).default("definition"),
-      timeRange: AnalyticsTimeRangeInputDtoSchema.optional(),
-      includeConfig: z.boolean().optional(),
-      includeReferences: z.boolean().optional(),
-      cardId: id.optional(),
-    }),
+      "Read a definition, data or both. For dashboards, cardId selects one card for data/both; Canvas V2 is returned by default, including for historical V1 rows, without writing. Use a matching site ID for a site overview (view=data) or a site or Project definition (site:read), includeConfig=true for site management metadata, or tracking_settings for the current tracking configuration.",
+    schema: z
+      .strictObject({
+        subject: resourceSubject,
+        type: z.enum([
+          "site",
+          "project",
+          "tracking_settings",
+          "goal",
+          "funnel",
+          "saved_filter",
+          "annotation",
+          "dashboard",
+          "insight",
+          "notification_rule",
+        ]),
+        id,
+        view: z.enum(["definition", "data", "both"]).default("definition"),
+        timeRange: AnalyticsTimeRangeInputDtoSchema.optional(),
+        includeConfig: z.boolean().optional(),
+        configVersion: z.literal(2).optional(),
+        includeReferences: z.boolean().optional(),
+        cardId: id.optional(),
+        cardIds: dashboardCardReadIds.optional(),
+      })
+      .refine(
+        ({ type, view, cardId, cardIds, includeConfig }) =>
+          cardIds === undefined ||
+          (type === "dashboard" &&
+            view === "data" &&
+            !cardId &&
+            !includeConfig),
+        {
+          path: ["cardIds"],
+          ...publicRule("Use cardIds by itself for dashboard view=data"),
+        },
+      )
+      .refine(
+        ({ type, configVersion }) =>
+          configVersion === undefined || type === "dashboard",
+        {
+          path: ["configVersion"],
+          ...publicRule("Canvas configVersion is dashboard-only"),
+        },
+      ),
   },
   save_resource: {
     scope: "analysis:write",
@@ -206,15 +310,20 @@ export const extra = {
   search_records: {
     scope: "analytics_detail:read",
     description:
-      "List events for up to seven days. With journey:read list visitors, sessions or related events using relatedTo.",
+      "List events for up to seven days, or orders for up to a year. With journey:read list visitors, sessions or related events using relatedTo, or the sessions behind session_paths with sessionPath for up to a year.",
     schema: z.strictObject({
       ...event,
+      type: z.enum(["event", "order", "visitor", "session"]),
+      ...orderFields,
       filter: SiteQueryFilterDtoSchema.optional(),
       eventKey: z
         .string()
         .min(1)
         .max(132)
-        .refine((key) => eventTargetFromKey(key) !== null)
+        .refine(
+          (key) => eventTargetFromKey(key) !== null,
+          publicRule("Use custom:<name> or system:<registered name>"),
+        )
         .optional(),
       includeRelated: z.boolean().optional(),
       funnelStage: z
@@ -224,6 +333,7 @@ export const extra = {
           outcome: z.enum(["reached", "unconverted_in_range"]),
         })
         .optional(),
+      sessionPath: SessionPathSearchDtoSchema.optional(),
       relatedTo: z
         .strictObject({ type: z.enum(["visitor", "session"]), id })
         .optional(),
@@ -238,10 +348,11 @@ export const extra = {
   get_record: {
     scope: "analytics_detail:read",
     description:
-      "Read one event, or a visitor or session summary with journey:read. Excludes location, name, URLs and payload.",
+      "Read one event, or with journey:read one page view or a visitor or session summary. Excludes city, name, query strings, full referrer addresses and payload.",
     schema: z.strictObject({
       ...event,
-      id,
+      // As long as a stored visit ID may be.
+      id: z.string().min(1).max(128),
       includeRelated: z.boolean().optional(),
     }),
   },
@@ -300,9 +411,12 @@ export function requiredScopes(scope: string) {
   ];
 }
 export type Extra = keyof typeof extra;
+/** A page path as records give it out, never with a query string or fragment. */
+const recordPath = (pathname: string) => pathname.split(/[?#]/, 1)[0] || null;
 export function resourceOperationScope(name: Extra, args: unknown): string {
   const input = args as {
     type?: unknown;
+    view?: unknown;
     includeConfig?: unknown;
     funnelStage?: unknown;
   } | null;
@@ -310,10 +424,21 @@ export function resourceOperationScope(name: Extra, args: unknown): string {
     return "analysis:read";
   if (name === "get_resource") {
     if (input?.type === "tracking_settings") return "tracking:read";
-    if (input?.type === "site" && input.includeConfig === true)
-      return "site:read";
+    // A definition is what the REST API gives out for site:read. The data of a
+    // site is its overview, which any connection can query.
+    if (input?.type === "project") return "site:read";
+    if (input?.type === "site")
+      return input.view === "data" && !input.includeConfig
+        ? "analytics:read"
+        : "site:read";
   }
   return extra[name].scope;
+}
+/** What discover needs beyond analytics:read. Listing sites needs nothing
+ * more: every query starts from a site ID. */
+export function discoveryScopes(type: unknown): string[] {
+  if (type === "resource") return ["analysis:read"];
+  return type === "project" ? ["site:read"] : [];
 }
 
 export function canUse(
@@ -323,12 +448,78 @@ export function canUse(
   return (
     (principal.kind === "oauth" || name === "get_resource") &&
     (principal.scopes.includes(extra[name].scope) ||
-      (principal.kind === "oauth" &&
-        name === "get_resource" &&
+      (name === "get_resource" &&
         (principal.scopes.includes("site:read") ||
-          principal.scopes.includes("tracking:read"))))
+          (principal.kind === "oauth" &&
+            principal.scopes.includes("tracking:read")))))
   );
 }
+// Scope is checked by the OAuth dispatcher before these reads. The projection
+// omits recipient metadata, message bodies and internal evaluation state.
+const notificationRuleSummary = `id, site_id AS siteId, name, description, type, enabled,
+  last_checked_at AS lastCheckedAt, last_triggered_at AS lastTriggeredAt, next_run_at AS nextRunAt`;
+
+export async function discoverMcpNotificationRules(
+  env: Env,
+  teamId: string,
+  grantId: string,
+  input: { cursor?: string; limit: number; search: string },
+) {
+  const { limit, search } = input;
+  const binding = await paginationBinding([
+    "mcp-notification-rules-v1",
+    teamId,
+    grantId,
+    search,
+  ]);
+  const cursor = await decodePageCursor(
+    env,
+    binding,
+    input.cursor,
+    "notification-rules",
+    (value) => (typeof value === "string" && value ? value : null),
+  );
+  const { results } = await createDatabaseRuntime(env.DB).all<{ id: string }>({
+    sql: `SELECT ${notificationRuleSummary} FROM notification_rules
+          WHERE team_id=? AND id>? AND instr(lower(name),lower(?))>0 ORDER BY id LIMIT ?`,
+    bindings: [teamId, cursor ?? "", search, limit + 1],
+    tag: "mcp.notification_rules.all",
+  });
+  const items = results.slice(0, limit);
+  const hasMore = results.length > limit;
+  return {
+    items,
+    hasMore,
+    cursor: hasMore
+      ? await encodePageCursor(env, binding, items.at(-1)!.id)
+      : null,
+  };
+}
+
+export async function readMcpNotificationRule(
+  env: Env,
+  teamId: string,
+  id: string,
+  now: number,
+) {
+  const db = createDatabaseRuntime(env.DB);
+  const rule = await db.first({
+    sql: `SELECT ${notificationRuleSummary} FROM notification_rules WHERE team_id=? AND id=?`,
+    bindings: [teamId, id],
+    tag: "mcp.notification_rules.first",
+  });
+  if (!rule) throw Error("unavailable");
+  const to = Math.floor(now / 1000);
+  const from = to - 7 * 86_400;
+  const { results } = await db.all({
+    sql: `SELECT delivery_status AS status, COUNT(*) AS count FROM notification_messages
+          WHERE rule_id=? AND team_id=? AND created_at>=? AND created_at<? GROUP BY delivery_status ORDER BY delivery_status`,
+    bindings: [id, teamId, from, to],
+    tag: "mcp.notification_messages.delivery",
+  });
+  return { data: { ...rule, delivery: { from, to, statuses: results } } };
+}
+
 export async function runExtra(
   name: Extra,
   args: unknown,
@@ -387,6 +578,7 @@ export async function runExtra(
           cursor?.id ?? "",
           input.limit + 1,
         ],
+        tag: "mcp.scheduled_task_runs.all",
       });
       const items = results.slice(0, input.limit);
       const last = items.at(-1);
@@ -417,6 +609,7 @@ export async function runExtra(
     }>({
       sql: "SELECT task_key AS taskKey,status,COUNT(*) AS runs FROM scheduled_task_runs WHERE scope_type='system' AND started_at_ms >= ? AND started_at_ms < ? GROUP BY task_key,status",
       bindings: [from, to],
+      tag: "mcp.scheduled_task_runs.summary",
     });
     return {
       data: {
@@ -447,6 +640,7 @@ export async function runExtra(
         END AS reason_category
         FROM scheduled_task_runs WHERE id=? AND scope_type='system'`,
       bindings: [id],
+      tag: "mcp.scheduled_task_runs.first",
     });
     if (!data) throw Error("unavailable");
     return { data };
@@ -463,6 +657,7 @@ export async function runExtra(
   const parsed = extra[name].schema.parse(args);
   if (
     parsed.type === "tracking_settings" ||
+    parsed.type === "notification_rule" ||
     (name === "get_resource" &&
       parsed.type === "site" &&
       "includeConfig" in parsed &&
@@ -480,8 +675,14 @@ export async function runExtra(
       "includeRelated" in parsed && parsed.includeRelated === true;
     if (includeRelated && !scopes.includes("journey:read"))
       throw Error("denied");
-    if ((filter || eventKey) && (parsed.type !== "event" || related))
-      throw Error("invalid_input");
+    const order = parsed.type === "order" ? orderSearch(parsed) : undefined;
+    const sessionPath =
+      "sessionPath" in parsed ? parsed.sessionPath : undefined;
+    const conflicts = recordSearchConflicts(parsed);
+    if (conflicts.length)
+      throw new AgentValidationError(conflicts, {
+        topic: name,
+      });
     const recordFilter =
       filter && resolveRecordFilters
         ? await resolveRecordFilters(siteId, filter, signal)
@@ -489,9 +690,16 @@ export async function runExtra(
     if (filter && !recordFilter) throw Error("invalid_filter");
     const funnelStage =
       "funnelStage" in parsed ? parsed.funnelStage : undefined;
-    let analysisContext: JourneyAnalysisContext | undefined;
+    let analysisContext: JourneyAnalysisContext | undefined =
+      (sessionPath && sessionPathContext(sessionPath)) || undefined;
     if (funnelStage) {
-      if (parsed.type === "event" || related || includeRelated)
+      if (
+        parsed.type === "event" ||
+        order ||
+        related ||
+        includeRelated ||
+        sessionPath
+      )
         throw Error("invalid_input");
       if (
         !["analysis:read", "journey:read", "analytics_detail:read"].every(
@@ -550,6 +758,7 @@ export async function runExtra(
         grantId ?? keyId ?? "apiKey",
         [...scopes].sort(),
         ...(analysisContext ? [analysisContext] : []),
+        ...(order ? [order] : []),
         ...(filter || eventKey || includeRelated
           ? [filter, recordFilter, eventKey, includeRelated]
           : []),
@@ -563,7 +772,11 @@ export async function runExtra(
       parsed.timeRange,
       snapshot.capturedAtMs,
     );
-    if (!range || Date.parse(range.to) - Date.parse(range.from) > 7 * 86400000)
+    if (
+      !range ||
+      Date.parse(range.to) - Date.parse(range.from) >
+        (order || sessionPath ? 366 : 7) * 86400000
+    )
       throw Error("invalid_range");
     const time = createQueryTime(
       Date.parse(range.from),
@@ -575,8 +788,9 @@ export async function runExtra(
       limit: requestedPage?.limit ?? 20,
       cursor: snapshot.cursor,
     };
-    const journey = parsed.type !== "event" || !!related;
-    if (journey && !scopes.includes("journey:read")) throw Error("denied");
+    const journey = (parsed.type !== "event" && !order) || !!related;
+    const paths = scopes.includes("journey:read");
+    if (journey && !paths) throw Error("denied");
     const base = siteQueryContext(siteId, "api-v1");
     const context = {
       ...base,
@@ -595,6 +809,8 @@ export async function runExtra(
                 "visitor-sessions",
               ] as const)
             : []),
+          ...(paths ? (["journey-event-detail"] as const) : []),
+          ...(order ? (["revenue-orders"] as const) : []),
           "event-records",
           "event-record-detail",
         ] as const),
@@ -603,6 +819,38 @@ export async function runExtra(
     };
     const runtime = createEdgeSiteAnalyticsRuntime({ env, siteId });
     const execution = { signal, capturedAtMs: now };
+    if (order) {
+      const { currency, convertTo, refundStatus, link, search } = order;
+      const result = revenueResult(
+        await runtime.execute(
+          "revenue-orders",
+          {
+            context,
+            time,
+            page: pageRequest,
+            currency: convertTo ?? currency,
+            convert: convertTo !== undefined,
+            refund: refundStatus,
+            link,
+            search,
+            ...(recordFilter ? { filters: recordFilter } : {}),
+          },
+          execution,
+        ),
+        convertTo,
+        (page) => projectRevenueOrders(page, convertTo),
+      );
+      if (!result.ok) throwMcpAnalyticsError(result.error);
+      const page = await wrapAnalyticsPage(result.data, snapshot);
+      return {
+        data: page.items.map((item) =>
+          orderRecord(item, convertTo, includeRelated),
+        ),
+        pagination: page.pagination,
+        range,
+        currencyConversion: result.meta.currencyConversion,
+      };
+    }
     if (journey) {
       const visitor = ({
         visitorId,
@@ -610,13 +858,19 @@ export async function runExtra(
         lastSeenAt,
         sessions,
         views,
-      }: {
-        visitorId: string;
-        firstSeenAt: number;
-        lastSeenAt: number;
-        sessions: number;
-        views: number;
-      }) => ({ visitorId, firstSeenAt, lastSeenAt, sessions, views });
+        referrerHost,
+        country,
+        deviceType,
+      }: CanonicalVisitor) => ({
+        visitorId,
+        firstSeenAt,
+        lastSeenAt,
+        sessions,
+        views,
+        referrerHost: referrerHost || null,
+        country: country || null,
+        deviceType: deviceType || null,
+      });
       const session = ({
         sessionId,
         visitorId,
@@ -625,41 +879,41 @@ export async function runExtra(
         durationMs,
         views,
         events,
-      }: {
-        sessionId: string;
-        visitorId: string;
-        startedAt: number;
-        endedAt: number;
-        durationMs: number;
-        views: number;
-        events: number;
-      }) => ({
+        entryPath,
+        referrerHost,
+        country,
+        deviceType,
+      }: CanonicalSession) => ({
         sessionId,
         startedAt,
         endedAt,
         durationMs,
         views,
         events,
+        entryPath: recordPath(entryPath),
+        referrerHost: referrerHost || null,
+        country: country || null,
+        deviceType: deviceType || null,
         ...(includeRelated ? { visitorId: visitorId || null } : {}),
       });
       if ("id" in parsed) {
         if (parsed.type === "visitor") {
           const r = await runtime.execute(
             "visitor-detail",
-            { context, time, visitorId: parsed.id },
+            { context, time, visitorId: parsed.id, withinWindow: true },
             execution,
           );
           if (!r.ok) throwMcpAnalyticsError(r.error);
-          if (!r.data) throw Error("unavailable");
+          if (!r.data) throw Error("record_not_found");
           return { data: visitor(r.data.visitor), range };
         }
         const r = await runtime.execute(
           "session-detail",
-          { context, time, sessionId: parsed.id },
+          { context, time, sessionId: parsed.id, withinWindow: true },
           execution,
         );
         if (!r.ok) throwMcpAnalyticsError(r.error);
-        if (!r.data) throw Error("unavailable");
+        if (!r.data) throw Error("record_not_found");
         return { data: session(r.data.session), range };
       }
       const query = {
@@ -667,6 +921,7 @@ export async function runExtra(
         time,
         page: pageRequest,
         ...(analysisContext ? { analysisContext } : {}),
+        ...(recordFilter ? { filters: recordFilter } : {}),
       };
       if (parsed.type === "visitor" && !related) {
         const r = await runtime.execute("visitors", query, execution);
@@ -713,16 +968,18 @@ export async function runExtra(
             kind,
             occurredAt,
             eventType,
+            pathname,
             visitId,
             sessionId,
             visitorId,
           }) => ({
             id,
             kind,
+            eventName: eventType,
             occurredAt,
+            pathname: recordPath(pathname),
             ...(includeRelated
               ? {
-                  eventName: eventType,
                   visitId: visitId || null,
                   sessionId: sessionId || null,
                   visitorId: visitorId || null,
@@ -770,8 +1027,44 @@ export async function runExtra(
         execution,
       );
       if (!detail.ok) throwMcpAnalyticsError(detail.error);
-      if (!detail.data) throw Error("unavailable");
-      return { data: redact(detail.data.event), range };
+      if (detail.data) {
+        const { event } = detail.data;
+        return {
+          data: {
+            ...redact(event),
+            ...(paths ? { pathname: recordPath(event.pathname) } : {}),
+          },
+          range,
+        };
+      }
+      // A timeline also lists page views, which are stored as visits.
+      const view = paths
+        ? await runtime.execute(
+            "journey-event-detail",
+            { context, time, eventId: parsed.id, eventKind: "pageview" },
+            execution,
+          )
+        : undefined;
+      if (view && !view.ok) throwMcpAnalyticsError(view.error);
+      if (!view?.data) throw Error("record_not_found");
+      const { event } = view.data;
+      return {
+        data: {
+          eventId: event.eventId,
+          kind: event.eventKind,
+          eventName: event.eventName,
+          occurredAt: event.occurredAt,
+          pathname: recordPath(event.pathname),
+          ...(includeRelated
+            ? {
+                sessionId: event.sessionId || null,
+                visitorId: event.visitorId || null,
+                visitId: event.visitId,
+              }
+            : {}),
+        },
+        range,
+      };
     }
     const page = await runtime.execute(
       "event-records",
@@ -789,6 +1082,50 @@ export async function runExtra(
       data: page.data.items.map(redact),
       pagination: (await wrapAnalyticsPage(page.data, snapshot)).pagination,
       range,
+    };
+  }
+  if (
+    name === "get_resource" &&
+    "view" in parsed &&
+    parsed.type === "insight"
+  ) {
+    if (
+      parsed.view !== "definition" ||
+      parsed.timeRange ||
+      parsed.includeConfig ||
+      parsed.cardId
+    )
+      throw Error("invalid_input");
+    const insight = await readInsight(env, siteId, parsed.id);
+    if (!insight) throw Error("unavailable");
+    const {
+      id,
+      family,
+      direction,
+      status,
+      important,
+      startDay,
+      lastDay,
+      timeZone,
+      signals,
+      series,
+      handling,
+    } = insight;
+    return {
+      data: {
+        id,
+        family,
+        direction,
+        status,
+        important,
+        startDay,
+        lastDay,
+        timeZone,
+        signals,
+        series,
+        handling,
+        changes: await readInsightChanges(env, id),
+      },
     };
   }
   const context = { teamId, siteIds: [siteId] };
@@ -941,13 +1278,21 @@ export async function runExtra(
       scopes,
     });
   }
+  const checkGoalFilter = (filterDsl: string) => {
+    try {
+      validateGoalConfigForWrite({ filterDslVersion: 1, filterDsl });
+    } catch (error) {
+      const issue = filterIssueOf(error, {
+        path: ["data", "filterDsl"],
+        principal: { kind: actorUserId ? "oauth" : "apiKey", scopes },
+      });
+      throw issue ? new McpFilterError([issue]) : error;
+    }
+  };
   if ("action" in parsed && parsed.action === "create") {
     if (parsed.id || parsed.expectedVersion) throw Error("invalid_input");
     const data = CreateGoalBodySchema.parse(parsed.data);
-    validateGoalConfigForWrite({
-      filterDslVersion: 1,
-      filterDsl: data.filterDsl,
-    });
+    checkGoalFilter(data.filterDsl);
     if (parsed.dryRun)
       return previewResourceCreate("goal", { ...data, name: data.name.trim() });
     if (!parsed.idempotencyKey || !grantId) throw Error("invalid_input");
@@ -988,10 +1333,7 @@ export async function runExtra(
   const input = extra.save_resource.schema.parse(args);
   assertExpectedVersion(input.expectedVersion, version);
   const data = UpdateGoalBodySchema.parse(input.data);
-  validateGoalConfigForWrite({
-    filterDslVersion: 1,
-    filterDsl: data.filterDsl ?? current.value.filterDsl,
-  });
+  checkGoalFilter(data.filterDsl ?? current.value.filterDsl);
   if (input.dryRun)
     return previewResourceUpdate(
       "goal",

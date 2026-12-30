@@ -2,6 +2,7 @@ import {
   buildLocalityLocationValue,
   buildRegionLocationValue,
 } from "@/lib/analytics/geo-location";
+import type { QueryAudience } from "@/lib/edge/analytics/contract";
 import type { Env } from "@/lib/edge/types";
 
 import type {
@@ -21,6 +22,7 @@ import {
   visitSourceBindings,
 } from "./core";
 import type { D1ReadDiagnostics } from "./diagnostics";
+import { readWithVisitCards } from "./dimensions";
 import { mapGeoPointRow } from "./journey-helpers";
 import { scopedDatasetFor } from "./scoped-dataset";
 export async function querySessionLocationPointsFromD1(
@@ -64,6 +66,7 @@ export async function queryGeoPointsFromD1(
   filters: FilterDocument,
   limit: number,
   diagnostics?: D1ReadDiagnostics,
+  batch?: { readonly audience: QueryAudience; readonly signal?: AbortSignal },
 ): Promise<GeoPointAggregate> {
   const scopedDataset = scopedDatasetFor(siteId, window, filters);
   const filter = scopedDataset
@@ -87,16 +90,18 @@ export async function queryGeoPointsFromD1(
       ? condition.value
       : undefined;
   };
+  const isPublicAudience = batch?.audience === "public-share";
   const parsedGeo = {
     country: valueFor("geo.country"),
     regionCode: valueFor("geo.region"),
     city: valueFor("geo.city"),
   };
-  const level = !parsedGeo.country
-    ? "country"
-    : !parsedGeo.regionCode
-      ? "region"
-      : "city";
+  const level =
+    isPublicAudience || !parsedGeo.country
+      ? "country"
+      : !parsedGeo.regionCode
+        ? "region"
+        : "city";
   const source = scopedDataset?.visitRelation ?? "visit_source";
   const bindings = scopedDataset
     ? scopedDataset.bindings.map((binding) => binding.value)
@@ -169,22 +174,72 @@ LIMIT ${countLimit}
 `;
   let pointRows: Record<string, unknown>[];
   let countRows: Record<string, unknown>[];
+  // The shared statement counts by country.
+  const shared =
+    batch && level === "country" && !diagnostics
+      ? await readWithVisitCards(
+          env,
+          siteId,
+          window,
+          filters,
+          {
+            kind: "map",
+            pointLimit: limit,
+            includePoints: !isPublicAudience,
+          },
+          batch.audience,
+          batch.signal,
+        )
+      : undefined;
+  if (batch?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
   // Prepared filters can require expensive entity qualification. Reuse the
   // authorized visits without excluding invalid coordinates from the totals.
   // Empty Event scope has a direct source scan, so let each branch inline its
   // projection instead of writing and rereading a shared intermediate table.
   // Keep the direct compatibility reader separate.
-  if (scopedDataset) {
+  if (shared) {
+    const country = (row: Record<string, unknown>) => ({
+      ...row,
+      country: row.value,
+    });
+    pointRows = isPublicAudience
+      ? []
+      : shared
+          .filter((row) => row.rowKind === "point")
+          .map((row) => ({
+            ...country(row),
+            timestampMs: row.sessions,
+            pointCount: row.views,
+          }));
+    countRows = shared.filter((row) => row.rowKind === "count").map(country);
+  } else if (scopedDataset) {
     const materialization =
       scopedDataset.scope === "event" && filters.root === null
         ? "NOT MATERIALIZED"
         : "MATERIALIZED";
-    const countRegion =
-      level === "country" ? "NULL, NULL" : "region, regionCode";
-    const countCity = level === "city" ? "city" : "NULL";
-    const rows = await queryD1All<Record<string, unknown>>(
-      env,
-      `
+    if (isPublicAudience) {
+      pointRows = [];
+      countRows = await queryD1All<Record<string, unknown>>(
+        env,
+        `
+WITH
+${scopedDataset.ctes},
+shared_geo_visits AS ${materialization} (
+  SELECT country, session_id AS sessionId, visitor_id AS visitorId
+  FROM ${source}
+)
+${countSelect("shared_geo_visits")}
+`,
+        bindings,
+        diagnostics,
+      );
+    } else {
+      const countRegion =
+        level === "country" ? "NULL, NULL" : "region, regionCode";
+      const countCity = level === "city" ? "city" : "NULL";
+      const rows = await queryD1All<Record<string, unknown>>(
+        env,
+        `
 WITH
 ${scopedDataset.ctes},
 shared_geo_visits AS ${materialization} (
@@ -204,20 +259,40 @@ SELECT 'count', NULL, NULL, NULL, country, ${countRegion}, ${countCity},
   NULL, views, sessions, visitors
 FROM geo_counts
 `,
-      [...bindings, limit],
-      diagnostics,
-    );
-    pointRows = rows.filter((row) => row.rowKind === "point");
-    countRows = rows.filter((row) => row.rowKind === "count");
+        [...bindings, limit],
+        diagnostics,
+      );
+      pointRows = rows.filter((row) => row.rowKind === "point");
+      countRows = rows.filter((row) => row.rowKind === "count");
+    }
   } else {
     const ctes = buildVisitSourceCte();
-    const pointsSql = `
+    if (isPublicAudience) {
+      const countsSql = `
+WITH
+${ctes},
+filtered_visits AS (
+  SELECT country, session_id AS sessionId, visitor_id AS visitorId
+  FROM ${source}
+  ${filter?.clause ?? ""}
+)
+${countSelect("filtered_visits")}
+`;
+      pointRows = [];
+      countRows = await queryD1All<Record<string, unknown>>(
+        env,
+        countsSql,
+        bindings,
+        diagnostics,
+      );
+    } else {
+      const pointsSql = `
 WITH
 ${ctes},
 filtered_visits AS (${pointRollup(source, filter?.clause ?? "", coordinateClause)})
 ${pointSelect("filtered_visits")}
 `;
-    const countsSql = `
+      const countsSql = `
 WITH
 ${ctes},
 filtered_visits AS (
@@ -228,25 +303,26 @@ filtered_visits AS (
 )
 ${countSelect("filtered_visits")}
 `;
-    pointRows = await queryD1All<Record<string, unknown>>(
-      env,
-      pointsSql,
-      [...bindings, limit],
-      diagnostics,
-    );
-    countRows = await queryD1All<Record<string, unknown>>(
-      env,
-      countsSql,
-      bindings,
-      diagnostics,
-    );
+      pointRows = await queryD1All<Record<string, unknown>>(
+        env,
+        pointsSql,
+        [...bindings, limit],
+        diagnostics,
+      );
+      countRows = await queryD1All<Record<string, unknown>>(
+        env,
+        countsSql,
+        bindings,
+        diagnostics,
+      );
+    }
   }
-  const points = pointRows.map(mapGeoPointRow);
+  const points = isPublicAudience ? [] : pointRows.map(mapGeoPointRow);
   const countryCounts: GeoCountryCountRow[] = [];
   const regionCounts: GeoDimensionCountRow[] = [];
   const cityCounts: GeoDimensionCountRow[] = [];
 
-  if (!parsedGeo?.country) {
+  if (isPublicAudience || !parsedGeo?.country) {
     countryCounts.push(
       ...countRows.map((row) => ({
         country: String(row.country ?? ""),

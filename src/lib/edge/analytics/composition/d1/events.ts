@@ -3,6 +3,7 @@ import { typedQueryProviderFor } from "@/lib/edge/analytics/application/provider
 import { EMPTY_FILTER_DOCUMENT } from "@/lib/edge/analytics/contract";
 import { eventTargetName } from "@/lib/edge/analytics/contract/event-identity";
 import {
+  type EventSummaryCards,
   mapEventAnalyticsContextCards,
   mapEventField,
   mapEventFieldValue,
@@ -30,9 +31,14 @@ import {
   queryEventTypePageFromD1,
 } from "@/lib/edge/analytics/providers/d1/internal/events-summary";
 import {
+  queryEventTotalsFromD1,
+  queryEventTotalsTrendFromD1,
+} from "@/lib/edge/analytics/providers/d1/internal/events-totals";
+import {
   queryEventsTrendFromD1,
   queryEventTypeTrendFromD1,
 } from "@/lib/edge/analytics/providers/d1/internal/events-trend";
+import { withEventOrder } from "@/lib/edge/analytics/providers/d1/internal/revenue-order";
 import { readSiteEventRecords } from "@/lib/edge/analytics/providers/d1/operations/site-event-records";
 import { InvalidCursorError } from "@/lib/pagination";
 
@@ -46,6 +52,11 @@ import {
   stringField,
   timeWindow,
 } from "./shared";
+
+const NO_CARDS: EventSummaryCards = {
+  event: { name: [] },
+  page: { path: [], title: [], hostname: [] },
+};
 
 export function registerEventProviders(
   registry: AnalyticsProviderRegistry,
@@ -102,12 +113,15 @@ export function registerEventProviders(
       "event-summary",
       typedQueryProviderFor("event-summary", async (input) => {
         const request = input;
-        const data = await queryEventsSummaryFromD1(
+        const read = [
           options.env,
           options.siteId,
           timeWindow(request.time),
           request.filters ?? EMPTY_FILTER_DOCUMENT,
-        );
+        ] as const;
+        const data = request.totalsOnly
+          ? { summary: await queryEventTotalsFromD1(...read), cards: NO_CARDS }
+          : await queryEventsSummaryFromD1(...read);
         const events = Number(data.summary.events ?? 0);
         const sessions = Number(data.summary.sessions ?? 0);
         return {
@@ -129,6 +143,22 @@ export function registerEventProviders(
       typedQueryProviderFor("event-trend", async (input) => {
         const request = input;
         const interval = request.interval ?? "day";
+        if (request.totalsOnly) {
+          const points = await queryEventTotalsTrendFromD1(
+            options.env,
+            options.siteId,
+            timeWindow(request.time),
+            interval,
+            request.filters ?? EMPTY_FILTER_DOCUMENT,
+          );
+          return {
+            value: {
+              interval,
+              series: [],
+              data: points.map((point) => ({ ...point, eventsBySeries: {} })),
+            },
+          };
+        }
         return {
           value: {
             interval,
@@ -358,13 +388,17 @@ export function registerEventProviders(
       "event-record-detail",
       typedQueryProviderFor("event-record-detail", async (input) => {
         const request = input;
+        const { env, siteId } = options;
+        const detail = await queryEventRecordDetailFromD1(
+          env,
+          siteId,
+          stringField(request, "eventId"),
+          timeWindow(request.time),
+        );
         return {
-          value: await queryEventRecordDetailFromD1(
-            options.env,
-            options.siteId,
-            stringField(request, "eventId"),
-            timeWindow(request.time),
-          ),
+          value: request.includeOrder
+            ? await withEventOrder(env, siteId, detail)
+            : detail,
         };
       }),
     );

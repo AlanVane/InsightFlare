@@ -7,26 +7,37 @@ import {
   useRef,
   useState,
 } from "react";
+import { AutoResizer } from "@insightflare/ui/auto-resizer";
+import { AutoTransition } from "@insightflare/ui/auto-transition";
 import {
   HORIZONTAL_SCROLLBAR_OPTIONS,
   OverlayScrollbar,
 } from "@insightflare/ui/overlay-scrollbar";
 import {
+  RiAlertLine,
+  RiCalendar2Line,
   RiComputerLine,
   RiDashboardLine,
   RiDatabase2Line,
   RiErrorWarningLine,
+  RiFileChartLine,
   RiFileList3Line,
   RiFilter2Line,
   RiFlashlightLine,
   RiGlobalLine,
+  RiGroupLine,
+  RiLightbulbLine,
+  RiLineChartLine,
   RiListCheck3,
   RiMapPin2Line,
   RiMegaphoneLine,
+  RiMoneyDollarCircleLine,
+  RiNodeTree,
   RiPlugLine,
   RiPulseLine,
   RiRepeatLine,
   RiRobot2Line,
+  RiRouteLine,
   RiSettings3Line,
   RiShareForwardLine,
   RiShieldCheckLine,
@@ -44,14 +55,22 @@ import { usePathname } from "@/lib/router";
 import { cn } from "@/lib/utils";
 type AnalyticsTabKey =
   | "overview"
+  | "insights"
   | "realtime"
+  | "traffic"
+  | "audience"
+  | "conversions"
   | "pages"
   | "referrers"
   | "sessions"
+  | "paths"
   | "campaigns"
+  | "attribution"
+  | "patterns"
   | "events"
   | "funnels"
   | "goals"
+  | "revenue"
   | "visitors"
   | "retention"
   | "geo"
@@ -68,7 +87,19 @@ type AnalyticsTabKey =
   | "perf-samples"
   | "perf-do"
   | "integration-mcp"
-  | "integration-grants";
+  | "integration-grants"
+  | "settings-basic"
+  | "settings-collection"
+  | "settings-plugins"
+  | "settings-rules"
+  | "settings-reports"
+  | "settings-insights"
+  | "settings-danger";
+interface AnalyticsTabNotice {
+  label: string;
+  /** News is green, something left to do is yellow. */
+  tone: "news" | "pending";
+}
 interface AnalyticsTabItem {
   key: AnalyticsTabKey;
   href: string;
@@ -76,9 +107,15 @@ interface AnalyticsTabItem {
   queryKey?: string;
   queryValue?: string;
   queryDefault?: boolean;
+  /** Set for a tab that stands for several pages. */
+  active?: boolean;
+  /** Marks the tab with a dot and says why. */
+  notice?: AnalyticsTabNotice;
 }
 interface AnalyticsTabsProps {
   items: AnalyticsTabItem[];
+  /** Names the navigation when a page has more than one row of tabs. */
+  label?: string;
 }
 export function getAnalyticsSectionIcon(key: string) {
   if (key === "overview") return RiDashboardLine;
@@ -92,20 +129,33 @@ export function getAnalyticsSectionIcon(key: string) {
   if (key === "perf-do") return RiStackLine;
   if (key === "integration-mcp") return RiPlugLine;
   if (key === "integration-grants") return RiShieldCheckLine;
+  if (key === "insights" || key === "settings-insights") return RiLightbulbLine;
   if (key === "realtime") return RiPulseLine;
+  if (key === "traffic") return RiLineChartLine;
+  if (key === "audience") return RiGroupLine;
+  if (key === "conversions") return RiTargetLine;
   if (key === "pages") return RiFileList3Line;
   if (key === "referrers") return RiShareForwardLine;
   if (key === "sessions") return RiPulseLine;
+  if (key === "paths") return RiRouteLine;
   if (key === "campaigns") return RiMegaphoneLine;
+  if (key === "attribution") return RiNodeTree;
+  if (key === "patterns") return RiCalendar2Line;
   if (key === "events") return RiFlashlightLine;
   if (key === "funnels") return RiFilter2Line;
   if (key === "goals") return RiTargetLine;
+  if (key === "revenue") return RiMoneyDollarCircleLine;
   if (key === "visitors") return RiUser3Line;
   if (key === "retention") return RiRepeatLine;
   if (key === "geo") return RiMapPin2Line;
   if (key === "devices") return RiComputerLine;
   if (key === "performance") return RiSpeedUpLine;
-  if (key === "settings") return RiSettings3Line;
+  if (key === "settings" || key === "settings-basic") return RiSettings3Line;
+  if (key === "settings-collection") return RiShieldCheckLine;
+  if (key === "settings-plugins") return RiPlugLine;
+  if (key === "settings-rules") return RiFilter2Line;
+  if (key === "settings-reports") return RiFileChartLine;
+  if (key === "settings-danger") return RiAlertLine;
   return RiGlobalLine;
 }
 function normalizePathname(pathname: string): string {
@@ -117,6 +167,7 @@ function isTabActive(
   normalizedPathname: string,
   searchParams: URLSearchParams,
 ): boolean {
+  if (item.active !== undefined) return item.active;
   const itemPath = normalizePathname(item.href.split("?")[0] || item.href);
   if (item.queryKey) {
     const currentValue =
@@ -149,8 +200,36 @@ function globalNavigationSearchParams(
   }
   return next;
 }
+/** Makes room for the dot as it comes and takes it back as it goes. */
+function TabNotice({ notice }: { notice?: AnalyticsTabNotice }) {
+  return (
+    <AutoResizer animateWidth animateHeight={false} duration={0.2}>
+      <AutoTransition
+        initial={false}
+        duration={0.15}
+        transitionKey={notice?.tone ?? "none"}
+      >
+        {notice ? (
+          <span className="flex items-center pl-1.5">
+            <span
+              className={cn(
+                "size-1.5 shrink-0",
+                notice.tone === "news"
+                  ? "bg-success-indicator"
+                  : "bg-warning-indicator",
+              )}
+            >
+              <span className="sr-only">{notice.label}</span>
+            </span>
+          </span>
+        ) : null}
+      </AutoTransition>
+    </AutoResizer>
+  );
+}
 export const AnalyticsTabs = memo(function AnalyticsTabs({
   items,
+  label,
 }: AnalyticsTabsProps) {
   const pathname = usePathname();
   const searchParams = useLiveSearchParams();
@@ -169,14 +248,29 @@ export const AnalyticsTabs = memo(function AnalyticsTabs({
     visible: false,
   });
 
+  // Tabs on their way out keep their last selection.
+  const lastActiveKeyRef = useRef<AnalyticsTabKey | null>(null);
   const pathActiveKey = useMemo(() => {
     const activeItem = items.find((item) =>
       isTabActive(item, normalizedPathname, searchParams),
     );
-    return activeItem?.key ?? items[0]?.key ?? null;
+    if (activeItem) return activeItem.key;
+    // A page shows its default section for an unknown query value.
+    const defaultItem = items.find(
+      (item) =>
+        item.queryDefault &&
+        normalizedPathname === normalizePathname(item.href.split("?")[0] ?? ""),
+    );
+    if (defaultItem) return defaultItem.key;
+    const last = lastActiveKeyRef.current;
+    if (last && items.some((item) => item.key === last)) return last;
+    return items[0]?.key ?? null;
   }, [items, normalizedPathname, searchParams]);
 
   const resolvedActiveKey = pathActiveKey;
+  useEffect(() => {
+    lastActiveKeyRef.current = resolvedActiveKey;
+  }, [resolvedActiveKey]);
   const hrefForItem = useCallback(
     (item: AnalyticsTabItem) => {
       const itemPath = normalizePathname(item.href.split("?")[0] || item.href);
@@ -351,7 +445,11 @@ export const AnalyticsTabs = memo(function AnalyticsTabs({
         options={HORIZONTAL_SCROLLBAR_OPTIONS}
         scrollElementRef={scrollHostRef}
       >
-        <nav ref={navRef} className="relative flex w-max items-center gap-4">
+        <nav
+          ref={navRef}
+          aria-label={label?.trim() || "Section navigation"}
+          className="relative flex w-max items-center gap-4"
+        >
           {items.map((item) => {
             const isActive = resolvedActiveKey === item.key;
             const AnalyticsIcon = getAnalyticsSectionIcon(item.key);
@@ -367,6 +465,7 @@ export const AnalyticsTabs = memo(function AnalyticsTabs({
                   }
                 }}
                 href={hrefForItem(item)}
+                aria-current={isActive ? "page" : undefined}
                 className={cn(
                   "relative inline-flex items-center gap-1.5 px-2 py-3 text-xs whitespace-nowrap transition-colors",
                   isActive
@@ -375,7 +474,10 @@ export const AnalyticsTabs = memo(function AnalyticsTabs({
                 )}
               >
                 <AnalyticsIcon className="size-3.5" />
-                <span>{item.label}</span>
+                <span className="inline-flex items-center">
+                  <span>{item.label}</span>
+                  <TabNotice notice={item.notice} />
+                </span>
               </Link>
             );
           })}

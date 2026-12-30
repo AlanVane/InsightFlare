@@ -1,3 +1,5 @@
+import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
+
 import {
   emptyEventFieldValues,
   emptyEventRecordDetail,
@@ -21,8 +23,15 @@ import {
   withFilters,
   withPagination,
 } from "@/lib/dashboard/client/utils";
-import { resolveDashboardComparisonQuery } from "@/lib/dashboard/comparison-query";
-import { eventDisplayLabel } from "@/lib/dashboard/event-display";
+import {
+  type DashboardComparisonQuery,
+  resolveDashboardComparisonQuery,
+} from "@/lib/dashboard/comparison-query";
+import {
+  eventAddressParams,
+  eventDisplayLabel,
+} from "@/lib/dashboard/event-display";
+import { filterQueryKey } from "@/lib/dashboard/filter-query-key";
 import {
   parseFilterDocumentFromSearchParams,
   type TimeWindow,
@@ -44,6 +53,10 @@ import type {
   OverviewTabData,
 } from "@/lib/dashboard-api/client/edge";
 import type { FilterDocument, FilterScope } from "@/lib/filter-contract";
+import {
+  capturePerceptionGuard,
+  observeLoadedDimension,
+} from "@/lib/perception-search/runtime";
 export { eventDisplayLabel };
 function withEventDisplayLabels<T extends { label: string; kind?: string }>(
   rows: readonly T[],
@@ -131,7 +144,7 @@ export async function fetchEventsTrend(
     limit: options?.limit ?? 8,
   };
   const eventName = options?.eventName?.trim();
-  if (eventName) params.eventName = eventName;
+  if (eventName) Object.assign(params, eventAddressParams(eventName));
   const requestParams = withFilters(params, filters);
   const request =
     options?.signal || options?.transport
@@ -213,7 +226,7 @@ export async function fetchEventsRecords(
   const search = options?.search?.trim();
   if (search) params.search = search;
   const eventName = options?.eventName?.trim();
-  if (eventName) params.eventName = eventName;
+  if (eventName) Object.assign(params, eventAddressParams(eventName));
   const requestParams = withFilters(params, filters);
   const request =
     options?.signal || options?.transport
@@ -276,7 +289,7 @@ export async function fetchEventTypeDetail(
       to: window.to,
       timeZone: window.timeZone,
       interval: window.interval,
-      eventName: normalizedEventName,
+      ...eventAddressParams(normalizedEventName),
       includeContext: "false",
       includeBreakdowns: "false",
     },
@@ -320,7 +333,9 @@ export async function fetchEventTypeFields(
           from: window.from,
           to: window.to,
           timeZone: window.timeZone,
-          ...(normalizedEventName ? { eventName: normalizedEventName } : {}),
+          ...(normalizedEventName
+            ? eventAddressParams(normalizedEventName)
+            : {}),
         },
         options,
         100,
@@ -375,7 +390,7 @@ export async function fetchEventTypeContextCards(
         to: window.to,
         timeZone: window.timeZone,
         interval: window.interval,
-        eventName: normalizedEventName,
+        ...eventAddressParams(normalizedEventName),
         cards: normalizedCards,
       },
       filters,
@@ -413,7 +428,9 @@ export async function fetchEventTypeFieldValues(
           from: window.from,
           to: window.to,
           timeZone: window.timeZone,
-          ...(normalizedEventName ? { eventName: normalizedEventName } : {}),
+          ...(normalizedEventName
+            ? eventAddressParams(normalizedEventName)
+            : {}),
           fieldPath: normalizedFieldPath,
           fieldValueType,
           ...(options?.search?.trim() ? { search: options.search.trim() } : {}),
@@ -609,4 +626,157 @@ export function startEventsInitialReads(
       }),
     );
   }
+}
+
+export function eventsAnalyticsQueryOptions(input: {
+  siteId: string;
+  window: TimeWindow;
+  filters: FilterDocument;
+  comparisonQuery: DashboardComparisonQuery | null;
+  transport?: PrivateReadTransport;
+  enabled?: boolean;
+}) {
+  const {
+    siteId,
+    window: timeWindow,
+    filters,
+    comparisonQuery,
+    transport,
+    enabled: queryReady = true,
+  } = input;
+  const filtersKey = filterQueryKey(filters);
+  const comparisonFiltersKey = comparisonQuery
+    ? filterQueryKey(comparisonQuery.filters)
+    : "none";
+  const baseKey = [
+    siteId,
+    timeWindow.from,
+    timeWindow.to,
+    timeWindow.interval,
+    timeWindow.timeZone,
+    filtersKey,
+    comparisonQuery?.mode ?? "none",
+    comparisonQuery?.window.from ?? "none",
+    comparisonQuery?.window.to ?? "none",
+    comparisonQuery?.window.interval ?? "none",
+    comparisonQuery?.window.timeZone ?? "none",
+    comparisonFiltersKey,
+  ];
+  const summary = queryOptions({
+    queryKey: ["dashboard", "events-summary", ...baseKey],
+    queryFn: async ({ signal }) => {
+      const observationGuard = capturePerceptionGuard(siteId);
+      const options = { signal, ...(transport ? { transport } : {}) };
+      const [summary, comparisonSummary] = await Promise.all([
+        fetchEventsSummary(siteId, timeWindow, filters, options).then(
+          (summary) => {
+            if (!signal.aborted)
+              observeLoadedDimension(
+                siteId,
+                "event.name",
+                // `event.name` filters address ordinary names only.
+                summary.cards.event.name
+                  .filter((row) => !row.kind || row.kind === "custom")
+                  .map((row) => row.label),
+                observationGuard,
+              );
+            return summary;
+          },
+        ),
+        comparisonQuery
+          ? fetchEventsSummary(
+              siteId,
+              comparisonQuery.window,
+              comparisonQuery.filters,
+              options,
+            )
+          : Promise.resolve(undefined),
+      ]);
+      return { summary, comparisonSummary };
+    },
+    enabled: queryReady,
+  });
+  const trend = queryOptions({
+    queryKey: ["dashboard", "events-trend", ...baseKey],
+    queryFn: async ({ signal }) => {
+      const options = {
+        limit: EVENT_INITIAL_TREND_LIMIT,
+        signal,
+        ...(transport ? { transport } : {}),
+      };
+      const [trend, comparisonTrend] = await Promise.all([
+        fetchEventsTrend(siteId, timeWindow, filters, options),
+        comparisonQuery
+          ? fetchEventsTrend(
+              siteId,
+              comparisonQuery.window,
+              comparisonQuery.filters,
+              options,
+            )
+          : Promise.resolve(undefined),
+      ]);
+      return { trend, comparisonTrend };
+    },
+    enabled: queryReady,
+  });
+
+  return { summary, trend };
+}
+
+export function eventRecordsQueryOptions(input: {
+  siteId: string;
+  window: TimeWindow;
+  filters: FilterDocument;
+  eventName?: string;
+  search?: string;
+  sort?: { key: EventRecordSortKey; direction: SortDirection };
+  transport?: PrivateReadTransport;
+  enabled?: boolean;
+}) {
+  const {
+    siteId,
+    window: timeWindow,
+    filters,
+    eventName,
+    search = "",
+    sort = DEFAULT_EVENT_RECORD_SORT,
+    transport,
+    enabled: queryReady = true,
+  } = input;
+  const filtersKey = filterQueryKey(filters);
+  return infiniteQueryOptions({
+    queryKey: [
+      "dashboard",
+      "event-records",
+      siteId,
+      timeWindow.from,
+      timeWindow.to,
+      timeWindow.interval,
+      timeWindow.timeZone,
+      filtersKey,
+      search,
+      sort.key,
+      sort.direction,
+      eventName ?? "",
+    ],
+    queryFn: ({ pageParam, signal }) =>
+      fetchEventsRecords(siteId, timeWindow, filters, {
+        cursor: pageParam,
+        limit: EVENT_PAGE_SIZE,
+        sortBy: sort.key,
+        sortDir: sort.direction,
+        search,
+        eventName,
+        signal,
+        ...(transport ? { transport } : {}),
+      }),
+    initialPageParam: null as string | null,
+    getNextPageParam: (lastPage) => {
+      const pagination = lastPage.data?.pagination;
+      return pagination?.hasMore && pagination.nextCursor
+        ? pagination.nextCursor
+        : undefined;
+    },
+    enabled: queryReady,
+  });
 }

@@ -3,10 +3,9 @@ import { z } from "zod";
 import type { ApiV1ErrorCode } from "@/lib/api-v1/contract/errors";
 import { apiV1SuccessEnvelopeSchema } from "@/lib/api-v1/contract/wire";
 import {
-  cardSchema,
-  dashboardConfigSchema,
-} from "@/lib/custom-dashboards/contract/config";
-
+  dashboardCardV2Schema,
+  dashboardConfigV2Schema,
+} from "@/lib/custom-dashboards/contract/config-v2";
 export type ApiV1CoreRouteId =
   | "core.root"
   | "core.token.get"
@@ -122,6 +121,8 @@ export const DashboardListQuerySchema = z.strictObject({
 export const DashboardGetQuerySchema = z.strictObject({
   dashboardId: z.string().min(1).max(120),
   includeConfig: z.boolean().default(false),
+  /** Optional explicit selector for the default Canvas response. */
+  configVersion: z.literal(2).optional(),
   cardId: z.string().min(1).max(64).optional(),
 });
 export const TeamDashboardSummarySchema = z.strictObject({
@@ -140,18 +141,19 @@ export const TeamDashboardSummarySchema = z.strictObject({
   configVersion: z.number().int(),
   cardCount: z.number().int(),
 });
+const teamDashboardCardSummaries = z.array(
+  z.strictObject({
+    id: z.string(),
+    title: z.string(),
+    visualization: z.string(),
+  }),
+);
 export const TeamDashboardDetailSchema = TeamDashboardSummarySchema.extend({
-  config: dashboardConfigSchema.optional(),
-  card: cardSchema.optional(),
-  cards: z
-    .array(
-      z.strictObject({
-        id: z.string(),
-        title: z.string(),
-        visualization: z.string(),
-      }),
-    )
-    .optional(),
+  configVersion: z.literal(2),
+  storedConfigVersion: z.literal(1).optional(),
+  config: dashboardConfigV2Schema.optional(),
+  card: dashboardCardV2Schema.optional(),
+  cards: teamDashboardCardSummaries.optional(),
 });
 export const TeamDashboardPageSchema = z.strictObject({
   items: z.array(TeamDashboardSummarySchema),

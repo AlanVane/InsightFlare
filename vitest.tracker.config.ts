@@ -6,15 +6,9 @@ import { defineConfig } from "vitest/config";
 const VITEST_MAX_WORKERS = Math.min(16, Math.max(1, osCpus().length));
 
 export default defineConfig({
-  oxc: false,
-  esbuild: {
-    jsx: "automatic",
-  },
-  define: {
-    BUILD_PERFORMANCE: true,
-  },
   test: {
-    environment: "happy-dom",
+    environment:
+      "./packages/sdk-browser/tests/fixtures/next-tracker-environment.ts",
     environmentOptions: {
       happyDOM: {
         url: "http://localhost:3000/",
@@ -23,7 +17,7 @@ export default defineConfig({
     globals: true,
     pool: "threads",
     maxWorkers: VITEST_MAX_WORKERS,
-    include: ["src/tracker/__tests__/**/*.test.ts"],
+    include: ["packages/{sdk-browser,web}/tests/**/*.test.ts"],
     exclude: [
       "**/node_modules/**",
       "**/dist/**",
@@ -32,9 +26,9 @@ export default defineConfig({
       "**/e2e/**",
     ],
     alias: {
-      "@": path.resolve(__dirname, "./src"),
+      "@": path.resolve(import.meta.dirname, "./src"),
       "cloudflare:workers": path.resolve(
-        __dirname,
+        import.meta.dirname,
         "./src/test/shims/cloudflare-workers.ts",
       ),
     },
@@ -42,19 +36,16 @@ export default defineConfig({
       provider: "v8",
       reportsDirectory: "coverage/tracker",
       include: [
-        "src/tracker/sdk.ts",
-        "src/tracker/auto-track.ts",
-        "src/tracker/performance.ts",
-        "src/tracker/ua-client-hints.ts",
+        "packages/web/src/index.ts",
+        "packages/sdk-browser/src/assemble.ts",
       ],
-      exclude: ["src/tracker/__tests__/**"],
     },
   },
   resolve: {
     alias: {
-      "@": path.resolve(__dirname, "./src"),
+      "@": path.resolve(import.meta.dirname, "./src"),
       "cloudflare:workers": path.resolve(
-        __dirname,
+        import.meta.dirname,
         "./src/test/shims/cloudflare-workers.ts",
       ),
     },

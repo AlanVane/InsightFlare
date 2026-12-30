@@ -55,6 +55,12 @@ export function browserMajorVersionExpr(alias = ""): string {
   return `trim(CASE WHEN ${prefix}browser_version = '' THEN '' WHEN instr(${prefix}browser_version, '.') > 0 THEN substr(${prefix}browser_version, 1, instr(${prefix}browser_version, '.') - 1) ELSE ${prefix}browser_version END)`;
 }
 
+/** The version as "17.4", or as stored when it has no minor part. */
+export function browserMinorVersionExpr(): string {
+  const minor = "substr(browser_version, instr(browser_version, '.') + 1)";
+  return `trim(substr(browser_version, 1, instr(browser_version, '.') + instr(${minor} || '.', '.') - 1))`;
+}
+
 export function screenSizeExpr(alias = ""): string {
   const prefix = alias ? `${alias}.` : "";
   return `CASE WHEN ${prefix}screen_width > 0 AND ${prefix}screen_height > 0 THEN CAST(${prefix}screen_width AS TEXT) || 'x' || CAST(${prefix}screen_height AS TEXT) ELSE '' END`;
@@ -288,15 +294,6 @@ export function sessionEntryValueSql(
       WHERE attribution_entry.site_pk = ${alias}.site_pk
         AND attribution_entry.session_id = ${alias}.session_id
       ORDER BY attribution_entry.started_at, attribution_entry.rowid LIMIT 1) END`;
-}
-
-/** The expressions are internal dimension-registry SQL, not user input. */
-export function sessionAttributedLabelSql(
-  alias: string,
-  expression: string,
-): string {
-  if (!usesSessionEntryAttribution(expression)) return expression;
-  return sessionEntryValueSql(alias, expression, expression);
 }
 
 /** Aggregate before looking up the entry. Preserve all contributing visitor

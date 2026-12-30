@@ -1,4 +1,7 @@
 export {
+  type FittedFunnelLabels,
+  fittedFunnelSteps,
+  FittedFunnelVisualization,
   FunnelChangeRateInline,
   type FunnelChangeRateInlineProps,
   funnelComparisonChange,
@@ -10,6 +13,7 @@ export {
   type FunnelVisualizationReadyStep,
   type FunnelVisualizationStepDefinition,
   type FunnelVisualizationSummary,
+  shouldPlaceFunnelLabelInside,
 } from "./funnel-visualization";
 export {
   type FunnelVisualizationContract,

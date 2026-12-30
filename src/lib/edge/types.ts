@@ -1,15 +1,21 @@
+import type { CollectPerformanceQualityV1 } from "@insightflare/sdk-core/collect-batch-v1";
+
+import type { AiUsageLedger } from "@/lib/edge/ai/ledger";
 import type { AggregationStepBinding } from "@/lib/edge/events/aggregation/loopback";
+import type { TaskRunner } from "@/lib/edge/scheduled-tasks/task-runner";
 
 export interface Env {
   DB: D1Database;
-  /** Same-Worker loopback (`ctx.exports`), injected for Cron only; absent elsewhere. */
+  /** Same-Worker loopback (`ctx.exports`), injected for scheduled tasks only. */
   EVENT_AGGREGATION_STEPS?: AggregationStepBinding;
   /** Set to 0 to force in-process aggregation steps (A/B drills, rollback). */
   EVENT_AGGREGATION_LOOPBACK?: string;
   INGEST_DO: DurableObjectNamespace;
-  /** Defaults to V2; set v1 for a guarded rollback. */
-  INGEST_ENGINE?: "v1" | "v2";
-  INGEST_ENGINE_V2_SITES?: string;
+  /** One instance per scheduled task. */
+  TASK_RUNNER_DO?: DurableObjectNamespace<TaskRunner>;
+  /** Workers AI; absent locally, in the demo and on older installations. */
+  AI?: Ai;
+  AI_LEDGER_DO?: DurableObjectNamespace<AiUsageLedger>;
   REQUEST_ANALYTICS?: AnalyticsEngineDataset;
   TRAFFIC_ANALYTICS?: AnalyticsEngineDataset;
   EVENT_ANALYTICS?: AnalyticsEngineDataset;
@@ -30,6 +36,8 @@ export interface Env {
   CANIUSE_API_BASE_URL?: string;
   GEO_LOCALE_API_BASE_URL?: string;
   SITE_META_API_BASE_URL?: string;
+  /** Daily exchange rates; see src/lib/edge/events/exchange-rates.ts. */
+  EXCHANGE_RATE_API_BASE_URL?: string;
   BOOTSTRAP_ADMIN_PASSWORD?: string;
   SESSION_WINDOW_MINUTES?: string;
   SCRIPT_CACHE_TTL_SECONDS?: string;
@@ -65,7 +73,12 @@ export interface IngestTracePayload {
 }
 
 export type TrackerPayloadKind =
-  "pageview" | "leave" | "visibility" | "custom_event" | "identify";
+  | "pageview"
+  | "leave"
+  | "visibility"
+  | "custom_event"
+  | "identify"
+  | "performance";
 
 export interface TrackerPerformancePayload {
   ttfb?: number;
@@ -120,6 +133,8 @@ export interface TrackerClientPayload {
   eventName?: string;
   eventData?: unknown;
   performance?: TrackerPerformancePayload;
+  /** Validated metadata from a POST /submit performance report. */
+  performanceQuality?: CollectPerformanceQualityV1;
   utmSource?: string;
   utmMedium?: string;
   utmCampaign?: string;
@@ -127,6 +142,9 @@ export interface TrackerClientPayload {
   utmContent?: string;
   uaClientHints?: TrackerUaClientHints;
   collectToken?: string;
+  /** Set only by the POST /submit adapter; /collect strips both fields. */
+  revision?: number;
+  clearUser?: boolean;
 }
 
 export interface IngestEnvelope {
@@ -136,6 +154,8 @@ export interface IngestEnvelope {
 }
 
 export interface IngestEnvelopePayload extends IngestEnvelope {
+  /** Collector-owned only. Path aliases can collapse formerly distinct routing addresses. */
+  exactPriorVisit?: true;
   request: SerializedRequestPayload;
   client: TrackerClientPayload;
   trace?: IngestTracePayload;
@@ -203,6 +223,10 @@ export interface NormalizedLeave {
   durationMs: number | null;
   exitReason: string;
   performance: TrackerPerformancePayload | null;
+  /** Performance-only report: updates metrics and never closes the Visit. */
+  performanceOnly?: true;
+  /** Submit-path per-Visit revision; absent for legacy /collect records. */
+  revision?: number;
 }
 
 export interface NormalizedVisibility {
@@ -213,6 +237,7 @@ export interface NormalizedVisibility {
   visibilityState: "hidden" | "visible";
   receivedAt: number;
   eventAt: number;
+  revision?: number;
 }
 
 export interface NormalizedCustomEvent extends NormalizedVisitContext {
@@ -233,6 +258,7 @@ export interface NormalizedIdentify {
   userId: string;
   userName: string;
   receivedAt: number;
+  revision?: number;
 }
 
 export type NormalizedIngestRecord =

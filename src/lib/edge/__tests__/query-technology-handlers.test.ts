@@ -243,14 +243,14 @@ describe("edge query technology handlers", () => {
       siteId,
       testUrl({ browserLimit: "2.9", versionLimit: "99" }),
     );
-    const minimumResponse = await handleBrowserVersionBreakdown(
+    const allResponse = await handleBrowserVersionBreakdown(
       env,
       siteId,
-      testUrl({ browserLimit: "-2", versionLimit: "0" }),
+      testUrl({ browserLimit: "-2", versionLimit: "0", minorVersions: "1" }),
     );
 
     expect(await responseJson(cappedResponse)).toEqual({ ok: true, data });
-    expect(await responseJson(minimumResponse)).toEqual({ ok: true, data });
+    expect(await responseJson(allResponse)).toEqual({ ok: true, data });
     expect(
       queryMocks.queryBrowserVersionBreakdownFromD1,
     ).toHaveBeenNthCalledWith(
@@ -261,6 +261,7 @@ describe("edge query technology handlers", () => {
       expect.any(Object),
       2,
       8,
+      undefined,
     );
     expect(
       queryMocks.queryBrowserVersionBreakdownFromD1,
@@ -271,7 +272,8 @@ describe("edge query technology handlers", () => {
       parsedWindow(),
       expect.any(Object),
       0,
-      1,
+      0,
+      true,
     );
   });
 

@@ -4,43 +4,45 @@ import {
   hasRequestFlag,
   REQUEST_ANALYTICS_FLAGS,
 } from "@/lib/edge/analytics-engine/request-schema";
-import { issueCollectToken } from "@/lib/edge/auth/collect-token";
 import {
   applyTrackingStrength,
   handleCollectOptionsRequest,
   handleCollectRequest,
 } from "@/lib/edge/collector/collect";
 import type * as SiteSettingsStoreModule from "@/lib/edge/sites/settings-store";
-import { readSiteTrackingConfig } from "@/lib/edge/sites/settings-store";
 import type { TrackerClientPayload } from "@/lib/edge/types";
-import type {
-  SiteSettingsJsonValue,
-  SiteTrackingConfig,
-} from "@/lib/site-settings";
+import { BODY_SIZE_LIMITS } from "@/lib/form-helpers";
+import type * as SiteSettingsModule from "@/lib/site-settings";
+import type { SiteSettingsJsonValue } from "@/lib/site-settings";
+// Holds what KV may contain; the real reader brings it up to date.
+const readSiteTrackingConfigMock = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/edge/sites/settings-store", async () => {
   const actual = await vi.importActual<typeof SiteSettingsStoreModule>(
     "@/lib/edge/sites/settings-store",
   );
+  const { normalizeSiteTrackingConfig } = await vi.importActual<
+    typeof SiteSettingsModule
+  >("@/lib/site-settings");
   return {
     ...actual,
-    readSiteTrackingConfig: vi.fn(),
+    readSiteTrackingConfig: async (...args: unknown[]) => {
+      const stored: unknown = await readSiteTrackingConfigMock(...args);
+      return stored && normalizeSiteTrackingConfig(stored);
+    },
   };
 });
-const readSiteTrackingConfigMock = vi.mocked(readSiteTrackingConfig);
 const CHROME_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
-const baseSettings: SiteTrackingConfig = {
+const baseSettings = {
   siteId: "site-1",
   siteDomain: "example.com",
   allowedHostnames: [],
   trackingStrength: "smart",
   trackQueryParams: true,
   trackHash: true,
-  autoTrackOutboundLinks: false,
   domainWhitelist: [],
   pathBlacklist: [],
-  ignoreDoNotTrack: true,
-  performanceSampleRate: 100,
+  respectPrivacySignals: false,
 };
 const env = {
   INGEST_DO: {
@@ -57,16 +59,7 @@ const ctx = {
   waitUntil: vi.fn(),
 };
 async function makePayload(overrides: Record<string, unknown> = {}) {
-  const tokenSiteId = String(
-    overrides.collectTokenSiteId ?? overrides.siteId ?? "site-1",
-  );
   const siteId = String(overrides.siteId ?? "site-1");
-  const tokenIp = String(overrides.collectTokenIp ?? "203.0.113.10");
-  const {
-    collectTokenSiteId: _collectTokenSiteId,
-    collectTokenIp: _collectTokenIp,
-    ...payloadOverrides
-  } = overrides;
   return {
     siteId,
     kind: "pageview",
@@ -76,12 +69,7 @@ async function makePayload(overrides: Record<string, unknown> = {}) {
     pathname: "/pricing?plan=pro#hero",
     hostname: "Example.COM.",
     timestamp: 1_800_000_000_000,
-    collectToken: await issueCollectToken({
-      env,
-      siteId: tokenSiteId.trim() || "default",
-      ip: tokenIp,
-    }),
-    ...payloadOverrides,
+    ...overrides,
   };
 }
 function makeRuntimeRequest(input: {
@@ -527,48 +515,6 @@ describe("collect route", () => {
     ).toBe(false);
   });
 
-  it("drops direct collect requests without a valid collect token", async () => {
-    const request = makeRuntimeRequest({
-      origin: "https://example.com",
-      body: {
-        ...(await makePayload()),
-        collectToken: "",
-      },
-    });
-
-    const response = await handleCollectRequest(
-      request,
-      env as never,
-      ctx as never,
-      new URL(request.url),
-    );
-
-    expect(response.status).toBe(204);
-    expect(readSiteTrackingConfigMock).not.toHaveBeenCalled();
-    expect(env.REQUEST_ANALYTICS.writeDataPoint).not.toHaveBeenCalled();
-    expect(env.INGEST_DO.idFromName).not.toHaveBeenCalled();
-    expect(ctx.waitUntil).not.toHaveBeenCalled();
-  });
-
-  it("drops collect requests when the token IP does not match the request IP", async () => {
-    const request = makeRuntimeRequest({
-      origin: "https://example.com",
-      body: await makePayload({ collectTokenIp: "203.0.113.20" }),
-    });
-
-    const response = await handleCollectRequest(
-      request,
-      env as never,
-      ctx as never,
-      new URL(request.url),
-    );
-
-    expect(response.status).toBe(204);
-    expect(readSiteTrackingConfigMock).not.toHaveBeenCalled();
-    expect(env.INGEST_DO.idFromName).not.toHaveBeenCalled();
-    expect(ctx.waitUntil).not.toHaveBeenCalled();
-  });
-
   it("drops empty, malformed, and unsupported payloads with no forwarding", async () => {
     const scenarios: unknown[] = [
       undefined,
@@ -888,6 +834,236 @@ describe("collect route", () => {
     expect(ctx.waitUntil).toHaveBeenCalledTimes(1);
   });
 
+  it("preserves header-first and payload referrer blocking for old scripts across same-site, external, raw, and normalized values", async () => {
+    readSiteTrackingConfigMock.mockResolvedValue({
+      ...baseSettings,
+      blockingRules: [
+        {
+          version: 2,
+          data: {
+            referrers: ["ads.example", "example.com"],
+          },
+        },
+      ],
+    });
+
+    const blockedCases: Array<{
+      readonly label: string;
+      readonly headers?: Record<string, string>;
+      readonly payload?: Record<string, unknown>;
+    }> = [
+      {
+        label: "old-script transport Referer external raw (no referrerUrl)",
+        headers: { referer: "https://ads.example/landing" },
+      },
+      {
+        label: "old-script transport Referer external normalized",
+        headers: { referer: "https://ADS.EXAMPLE./landing" },
+      },
+      {
+        label: "old-script transport Referer external raw hostname",
+        headers: { referer: "ADS.EXAMPLE." },
+      },
+      {
+        label: "old-script transport Referer same-site raw",
+        headers: { referer: "https://example.com/pricing" },
+      },
+      {
+        label: "old-script transport Referer same-site normalized",
+        headers: { referer: "https://EXAMPLE.COM./pricing" },
+      },
+      {
+        label: "header-first precedence over non-blocked payload referrerUrl",
+        headers: { referer: "https://ads.example/transport" },
+        payload: { referrerUrl: "https://partner.example/ok" },
+      },
+      {
+        label: "payload referrerUrl external raw when transport header absent",
+        payload: { referrerUrl: "https://ads.example/landing" },
+      },
+      {
+        label:
+          "payload referrerUrl external normalized when transport header absent",
+        payload: { referrerUrl: "https://ADS.EXAMPLE./landing" },
+      },
+      {
+        label:
+          "payload referrerUrl external raw hostname when transport header absent",
+        payload: { referrerUrl: "ADS.EXAMPLE." },
+      },
+      {
+        label: "payload referrerUrl same-site raw when transport header absent",
+        payload: { referrerUrl: "https://example.com/previous" },
+      },
+      {
+        label:
+          "payload referrerUrl same-site normalized when transport header absent",
+        payload: { referrerUrl: "https://EXAMPLE.COM./previous" },
+      },
+    ];
+
+    for (const testCase of blockedCases) {
+      env.INGEST_DO.idFromName.mockClear();
+      ctx.waitUntil.mockClear();
+      env.REQUEST_ANALYTICS.writeDataPoint.mockClear();
+
+      const request = makeRuntimeRequest({
+        origin: "https://example.com",
+        headers: {
+          "user-agent": CHROME_UA,
+          ...testCase.headers,
+        },
+        body: await makePayload({
+          hostname: "example.com",
+          ...testCase.payload,
+        }),
+      });
+      const response = await handleCollectRequest(
+        request,
+        env as never,
+        ctx as never,
+        new URL(request.url),
+      );
+
+      expect(response.status, testCase.label).toBe(204);
+      expect(env.INGEST_DO.idFromName, testCase.label).not.toHaveBeenCalled();
+      expect(ctx.waitUntil, testCase.label).not.toHaveBeenCalled();
+      expect(
+        env.REQUEST_ANALYTICS.writeDataPoint.mock.calls[0]?.[0]?.blobs?.[2],
+        testCase.label,
+      ).toBe("custom_block,blocked_referrers");
+    }
+
+    // Non-matching external referrer continues to forward normally.
+    env.INGEST_DO.idFromName.mockClear();
+    ctx.waitUntil.mockClear();
+    const allowedRequest = makeRuntimeRequest({
+      origin: "https://example.com",
+      headers: {
+        "user-agent": CHROME_UA,
+        referer: "https://partner.example/ok",
+      },
+      body: await makePayload({
+        hostname: "example.com",
+        referrerUrl: "https://partner.example/ok",
+      }),
+    });
+    const allowedResponse = await handleCollectRequest(
+      allowedRequest,
+      env as never,
+      ctx as never,
+      new URL(allowedRequest.url),
+    );
+    expect(allowedResponse.status).toBe(204);
+    expect(env.INGEST_DO.idFromName).toHaveBeenCalledWith("site-1");
+    expect(ctx.waitUntil).toHaveBeenCalledTimes(1);
+  });
+
+  it("forwards Cloudflare bot score 0, 30, and null while diverting computed low scores 1 and 29", async () => {
+    for (const score of [0, 30, null, undefined]) {
+      const doFetch = vi
+        .fn()
+        .mockResolvedValue(new Response(null, { status: 202 }));
+      env.INGEST_DO.get.mockReturnValue({ fetch: doFetch });
+      env.INGEST_DO.idFromName.mockClear();
+      ctx.waitUntil.mockClear();
+      env.REQUEST_ANALYTICS.writeDataPoint.mockClear();
+
+      const request = makeRuntimeRequest({
+        origin: "https://example.com",
+        headers: { "user-agent": CHROME_UA },
+        cf: score === undefined ? {} : { botManagement: { score } },
+        body: await makePayload(),
+      });
+
+      const response = await handleCollectRequest(
+        request,
+        env as never,
+        ctx as never,
+        new URL(request.url),
+      );
+
+      expect(response.status).toBe(204);
+      expect(doFetch).toHaveBeenCalledTimes(1);
+      expect(ctx.waitUntil).toHaveBeenCalledTimes(1);
+      expect(
+        env.REQUEST_ANALYTICS.writeDataPoint.mock.calls[0]?.[0]?.blobs?.[2],
+      ).not.toContain("cf_bot_score_low");
+    }
+
+    for (const lowScore of [1, 29]) {
+      const doFetch = vi
+        .fn()
+        .mockResolvedValue(new Response(null, { status: 202 }));
+      env.INGEST_DO.get.mockReturnValue({ fetch: doFetch });
+      env.INGEST_DO.idFromName.mockClear();
+      ctx.waitUntil.mockClear();
+      env.REQUEST_ANALYTICS.writeDataPoint.mockClear();
+
+      const request = makeRuntimeRequest({
+        origin: "https://example.com",
+        headers: { "user-agent": CHROME_UA },
+        cf: { botManagement: { score: lowScore } },
+        body: await makePayload(),
+      });
+
+      const response = await handleCollectRequest(
+        request,
+        env as never,
+        ctx as never,
+        new URL(request.url),
+      );
+
+      expect(response.status).toBe(204);
+      expect(doFetch).not.toHaveBeenCalled();
+      expect(ctx.waitUntil).not.toHaveBeenCalled();
+      expect(
+        env.REQUEST_ANALYTICS.writeDataPoint.mock.calls[0]?.[0]?.blobs?.[2],
+      ).toContain("cf_bot_score_low");
+    }
+  });
+
+  it("canonicalizes trailing-dot Origin and payload hostname while enforcing legacy v1 domainWhitelist", async () => {
+    readSiteTrackingConfigMock.mockResolvedValue({
+      ...baseSettings,
+      domainWhitelist: ["example.com"],
+    });
+
+    const allowedRequest = makeRuntimeRequest({
+      origin: "https://Example.COM.",
+      headers: { "user-agent": CHROME_UA },
+      body: await makePayload({ hostname: "Example.COM." }),
+    });
+    const allowedResponse = await handleCollectRequest(
+      allowedRequest,
+      env as never,
+      ctx as never,
+      new URL(allowedRequest.url),
+    );
+    expect(allowedResponse.status).toBe(204);
+    expect(ctx.waitUntil).toHaveBeenCalledTimes(1);
+    expect(
+      env.REQUEST_ANALYTICS.writeDataPoint.mock.calls[0]?.[0]?.blobs?.[2],
+    ).not.toContain("origin_hostname_mismatch");
+
+    ctx.waitUntil.mockClear();
+    env.INGEST_DO.idFromName.mockClear();
+    const spoofedOriginRequest = makeRuntimeRequest({
+      origin: "https://evil.example.",
+      headers: { "user-agent": CHROME_UA },
+      body: await makePayload({ hostname: "example.com" }),
+    });
+    const spoofedOriginResponse = await handleCollectRequest(
+      spoofedOriginRequest,
+      env as never,
+      ctx as never,
+      new URL(spoofedOriginRequest.url),
+    );
+    expect(spoofedOriginResponse.status).toBe(204);
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    expect(env.INGEST_DO.idFromName).not.toHaveBeenCalled();
+  });
+
   it("forwards normalized pageview payloads to the ingest Durable Object", async () => {
     const request = makeRuntimeRequest({
       origin: "https://example.com",
@@ -1025,7 +1201,6 @@ describe("collect route", () => {
       url: "https://collector.test/collect?siteId=query-site",
       origin: "https://example.com",
       body: await makePayload({
-        collectTokenSiteId: "query-site",
         siteId: "",
         kind: "identify",
         pathname: "not-needed",
@@ -1230,6 +1405,93 @@ describe("collect route", () => {
     }
   });
 
+  it("forwards relative pathnames containing embedded URL schemes across collect kinds", async () => {
+    const scenarios = [
+      {
+        overrides: {
+          kind: "pageview",
+          pathname: "/proxy/https://example.com/page",
+        },
+        expectedPathname: "/proxy/https:/example.com/page",
+      },
+      {
+        overrides: {
+          kind: "pageview",
+          pathname: "/wiki/http://example.org",
+        },
+        expectedPathname: "/wiki/http:/example.org",
+      },
+      {
+        overrides: {
+          kind: "pageview",
+          pathname: "/web/2026/https://site.test/doc?q=1#top",
+        },
+        expectedPathname: "/web/2026/https:/site.test/doc",
+      },
+      {
+        overrides: {
+          kind: "custom_event",
+          eventName: "proxy_click",
+          eventData: {},
+          pathname: "/proxy/https://example.com/page",
+        },
+        expectedPathname: "/proxy/https:/example.com/page",
+      },
+      {
+        overrides: {
+          kind: "visibility",
+          visibilityState: "hidden",
+          pathname: "/wiki/http://example.org",
+        },
+        expectedPathname: "/wiki/http:/example.org",
+      },
+      {
+        overrides: {
+          kind: "leave",
+          pathname: "/web/2026/https://site.test/doc",
+        },
+        expectedPathname: "/web/2026/https:/site.test/doc",
+      },
+      {
+        overrides: {
+          kind: "pageview",
+          pathname: "https://example.com/pricing?a=1",
+        },
+        expectedPathname: "/pricing",
+      },
+    ];
+
+    for (const { overrides, expectedPathname } of scenarios) {
+      const doFetch = vi
+        .fn()
+        .mockResolvedValue(new Response("queued", { status: 202 }));
+      env.INGEST_DO.get.mockReturnValue({ fetch: doFetch });
+
+      const request = makeRuntimeRequest({
+        origin: "https://example.com",
+        body: await makePayload(overrides),
+      });
+
+      const response = await handleCollectRequest(
+        request,
+        env as never,
+        ctx as never,
+        new URL(request.url),
+      );
+
+      expect(response.status).toBe(204);
+      expect(ctx.waitUntil).toHaveBeenCalledTimes(1);
+      const envelope = await readForwardedEnvelope();
+      expect(envelope.client).toMatchObject({
+        kind: overrides.kind,
+        pathname: expectedPathname,
+      });
+
+      ctx.waitUntil.mockClear();
+      env.INGEST_DO.idFromName.mockClear();
+    }
+  });
+
   it("does not emit a second log when Durable Object forwarding fails asynchronously", async () => {
     const forwardError = new Error("DO unavailable");
     env.INGEST_DO.get.mockReturnValue({
@@ -1298,5 +1560,198 @@ describe("collect route", () => {
     expect(response.status).toBe(204);
     await expect(ctx.waitUntil.mock.calls[0]?.[0]).resolves.toBeUndefined();
     expect(console.log).not.toHaveBeenCalled();
+  });
+
+  it("rejects streaming bodies over BODY_SIZE_LIMITS.COLLECT when Content-Length is missing or understated", async () => {
+    const encoder = new TextEncoder();
+
+    const makeStreamedCollectRequest = (
+      chunks: Uint8Array[],
+      extraHeaders: Record<string, string> = {},
+      onCancel?: () => void,
+    ) => {
+      let index = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          const next = chunks[index++];
+          if (!next) {
+            controller.close();
+            return;
+          }
+          controller.enqueue(next);
+        },
+        cancel() {
+          onCancel?.();
+        },
+      });
+      return new Request("https://collector.test/collect", {
+        method: "POST",
+        headers: {
+          "cf-connecting-ip": "203.0.113.10",
+          "content-type": "application/json",
+          ...extraHeaders,
+        },
+        body: stream,
+        duplex: "half",
+      } as RequestInit);
+    };
+
+    let missingCancelled = false;
+    const missingClRequest = makeStreamedCollectRequest(
+      [
+        encoder.encode("a".repeat(BODY_SIZE_LIMITS.COLLECT)),
+        encoder.encode("b"),
+        encoder.encode("c".repeat(1024)),
+      ],
+      {},
+      () => {
+        missingCancelled = true;
+      },
+    );
+    const missingClResponse = await handleCollectRequest(
+      missingClRequest,
+      env as never,
+      ctx as never,
+      new URL(missingClRequest.url),
+    );
+    expect(missingClResponse.status).toBe(413);
+    await expect(missingClResponse.json()).resolves.toEqual({
+      ok: false,
+      error: "Payload Too Large",
+      maxSize: BODY_SIZE_LIMITS.COLLECT,
+    });
+    expect(missingCancelled).toBe(true);
+
+    let understatedCancelled = false;
+    const understatedClRequest = makeStreamedCollectRequest(
+      [
+        encoder.encode("a".repeat(BODY_SIZE_LIMITS.COLLECT)),
+        encoder.encode("b"),
+      ],
+      { "content-length": "16" },
+      () => {
+        understatedCancelled = true;
+      },
+    );
+    const understatedClResponse = await handleCollectRequest(
+      understatedClRequest,
+      env as never,
+      ctx as never,
+      new URL(understatedClRequest.url),
+    );
+    expect(understatedClResponse.status).toBe(413);
+    await expect(understatedClResponse.json()).resolves.toEqual({
+      ok: false,
+      error: "Payload Too Large",
+      maxSize: BODY_SIZE_LIMITS.COLLECT,
+    });
+    expect(understatedCancelled).toBe(true);
+    expect(readSiteTrackingConfigMock).not.toHaveBeenCalled();
+  });
+
+  it("accepts a valid JSON body at exact BODY_SIZE_LIMITS.COLLECT bytes and empty bodies", async () => {
+    const basePayload = await makePayload({ pathname: "/" });
+    const baseJson = JSON.stringify(basePayload);
+    const padLength = BODY_SIZE_LIMITS.COLLECT - baseJson.length;
+    expect(padLength).toBeGreaterThan(0);
+    const exactPayload = {
+      ...basePayload,
+      pathname: `/${"a".repeat(padLength)}`,
+    };
+    const exactJson = JSON.stringify(exactPayload);
+    expect(new TextEncoder().encode(exactJson).byteLength).toBe(
+      BODY_SIZE_LIMITS.COLLECT,
+    );
+
+    const exactRequest = makeRuntimeRequest({
+      origin: "https://example.com",
+      body: exactJson,
+    });
+    const exactResponse = await handleCollectRequest(
+      exactRequest,
+      env as never,
+      ctx as never,
+      new URL(exactRequest.url),
+    );
+    expect(exactResponse.status).toBe(204);
+
+    const emptyRequest = makeRuntimeRequest({
+      url: "https://collector.test/collect?siteId=site-1",
+      origin: "https://example.com",
+    });
+    const emptyResponse = await handleCollectRequest(
+      emptyRequest,
+      env as never,
+      ctx as never,
+      new URL(emptyRequest.url),
+    );
+    expect(emptyResponse.status).toBe(204);
+  });
+
+  it("rejects invalid UTF-8 bytes with HTTP 400 and CORS headers", async () => {
+    const request = new Request("https://collector.test/collect", {
+      method: "POST",
+      headers: {
+        "cf-connecting-ip": "203.0.113.10",
+        "content-type": "application/json",
+      },
+      body: new Uint8Array([0xff, 0xfe]),
+    });
+    const getHeader = request.headers.get.bind(request.headers);
+    vi.spyOn(request.headers, "get").mockImplementation((name) =>
+      name.toLowerCase() === "origin" ? "https://example.com" : getHeader(name),
+    );
+
+    const response = await handleCollectRequest(
+      request,
+      env as never,
+      ctx as never,
+      new URL(request.url),
+    );
+    expect(response.status).toBe(400);
+    expect(response.headers.get("access-control-allow-origin")).toBe(
+      "https://example.com",
+    );
+    await expect(response.json()).resolves.toEqual({
+      ok: false,
+      error: "Invalid JSON payload",
+    });
+    expect(readSiteTrackingConfigMock).not.toHaveBeenCalled();
+  });
+
+  it("returns HTTP 400 with CORS headers when the collect body stream reader rejects", async () => {
+    const request = new Request("https://collector.test/collect", {
+      method: "POST",
+      headers: {
+        "cf-connecting-ip": "203.0.113.10",
+        "content-type": "application/json",
+      },
+      body: new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.error(new Error("stream read failed"));
+        },
+      }),
+      duplex: "half",
+    } as RequestInit);
+    const getHeader = request.headers.get.bind(request.headers);
+    vi.spyOn(request.headers, "get").mockImplementation((name) =>
+      name.toLowerCase() === "origin" ? "https://example.com" : getHeader(name),
+    );
+
+    const response = await handleCollectRequest(
+      request,
+      env as never,
+      ctx as never,
+      new URL(request.url),
+    );
+    expect(response.status).toBe(400);
+    expect(response.headers.get("access-control-allow-origin")).toBe(
+      "https://example.com",
+    );
+    await expect(response.json()).resolves.toEqual({
+      ok: false,
+      error: "Invalid JSON payload",
+    });
+    expect(readSiteTrackingConfigMock).not.toHaveBeenCalled();
   });
 });

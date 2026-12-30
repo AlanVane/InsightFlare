@@ -11,6 +11,10 @@ import {
   generateDemoTrend,
 } from "@/lib/demo/analytics";
 import {
+  generateDemoAttributionPaths,
+  generateDemoAttributionReport,
+} from "@/lib/demo/realtime/attribution";
+import {
   generateDemoBrowserCrossBreakdown,
   generateDemoBrowserRadar,
   generateDemoBrowserVersionBreakdown,
@@ -28,7 +32,6 @@ import {
   generateDemoEventTypeDetail,
   generateDemoEventTypeFieldValues,
   generateDemoEventTypes,
-  generateDemoRevenueSummary,
 } from "@/lib/demo/realtime/events";
 import { parseDemoInterval } from "@/lib/demo/realtime/filters";
 import { generateDemoFunnels } from "@/lib/demo/realtime/funnels";
@@ -41,6 +44,12 @@ import {
   generateDemoVisitors,
 } from "@/lib/demo/realtime/journeys";
 import {
+  generateDemoRevenueBreakdown,
+  generateDemoRevenueOrders,
+  generateDemoRevenueReport,
+} from "@/lib/demo/realtime/revenue";
+import { generateDemoSessionPaths } from "@/lib/demo/realtime/session-paths";
+import {
   generateDemoBrowserEngineTrend,
   generateDemoBrowserTrend,
   generateDemoChannelTrend,
@@ -48,6 +57,7 @@ import {
   generateDemoReferrerTrend,
 } from "@/lib/demo/realtime/share-trends";
 import { generateDemoTeamDashboard } from "@/lib/demo/realtime/team-dashboard";
+import { generateDemoTrafficPatterns } from "@/lib/demo/realtime/traffic-patterns";
 import {
   generateDemoFilterValues,
   generateDemoGeoPoints,
@@ -58,6 +68,7 @@ import {
   generateDemoUtmDimension,
   generateDemoUtmTrend,
 } from "@/lib/demo/realtime/utm-overview";
+import { isNormalizedCrossBreakdownDimensionAllowedForAudience } from "@/lib/edge/analytics/contract/dimensions";
 import { isPublicDashboardQueryPath } from "@/lib/edge/analytics/interfaces/dashboard/protocol/router";
 
 import type { DemoRuntimeContext } from "./context";
@@ -94,10 +105,10 @@ export function handleDemoAnalyticsRoutes(
   context: DemoRuntimeContext,
 ): unknown | undefined {
   const { path, params, siteId, teamId } = context;
-  // Public shares must not expose private event facts or business data.
+  // Public shares must not expose private event facts, private geo dimensions, or business data.
   if (
     path.includes("/api/public/share/") &&
-    /\/(?:events-(?:summary|trend|records|compare-[^/]+)|event-(?:type-[^/]+|record-detail)|revenue-summary)$/.test(
+    /\/(?:events-(?:summary|trend|records|compare-[^/]+)|event-(?:type-[^/]+|record-detail)|revenue-(?:report|breakdown|orders)|attribution-(?:report|paths)|overview-geo-(?:region|city|organization)|traffic-patterns)$/.test(
       path,
     ) &&
     !isPublicDashboardQueryPath(path.split("/").at(-1) ?? "")
@@ -312,8 +323,24 @@ export function handleDemoAnalyticsRoutes(
       params,
     );
   }
-  if (path.includes("/api/private/") && path.endsWith("/revenue-summary")) {
-    return generateDemoRevenueSummary(siteId, params);
+  if (path.includes("/api/private/")) {
+    if (path.endsWith("/attribution-report"))
+      return generateDemoAttributionReport(siteId, params);
+    if (path.endsWith("/attribution-paths"))
+      return generateDemoAttributionPaths(siteId, params);
+    if (path.endsWith("/traffic-patterns"))
+      return generateDemoTrafficPatterns(
+        (input) => generateDemoTrend(siteId, input),
+        params,
+      );
+    if (path.endsWith("/session-paths"))
+      return generateDemoSessionPaths(siteId, params);
+    if (path.endsWith("/revenue-report"))
+      return generateDemoRevenueReport(siteId, params);
+    if (path.endsWith("/revenue-breakdown"))
+      return generateDemoRevenueBreakdown(siteId, params);
+    if (path.endsWith("/revenue-orders"))
+      return generateDemoRevenueOrders(siteId, params);
   }
   if (path.includes("/event-record-detail")) {
     return generateDemoEventRecordDetail(siteId, params);
@@ -422,6 +449,18 @@ export function handleDemoAnalyticsRoutes(
     return generateDemoUtmTrend(siteId, params);
   }
   if (path.includes("/client-cross-breakdown")) {
+    if (path.includes("/api/public/share/")) {
+      const dimensions = [params.primaryDimension, params.secondaryDimension];
+      const requestsHiddenDimension = dimensions.some(
+        (dimension) =>
+          dimension !== undefined &&
+          !isNormalizedCrossBreakdownDimensionAllowedForAudience(
+            String(dimension),
+            "public-share",
+          ),
+      );
+      if (requestsHiddenDimension) return demoNotFoundResponse();
+    }
     return generateDemoClientCrossBreakdown(siteId, params);
   }
   if (path.includes("/trend")) {

@@ -130,6 +130,7 @@ describe("mock/fact-builder", () => {
         new Set([
           "direct",
           "organic_search",
+          "ai_assistant",
           "social",
           "paid_search",
           "paid_social",
@@ -276,8 +277,14 @@ describe("mock/fact-builder", () => {
         from - 2 * DAY_MS,
         end - 2 * DAY_MS,
       );
+      const fourth = buildDemoFactDataset(
+        SITE_ID,
+        from - 3 * DAY_MS,
+        end - 3 * DAY_MS,
+      );
       const retained = [...DEMO_FACT_DATASET_CACHE.values()];
       expect(retained).toContain(first);
+      expect(retained).toContain(fourth);
       expect(retained).toContain(third);
       expect(retained).not.toContain(second);
       expect(

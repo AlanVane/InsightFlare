@@ -1,27 +1,65 @@
 import { readBoundedBody } from "@/lib/api-v1/application/request-budget";
 import { calculatedParamsSchema } from "@/lib/custom-dashboards/calc/formula";
 import {
+  acceptsCanvasCardBatchStream,
+  CANVAS_CARD_BATCH_STREAM_TYPE,
+  type CanvasCardBatchItem,
+  type CanvasCardBatchStreamLine,
+  encodeCanvasCardBatchStreamLine,
+  parseCanvasCardBatchIds,
+} from "@/lib/custom-dashboards/contract/canvas-http";
+import {
   DASHBOARD_CONFIG_VERSION,
   DASHBOARD_LIMITS,
   type DashboardConfig,
   type DataSource,
-  parseDashboardConfig,
 } from "@/lib/custom-dashboards/contract/config";
+import {
+  CANVAS_CONFIG_LIMITS,
+  DASHBOARD_CONFIG_VERSION_V2,
+  type DashboardCardV2,
+  type DashboardConfigV2,
+  dropRetiredCanvasFields,
+  isDashboardConfigV2,
+  migrateDashboardConfigV1,
+  normalizeDashboardConfig,
+  serializeDashboardConfigV2,
+} from "@/lib/custom-dashboards/contract/config-v2";
 import { definitionsForShape } from "@/lib/custom-dashboards/contract/definitions";
 import {
-  createDashboardInputSchema,
-  type DashboardDetail,
   type DashboardErrorCode,
   type DashboardSummary,
   type DashboardVisibility,
-  updateDashboardInputSchema,
 } from "@/lib/custom-dashboards/contract/resource";
+import {
+  applyCanvasCardSelection,
+  type CanvasDashboardDetail,
+  createCanvasDashboardInputSchema,
+  parseCanvasCardReference,
+  parseCanvasCardSelection,
+  previewCanvasCardSchema,
+  updateCanvasDashboardInputSchema,
+} from "@/lib/custom-dashboards/contract/resource-v2";
+import {
+  compileCanvasVisualization,
+  type VisualIssue,
+} from "@/lib/custom-dashboards/contract/visualization-v2";
 import {
   incompleteCardIds,
   unsupportedSizeCardIds,
 } from "@/lib/custom-dashboards/contract/visualizations";
+import {
+  canvasSchemaResolvers,
+  inferCanvasCardSchema,
+} from "@/lib/custom-dashboards/query/canvas-card-schema";
+import { parseCanvasFactBrushSelection } from "@/lib/custom-dashboards/query/canvas-fact-brush";
 import { dimensionsFor } from "@/lib/custom-dashboards/query/category";
 import { parseBindingFilter } from "@/lib/custom-dashboards/query/effective-filters";
+import type { readPrivateCanvasCardData as ReadPrivateCanvasCardData } from "@/lib/custom-dashboards/server/canvas-private";
+import type {
+  CanvasCardRead,
+  CanvasReadableConfig,
+} from "@/lib/custom-dashboards/server/card-data";
 import {
   add,
   and,
@@ -49,12 +87,26 @@ import { D1_MAX_BOUND_PARAMETERS } from "@/lib/db/d1-budget";
 import { canAccessMemberSite } from "@/lib/edge/auth/member-site-access";
 import type { EdgeSessionClaims } from "@/lib/edge/auth/session-auth";
 import { readTeamAccessForIdentity } from "@/lib/edge/auth/site-access";
+import {
+  currentInvocationLogger,
+  errorLogData,
+} from "@/lib/edge/observability/logger";
+import { appNow } from "@/lib/edge/runtime/e2e-clock";
 import type { Env } from "@/lib/edge/types";
 import { jsonResponseFor, na } from "@/lib/response";
 
 /** JSON envelope overhead on top of the config byte budget. */
 const MAX_BODY_BYTES = DASHBOARD_LIMITS.configBytes + 16 * 1024;
 const MAX_LIST_ITEMS = 200;
+
+type AnyDashboardConfig = DashboardConfig | DashboardConfigV2;
+
+/** A request body with the config's retired Canvas fields dropped. */
+function withoutRetiredFields(body: unknown): unknown {
+  if (typeof body !== "object" || body === null || !("config" in body))
+    return body;
+  return { ...body, config: dropRetiredCanvasFields(body.config) };
+}
 
 interface TeamAccess {
   readonly teamId: string;
@@ -233,9 +285,16 @@ function sourceKey(source: DataSource): string {
  * Another binding cannot borrow the exemption just because the same site
  * already appears elsewhere in the dashboard. */
 export function configSources(
-  config: DashboardConfig,
+  config: AnyDashboardConfig,
 ): Map<string, DataSource> {
   const sources = new Map<string, DataSource>();
+  if ("version" in config) {
+    for (const card of config.cards) {
+      for (const query of card.queries)
+        sources.set(JSON.stringify([card.id, "query", query.id]), query.source);
+    }
+    return sources;
+  }
   for (const card of config.cards)
     for (const [slotId, slot] of Object.entries(card.slots)) {
       for (const binding of slot.bindings)
@@ -266,8 +325,8 @@ async function validateNewSources(
   env: Env,
   session: EdgeSessionClaims,
   teamId: string | null,
-  config: DashboardConfig,
-  previous: DashboardConfig | null,
+  config: AnyDashboardConfig,
+  previous: AnyDashboardConfig | null,
 ): Promise<boolean> {
   const known = previous
     ? configSources(previous)
@@ -278,6 +337,16 @@ async function validateNewSources(
       ? []
       : [source];
   });
+  return validateSourceAccess(request, env, session, teamId, fresh);
+}
+
+async function validateSourceAccess(
+  request: Request,
+  env: Env,
+  session: EdgeSessionClaims,
+  teamId: string | null,
+  fresh: readonly DataSource[],
+): Promise<boolean> {
   if (fresh.length === 0) return true;
   const siteIds = new Set<string>();
   const teamIds = new Set<string>();
@@ -399,6 +468,137 @@ export function configProblem(
   return null;
 }
 
+function canvasQueryConfigProblem(
+  query: DashboardCardV2["queries"][number],
+): DashboardErrorCode | null {
+  if (
+    !parseBindingFilter(query.context.filterDsl) ||
+    (query.context.operandFilterDsl &&
+      !parseBindingFilter(query.context.operandFilterDsl))
+  )
+    return "invalid_dashboard";
+  if (query.kind === "explore") return null;
+  const definition = definitionsForShape(query.shape, query.source.type).find(
+    (entry) => entry.id === query.definitionId,
+  );
+  if (!definition) return "invalid_dashboard";
+  if (
+    query.shape === "category-series" &&
+    !dimensionsFor(query.definitionId, query.source.type).some(
+      (dimension) => dimension === query.semanticParams.dimension,
+    )
+  )
+    return "invalid_dashboard";
+  if (
+    definition.params?.includes("goal") &&
+    (typeof query.sourceParams.goalId !== "string" ||
+      !query.sourceParams.goalId.trim())
+  )
+    return "invalid_dashboard";
+  if (
+    definition.params?.includes("funnel") &&
+    (typeof query.sourceParams.funnelId !== "string" ||
+      !query.sourceParams.funnelId.trim())
+  )
+    return "invalid_dashboard";
+  return null;
+}
+
+/** Match the old checks for unchanged migrated cards. The native Canvas
+ * path validates every editable query and available visualization role. */
+export function canvasConfigProblem(
+  config: DashboardConfigV2,
+  previous?: DashboardConfigV2,
+  options: {
+    readonly preview?: boolean;
+    readonly visualIssues?: VisualIssue[];
+  } = {},
+): DashboardErrorCode | null {
+  if (!parseBindingFilter(config.defaults.filterDsl))
+    return "invalid_dashboard";
+  const previousCards = new Map(previous?.cards.map((card) => [card.id, card]));
+  const layouts = [
+    ...config.layout.items,
+    ...Object.values(config.layout.overrides).flatMap((override) =>
+      Object.entries(override?.sizes ?? {}).map(([cardId, size]) => ({
+        cardId,
+        size,
+      })),
+    ),
+  ];
+  for (const [cardIndex, card] of config.cards.entries()) {
+    if (
+      card.queries.length > CANVAS_CONFIG_LIMITS.queriesPerCard ||
+      card.transforms.length > CANVAS_CONFIG_LIMITS.transformsPerCard
+    )
+      return "invalid_dashboard";
+    const old = previousCards.get(card.id);
+    if (
+      previous &&
+      old &&
+      card.visualization.mode !== "spec" &&
+      JSON.stringify(old) === JSON.stringify(card)
+    ) {
+      const before = [
+        ...previous.layout.items
+          .filter((item) => item.cardId === card.id)
+          .map(({ size }) => size),
+        ...Object.values(previous.layout.overrides).flatMap((override) =>
+          override?.sizes[card.id] ? [override.sizes[card.id]] : [],
+        ),
+      ];
+      if (
+        layouts
+          .filter((item) => item.cardId === card.id)
+          .every(({ size }) => before.includes(size))
+      )
+        continue;
+    }
+    for (const query of card.queries) {
+      const problem = canvasQueryConfigProblem(query);
+      if (problem) return problem;
+    }
+    if (options.preview) continue;
+    // Fields resolve from the card's static schema (the same column
+    // builders reads use), so preset and spec cards alike cannot save a
+    // mapping to a field their data will not have.
+    const schemas = inferCanvasCardSchema(card);
+    // A saved append must have compatible declarations. The partial preview
+    // above still returns useful siblings if one node cannot execute.
+    for (const transform of card.transforms) {
+      if (transform.kind !== "union") continue;
+      const result = schemas.get(transform.id);
+      if (result?.status === "error") {
+        options.visualIssues?.push({
+          code: "FIELD_TYPE",
+          path: ["cards", cardIndex, ...result.path],
+          suggestion: result.message,
+        });
+        return "dashboard_incomplete_card";
+      }
+    }
+    const resolvers = canvasSchemaResolvers(schemas);
+    for (const { size } of layouts.filter((item) => item.cardId === card.id)) {
+      const compiled = compileCanvasVisualization(
+        card.visualization,
+        size,
+        resolvers.field,
+        resolvers.kind,
+      );
+      if (!compiled.ok) {
+        options.visualIssues?.push(
+          ...compiled.issues.map((issue) => ({
+            ...issue,
+            path: ["cards", cardIndex, "visualization", ...issue.path],
+          })),
+        );
+        return "dashboard_incomplete_card";
+      }
+    }
+  }
+  return null;
+}
+
 async function readBody(request: Request): Promise<unknown | Response> {
   const bounded = await readBoundedBody(request, MAX_BODY_BYTES);
   if (!bounded.ok)
@@ -418,26 +618,22 @@ async function readBody(request: Request): Promise<unknown | Response> {
   }
 }
 
-export function serializeConfig(config: DashboardConfig): string | null {
-  const json = JSON.stringify(config);
-  return new TextEncoder().encode(json).byteLength >
-    DASHBOARD_LIMITS.configBytes
-    ? null
-    : json;
-}
-
+/** Every dashboard is read as V2; a V1 row is converted as it is read. */
 function detail(
   row: DashboardRow,
   session: EdgeSessionClaims,
   access: TeamAccess | null,
-): DashboardDetail | null {
-  if (row.configVersion !== DASHBOARD_CONFIG_VERSION) return null;
-  const parsed = parseDashboardConfig(row.configJson);
-  if (!parsed.ok) return null;
+): CanvasDashboardDetail | null {
+  const normalized = normalizeDashboardConfig(
+    row.configJson,
+    row.configVersion,
+  );
+  if (!normalized.ok) return null;
   return {
     ...summary(row, session, access),
-    configVersion: row.configVersion,
-    config: parsed.config,
+    configVersion: DASHBOARD_CONFIG_VERSION_V2,
+    storedConfigVersion: normalized.storedVersion,
+    config: normalized.config,
   };
 }
 
@@ -483,7 +679,7 @@ async function list(
     }),
   );
   return jsonResponseFor(request, {
-    items: rows.results.map((row) => summary(toRow(row), session, access)),
+    items: rows.results.map((raw) => summary(toRow(raw), session, access)),
   });
 }
 
@@ -494,15 +690,28 @@ async function create(
 ): Promise<Response> {
   const body = await readBody(request);
   if (body instanceof Response) return body;
-  const parsed = createDashboardInputSchema.safeParse(body);
+  const parsed = createCanvasDashboardInputSchema.safeParse(
+    withoutRetiredFields(body),
+  );
   if (!parsed.success) return fail(request, 400, "invalid_dashboard");
   const input = parsed.data;
   if (input.teamId !== null) {
     const access = await teamAccess(request, env, session, input.teamId);
     if (!access) return fail(request, 404, "dashboard_not_found");
   }
-  const problem = configProblem(input.config);
-  if (problem) return fail(request, 400, problem);
+  const inputConfig = input.config;
+  const inputIsV2 = isDashboardConfigV2(inputConfig);
+  const visualIssues: VisualIssue[] = [];
+  const problem = inputIsV2
+    ? canvasConfigProblem(inputConfig, undefined, { visualIssues })
+    : configProblem(inputConfig);
+  if (problem)
+    return fail(
+      request,
+      400,
+      problem,
+      visualIssues.length ? { issues: visualIssues } : {},
+    );
   if (
     !(await validateNewSources(
       request,
@@ -514,7 +723,10 @@ async function create(
     ))
   )
     return fail(request, 400, "dashboard_source_out_of_scope");
-  const configJson = serializeConfig(input.config);
+  const config = inputIsV2
+    ? inputConfig
+    : migrateDashboardConfigV1(inputConfig);
+  const configJson = serializeDashboardConfigV2(config);
   if (configJson === null) return fail(request, 413, "dashboard_too_large");
   const id = crypto.randomUUID();
   await db(env).run(
@@ -528,7 +740,7 @@ async function create(
         description: input.description,
         icon: input.icon,
         config_json: configJson,
-        config_version: DASHBOARD_CONFIG_VERSION,
+        config_version: DASHBOARD_CONFIG_VERSION_V2,
         revision: 1,
         created_at: unixepoch(),
         updated_at: unixepoch(),
@@ -543,7 +755,9 @@ async function create(
     : null;
   return jsonResponseFor(
     request,
-    { dashboard: detail(row, session, access) },
+    {
+      dashboard: detail(row, session, access),
+    },
     201,
   );
 }
@@ -558,11 +772,16 @@ async function patch(
   if (row.ownerUserId !== session.userId)
     return fail(request, 403, "dashboard_forbidden");
   // Never downgrade a future config version through a direct PATCH.
-  if (row.configVersion !== DASHBOARD_CONFIG_VERSION)
+  if (
+    row.configVersion !== DASHBOARD_CONFIG_VERSION &&
+    row.configVersion !== DASHBOARD_CONFIG_VERSION_V2
+  )
     return fail(request, 422, "invalid_dashboard");
   const body = await readBody(request);
   if (body instanceof Response) return body;
-  const parsed = updateDashboardInputSchema.safeParse(body);
+  const parsed = updateCanvasDashboardInputSchema.safeParse(
+    withoutRetiredFields(body),
+  );
   if (!parsed.success) return fail(request, 400, "invalid_dashboard");
   const input = parsed.data;
   // A revision-only request would bump the revision without any change.
@@ -571,22 +790,45 @@ async function patch(
   if (row.teamId === null && input.visibility === "team")
     return fail(request, 400, "invalid_dashboard");
   let configJson: string | undefined;
-  if (input.config) {
-    const problem = configProblem(input.config);
-    if (problem) return fail(request, 400, problem);
-    const previous = parseDashboardConfig(row.configJson);
+  const inputConfig = input.config;
+  if (inputConfig) {
+    const inputIsV2 = isDashboardConfigV2(inputConfig);
+    if (!inputIsV2 && row.configVersion === DASHBOARD_CONFIG_VERSION_V2)
+      return fail(request, 409, "dashboard_revision_conflict", {
+        currentRevision: row.revision,
+        updateRequiresConfigVersion: 2,
+      });
+    const previous = normalizeDashboardConfig(
+      row.configJson,
+      row.configVersion,
+    );
+    if (!previous.ok) return fail(request, 422, "invalid_dashboard");
+    const next = inputIsV2
+      ? inputConfig
+      : migrateDashboardConfigV1(inputConfig);
+    const visualIssues: VisualIssue[] = [];
+    const problem = inputIsV2
+      ? canvasConfigProblem(next, previous.config, { visualIssues })
+      : configProblem(inputConfig);
+    if (problem)
+      return fail(
+        request,
+        400,
+        problem,
+        visualIssues.length ? { issues: visualIssues } : {},
+      );
     if (
       !(await validateNewSources(
         request,
         env,
         session,
         row.teamId,
-        input.config,
-        previous.ok ? previous.config : null,
+        next,
+        previous.config,
       ))
     )
       return fail(request, 400, "dashboard_source_out_of_scope");
-    const json = serializeConfig(input.config);
+    const json = serializeDashboardConfigV2(next);
     if (json === null) return fail(request, 413, "dashboard_too_large");
     configJson = json;
   }
@@ -605,7 +847,7 @@ async function patch(
           ...(configJson !== undefined
             ? {
                 config_json: configJson,
-                config_version: DASHBOARD_CONFIG_VERSION,
+                config_version: DASHBOARD_CONFIG_VERSION_V2,
               }
             : {}),
           revision: add(columns.revision, param(1)),
@@ -617,6 +859,7 @@ async function patch(
         where: and(
           eq(columns.id, param(row.id)),
           eq(columns.owner_user_id, param(session.userId)),
+          eq(columns.config_version, param(row.configVersion)),
           eq(columns.revision, param(input.expectedRevision)),
         ),
       })),
@@ -628,6 +871,8 @@ async function patch(
   if (Number(result.meta?.changes ?? 0) === 0) {
     if (current.ownerUserId !== session.userId)
       return fail(request, 403, "dashboard_forbidden");
+    if (current.configVersion !== row.configVersion)
+      return fail(request, 409, "dashboard_revision_conflict");
     return fail(request, 409, "dashboard_revision_conflict", {
       currentRevision: current.revision,
     });
@@ -649,11 +894,13 @@ async function remove(
     !isOwner && row.visibility === "team" && access?.canManage === true;
   if (!isOwner && !managerDelete)
     return fail(request, 403, "dashboard_forbidden");
-  await db(env).run(
+  const result = await db(env).run(
     compileD1Mutation(
       deleteFrom(schema.dashboards, (columns) =>
         and(
           eq(columns.id, param(row.id)),
+          eq(columns.config_version, param(row.configVersion)),
+          eq(columns.revision, param(row.revision)),
           managerDelete
             ? eq(columns.visibility, param("team"))
             : eq(columns.owner_user_id, param(session.userId)),
@@ -662,7 +909,210 @@ async function remove(
       { tag: "dashboards.delete" },
     ),
   );
+  if (Number(result.meta?.changes ?? 0) !== 1)
+    return fail(request, 409, "dashboard_revision_conflict");
   return jsonResponseFor(request, { deletedId: row.id });
+}
+
+/** Same batch, same scheduler, written per item as each card settles. A
+ * failure after the 200 status was sent becomes a terminal error line. */
+function canvasCardBatchStream(
+  readBatch: (
+    onItem: (item: CanvasCardBatchItem<CanvasCardRead>) => void,
+  ) => Promise<unknown>,
+): Response {
+  const encoder = new TextEncoder();
+  const logger = currentInvocationLogger();
+  let open = true;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const write = (line: CanvasCardBatchStreamLine<CanvasCardRead>) => {
+        if (open)
+          controller.enqueue(
+            encoder.encode(encodeCanvasCardBatchStreamLine(line)),
+          );
+      };
+      const work = readBatch(write).then(
+        () => write({ done: true }),
+        (error: unknown) => {
+          logger?.error("dashboards.batch_stream_failed", errorLogData(error));
+          write({ done: true, error: { status: 500, code: "request_failed" } });
+        },
+      );
+      void (logger ? logger.track(work) : work).finally(() => {
+        if (!open) return;
+        open = false;
+        controller.close();
+      });
+    },
+    cancel() {
+      open = false;
+    },
+  });
+  return new Response(body, {
+    status: 200,
+    headers: {
+      "content-type": `${CANVAS_CARD_BATCH_STREAM_TYPE}; charset=utf-8`,
+      "cache-control": "no-store",
+    },
+  });
+}
+
+/** What every card of one saved-card request shares. Null when the selection
+ * is not valid. */
+export function canvasSelectionReadInput(
+  session: EdgeSessionClaims,
+  dashboardTeamId: string | null,
+  config: CanvasReadableConfig,
+  selection: ReturnType<typeof parseCanvasCardSelection>,
+) {
+  const reference = parseCanvasCardReference(selection?.reference);
+  const selectedFilter = parseCanvasFactBrushSelection(selection?.filterDsl);
+  if (!selection || reference === null || !selectedFilter) return null;
+  return {
+    session,
+    dashboardTeamId,
+    // Every concrete source is authorized again by the host on each request.
+    allowScopedExplore: true,
+    config: applyCanvasCardSelection(config, {
+      ...selection,
+      filterDsl: selectedFilter.filterDsl,
+    }),
+    storedDefaults: config.defaults,
+    factBrush: selectedFilter.factBrush,
+    timeRange: selection.timeRange,
+    interval: selection.interval,
+    reference,
+    nowMs: appNow(),
+  };
+}
+
+type SingleCanvasCardInput = Parameters<typeof ReadPrivateCanvasCardData>[2];
+
+async function readSinglePrivateCanvasCard(
+  request: Request,
+  env: Env,
+  input: SingleCanvasCardInput,
+): Promise<Response> {
+  const [{ readPrivateCanvasCardData }, { CanvasRequestWindowError }] =
+    await Promise.all([
+      import("@/lib/custom-dashboards/server/canvas-private"),
+      import("@/lib/custom-dashboards/server/card-data"),
+    ]);
+  try {
+    const data = await readPrivateCanvasCardData(request, env, input);
+    return jsonResponseFor(request, { data });
+  } catch (error) {
+    if (input.timeRange && error instanceof CanvasRequestWindowError)
+      return fail(request, 400, error.code);
+    throw error;
+  }
+}
+
+async function readPrivateCanvasBatch(
+  request: Request,
+  env: Env,
+  config: DashboardConfigV2,
+  cardIds: readonly string[],
+  input: Omit<SingleCanvasCardInput, "card" | "scheduler">,
+): Promise<Response> {
+  const [{ readPrivateCanvasCardData }, { readCanvasCardBatch }] =
+    await Promise.all([
+      import("@/lib/custom-dashboards/server/canvas-private"),
+      import("@/lib/custom-dashboards/server/canvas-card-batch"),
+    ]);
+  const readBatch = (
+    onItem?: (item: CanvasCardBatchItem<CanvasCardRead>) => void,
+  ) =>
+    readCanvasCardBatch(
+      config,
+      cardIds,
+      (card, scheduler) =>
+        readPrivateCanvasCardData(request, env, {
+          ...input,
+          card,
+          visibleOnly: true,
+          scheduler,
+        }),
+      { onItem },
+    );
+  if (acceptsCanvasCardBatchStream(request.headers.get("accept")))
+    return canvasCardBatchStream(readBatch);
+  return jsonResponseFor(request, { cards: await readBatch() });
+}
+
+async function canvasCardData(
+  request: Request,
+  env: Env,
+  session: EdgeSessionClaims,
+  row: DashboardRow,
+  params: URLSearchParams,
+): Promise<Response> {
+  const isBatch = params.get("view") === "data-batch";
+  const batchIds = isBatch ? parseCanvasCardBatchIds(params) : null;
+  const cardId = params.get("cardId");
+  if (
+    isBatch
+      ? request.method !== "GET" || !batchIds
+      : !cardId ||
+        !/^[A-Za-z0-9_-]{1,64}$/.test(cardId) ||
+        params.getAll("cardId").length !== 1
+  )
+    return fail(request, 400, "invalid_dashboard");
+  const saved = normalizeDashboardConfig(row.configJson, row.configVersion);
+  if (!saved.ok) return fail(request, 422, "invalid_dashboard");
+  let config = saved.config;
+  let ownerDraftNativeReads = false;
+  let selection = parseCanvasCardSelection(params);
+  if (request.method === "POST") {
+    if (row.ownerUserId !== session.userId)
+      return fail(request, 403, "dashboard_forbidden");
+    const body = await readBody(request);
+    if (body instanceof Response) return body;
+    const preview = previewCanvasCardSchema.safeParse(
+      withoutRetiredFields(body),
+    );
+    if (!preview.success) return fail(request, 400, "invalid_dashboard");
+    const { config: draft, ...draftSelection } = preview.data;
+    const problem = canvasConfigProblem(draft, saved.config, {
+      preview: true,
+    });
+    if (problem) return fail(request, 400, problem);
+    if (
+      !(await validateNewSources(
+        request,
+        env,
+        session,
+        row.teamId,
+        draft,
+        saved.config,
+      ))
+    )
+      return fail(request, 400, "dashboard_source_out_of_scope");
+    config = draft;
+    selection = draftSelection;
+    ownerDraftNativeReads =
+      row.visibility === "private" &&
+      row.teamId !== null &&
+      row.configVersion === DASHBOARD_CONFIG_VERSION_V2;
+  }
+  const input = canvasSelectionReadInput(
+    session,
+    row.teamId,
+    config,
+    selection,
+  );
+  if (!input) return fail(request, 400, "invalid_dashboard");
+  if (batchIds)
+    return readPrivateCanvasBatch(request, env, config, batchIds, input);
+  const card = config.cards.find((entry) => entry.id === cardId);
+  if (!card) return fail(request, 404, "dashboard_not_found");
+  return readSinglePrivateCanvasCard(request, env, {
+    ...input,
+    card,
+    visibleOnly: request.method === "GET",
+    ownerDraftNativeReads,
+  });
 }
 
 /** Private dashboard resource API (session-authenticated). */
@@ -687,6 +1137,12 @@ export async function handleDashboards(
     ? await authorizeRead(request, env, session, row)
     : null;
   if (!row || !authorized) return fail(request, 404, "dashboard_not_found");
+  if (
+    (url.searchParams.get("view") === "data" &&
+      (request.method === "GET" || request.method === "POST")) ||
+    url.searchParams.get("view") === "data-batch"
+  )
+    return canvasCardData(request, env, session, row, url.searchParams);
   if (request.method === "GET") {
     const dashboard = detail(row, session, authorized.access);
     return dashboard

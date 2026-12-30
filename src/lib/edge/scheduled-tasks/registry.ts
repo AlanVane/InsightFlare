@@ -10,6 +10,7 @@ export const SCHEDULED_TASKS = [
     trigger: "cron",
     enabled: true,
     internalSchedule: { kind: "interval", everyMinutes: 30 },
+    manualRun: true,
   },
   {
     key: "visit_hourly_rollup",
@@ -20,6 +21,9 @@ export const SCHEDULED_TASKS = [
     trigger: "cron",
     enabled: true,
     internalSchedule: { kind: "interval", everyMinutes: 60 },
+    manualRun: true,
+    retryable: true,
+    stoppable: true,
   },
   {
     key: "event_hourly_rollup",
@@ -30,6 +34,7 @@ export const SCHEDULED_TASKS = [
     trigger: "cron",
     enabled: true,
     internalSchedule: { kind: "interval", everyMinutes: 30 },
+    manualRun: true,
   },
   {
     key: "notification_tick",
@@ -39,6 +44,21 @@ export const SCHEDULED_TASKS = [
     trigger: "cron",
     enabled: true,
     internalSchedule: { kind: "interval", everyMinutes: 30 },
+    // Not retryable: a repeat could send messages twice.
+    manualRun: true,
+  },
+  {
+    key: "site_insights",
+    name: "Automatic insights",
+    description:
+      "Looks for sudden rises and missing data every half hour, and analyzes each site once a day at its own time.",
+    schedule: "Every 30 minutes",
+    trigger: "cron",
+    enabled: true,
+    internalSchedule: { kind: "interval", everyMinutes: 30 },
+    manualRun: true,
+    retryable: true,
+    stoppable: true,
   },
   {
     key: "database_maintenance",
@@ -49,6 +69,9 @@ export const SCHEDULED_TASKS = [
     trigger: "cron",
     enabled: true,
     internalSchedule: { kind: "daily", timezone: "UTC", time: "00:00" },
+    manualRun: true,
+    retryable: true,
+    stoppable: true,
   },
   {
     key: "performance_report",
@@ -59,6 +82,7 @@ export const SCHEDULED_TASKS = [
     trigger: "cron",
     enabled: true,
     internalSchedule: { kind: "daily", timezone: "UTC", time: "instance" },
+    // Needs the diagnostics of its Cron invocation and sends data outside.
   },
 ] as const satisfies readonly ScheduledTaskDefinitionInfo[];
 

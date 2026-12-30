@@ -221,6 +221,8 @@
         "core.team.dashboards.get"
       ],
       "decisionBranches": [
+        "To inspect an accessible Canvas definition, request includeConfig=true with configVersion=2; this is a definition read, not a card query or a migration write.",
+        "Treat configVersion as the wire representation, not the resource revision; storedConfigVersion may describe a normalized legacy resource.",
         "If the token lacks the required scope, explain the missing permission."
       ],
       "result": "Report usage values with their units, period, and any reported limits."
@@ -340,7 +342,8 @@
       "decisionBranches": [
         "Validate dimensions against the selected analytics schema.",
         "Use cross-breakdown when the question requires two dimensions.",
-        "Use site.analytics.explore with source=visit for custom measures and dimensions; read its operation schema first and preserve per-group distinct counts and ratios."
+        "Use site.analytics.explore with source=visit for custom measures and dimensions; read its operation schema first and preserve per-group distinct counts and ratios.",
+        "Request bounded statistics explicitly when needed. Use paired histogram cells for joint distributions, and report precision, null or missing observations, and out-of-range samples without filling them with synthetic zeros."
       ],
       "result": "Report ranked segments, selected metrics, filters, and the portion of traffic represented."
     },
@@ -355,6 +358,22 @@
         "Validate dimensions against the team analytics schema."
       ],
       "result": "Report ranked segments, selected metrics, filters, and the portion of traffic represented."
+    },
+    {
+      "id": "scoped_visit_scalars",
+      "intent": "Read exact raw Visit or named Event counts, site rankings, hourly views, or observed Session and Visitor histograms across authorized sites.",
+      "scope": "team",
+      "requiredContext": ["approved subject", "time range"],
+      "preparation": ["team.analytics.schema"],
+      "operations": ["team.analytics.explore"],
+      "decisionBranches": [
+        "Use mode=discover for the chosen subject. Select one of the supported capabilities: visit.views, visit.sessions, visit.site_local_visitors, visit.views_by_site, visit.views_by_hour, event.count, event.count_by_site, event.count_by_hour, session.observed_views_histogram, or visitor.observed_sessions_histogram.",
+        "Event counts and rankings need one custom:<name> or system:<registered name> key. Ranking requires 1 to 50 authorized sites; hourly series requires an absolute range with an explicit IANA zone and at most 100 complete reporting-hour buckets.",
+        "Histograms group only observed Pages in the half-open report window, up to 90 days: views per site-local Session in bands 1, 2, 3–5, 6+; distinct nonblank Session keys per site-local Visitor in bands 0, 1, 2, 3+. Outside the report is unknown. Histograms alone support one optional pageObservations condition with field=page.path and operator=eq; compare the trimmed path case-sensitively before grouping. Every report Page counts against the 20,000-Page limit, even if it does not match. No general filter DSL, comparisons, arbitrary grouping, or inference over whole Sessions.",
+        "Validate and explain check the same static plan as execute without reading facts. If execute exceeds the fact budget, shorten the range or select fewer sites.",
+        "Use the credential's existing team. An explicit site set must contain 2–50 distinct accessible sites; reject rather than silently omit an inaccessible requested site."
+      ],
+      "result": "Report the exact measure and window. Do not add per-site distinct counts or observed histograms across windows or claim cross-site unique identities. A scalar is null for an empty authorized subject and zero for no qualifying facts or identities. An empty histogram has null buckets and a reason; a Visitor in the zero-session band is an observation. Unlinked Events count on their own site and time. Rankings return stable site IDs, not names, and omit zero rows. Hourly rows omit gaps and include UTC start/end and offset to distinguish repeated local hours."
     },
     {
       "id": "page_referrer_and_filter_exploration",
@@ -420,19 +439,70 @@
     },
     {
       "id": "revenue_analysis",
-      "intent": "Report revenue, refunds, net revenue, orders, average order value, and refund rate from trusted purchase and refund events.",
+      "intent": "Report revenue, refunds, net revenue, orders, average order value, and conversion from trusted purchase and refund events, over time and by source.",
       "scope": "site",
       "requiredContext": [
         "site identifier",
         "time range when not using the default",
-        "currency when the user asks about one currency"
+        "currency when the user asks about one currency, or wants everything in one"
       ],
       "preparation": ["site.analytics.schema"],
-      "operations": ["site.analytics.revenueSummary"],
+      "operations": [
+        "site.analytics.revenueSummary",
+        "site.analytics.revenueTimeseries",
+        "site.analytics.revenueBreakdown",
+        "site.analytics.revenueOrdersSearch"
+      ],
       "decisionBranches": [
-        "Report each currency separately and never add or convert amounts across currencies; mention non-zero diagnostics such as unmatched or over-refunded orders."
+        "Report each currency separately and never add amounts across currencies yourself. When one total is wanted, set convertTo and state from meta.currencyConversion that the amounts were converted.",
+        "Use the time series for a trend, a breakdown to explain it by channel, referrer, campaign, country, device or order type, and the order search only when single orders are asked for.",
+        "Mention non-zero diagnostics such as unmatched or over-refunded orders."
       ],
       "result": "Report per-currency amounts formatted with the currency exponent, the order count, and any data-quality diagnostics."
+    },
+    {
+      "id": "attribution_analysis",
+      "intent": "Find which channels, referrers, campaigns, landing pages, countries, or devices led to conversions, and through how many sessions.",
+      "scope": "site",
+      "requiredContext": [
+        "site identifier",
+        "what counts as a conversion: orders, an event, a page, a goal, or a condition",
+        "time range when not using the default"
+      ],
+      "preparation": ["site.analytics.schema"],
+      "operations": [
+        "site.analytics.attributionReport",
+        "site.analytics.attributionPaths"
+      ],
+      "decisionBranches": [
+        "Use an unsaved condition instead of creating a goal only to analyze it. A saved goal requires analysis:read.",
+        "Start with last_non_direct and channel; add models to see how the credit depends on them, and creditedTo to look into one source by another dimension.",
+        "Read the paths for the order, number, and delay of sessions. Keep conversion, counting, and lookbackDays the same to compare both results.",
+        "Credit is not proof of a cause, and credit that moves between sources is not a new conversion."
+      ],
+      "result": "Report conversions by source with the model, counting, and lookback used, and how many conversions could not be attributed."
+    },
+    {
+      "id": "path_analysis",
+      "intent": "Follow the pages and events of sessions in order: where visitors go after a page, what comes before an event, and where they leave.",
+      "scope": "site",
+      "requiredContext": [
+        "site identifier",
+        "a start or end when the question is about one page or event",
+        "time range when not using the default"
+      ],
+      "preparation": ["site.analytics.schema"],
+      "operations": [
+        "site.analytics.sessionPaths",
+        "site.analytics.sessionsSearch"
+      ],
+      "decisionBranches": [
+        "Set start to see what comes next, direction backward with end to see what comes before, and both for the ways between them. missed shows the sessions that do not arrive.",
+        "If most paths differ, merge pages with directories or leave out steps with exclude.",
+        "Use a funnel instead for fixed steps in order or for steps across sessions.",
+        "To look at the sessions behind a number, search sessions with the same options in sessionPath and one place or path of the report."
+      ],
+      "result": "Report the most common paths with their share of sessions, name the denominator, and mention how many sessions are in paths that are not listed."
     },
     {
       "id": "event_schema_exploration",
@@ -478,7 +548,7 @@
     },
     {
       "id": "goal_analysis_and_management",
-      "intent": "Analyze a saved goal or create, update, delete, list, and inspect goal definitions.",
+      "intent": "Analyze a saved goal or an unsaved condition, or create, update, delete, list, and inspect goal definitions.",
       "scope": "site",
       "requiredContext": [
         "site identifier",
@@ -495,7 +565,8 @@
         "goals.delete"
       ],
       "decisionBranches": [
-        "For analysis, read the goal definition before running summary or timeseries analytics.",
+        "For analysis of a saved goal, read the goal definition before running summary or timeseries analytics.",
+        "Pass expression instead of goalId for a condition that is not saved. Do not create a goal only to analyze it.",
         "For a mutation, preview the exact goal name and raw filter DSL or change set before confirmation."
       ],
       "requiresConfirmation": true,
@@ -663,10 +734,11 @@
         "site identifier when required by the selected integration operation"
       ],
       "preparation": ["settings.tracking.get"],
-      "operations": ["tracker.script", "collect.ingest"],
+      "operations": ["tracker.script", "collect.ingest", "events.ingest"],
       "decisionBranches": [
         "Use tracker.script for installation guidance.",
-        "Treat collect.ingest as a website integration protocol only; never use it to create synthetic analytics data or simulate user activity."
+        "Treat collect.ingest as a website integration protocol only; never use it to create synthetic analytics data or simulate user activity.",
+        "Use events.ingest to explain how the user's own server reports events, confirmed purchases, and refunds. Do not send events yourself."
       ],
       "result": "Provide OpenAPI-grounded integration instructions and identify any required site configuration."
     }

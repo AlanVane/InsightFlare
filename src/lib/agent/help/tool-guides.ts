@@ -3,7 +3,8 @@ import type { Tool } from "@/lib/mcp/analytics";
 const helpSite = { type: "site", id: "<site id>" };
 const helpRange = { kind: "preset", preset: "last_7_days", timeZone: "UTC" };
 const queryHelpExample = {
-  type: "overview",
+  type: "traffic",
+  view: "summary",
   subject: helpSite,
   timeRange: helpRange,
 };
@@ -18,16 +19,19 @@ export const toolGuides: Record<Tool, { example: object; notes: string[] }> = {
     example: { type: "site", teamId: "<team id>", limit: 20 },
     notes: [
       "Use the returned cursor for additional pages. Empty teams are valid.",
-      "Use type resource with a site subject and resourceType to find analysis definitions; dashboards use a team or personal subject.",
-      "Use dashboard_definition and visualization to discover dashboard binding IDs and chart compatibility. These are static product definitions, not proof that a source is accessible.",
+      "Use type resource and resourceType to find analysis definitions. For insights use a site or team subject. Team results include authorized site analysis coverage and an opaque cursor.",
+      "Use dashboard_definition and visualization to discover the fixed definitions and chart presets of dashboard cards. These are static product definitions, not proof that a source is accessible.",
+      "Use system_event with an authorized site subject to get registered system event identities and typed targets for Explore. By default no settings or observed data are read. With site OAuth tracking:read, includeConfiguration reports browser producer selection only. Use query(type=events,view=types) for observations.",
       "Use capability with a site/team subject to inspect effective query types. Connection-level capability is only a ceiling.",
+      "For bounded raw Visit or named Event counts and scoped views rankings or series, use capability with scopedExplore.subject. Do not combine it with legacy discovery selectors.",
       "For static catalogs use items, cursor and hasMore with search and limit. Each item describes a capability; continue pagination when needed.",
     ],
   },
   query: {
     example: queryHelpExample,
     notes: [
-      "Use get_help(topic=query,detail=schema) for the shared envelope and paged query directory; follow get_help(topic=query,item=<type>,detail=schema) for exact type-specific params.",
+      "Use get_help(topic=query,detail=schema) for the shared envelope and paged query directory; follow get_help(topic=query,item=<type>.<view>,detail=schema) for the exact params, or item=<type> for its views.",
+      "To compare two ranges or cohorts, add compareTo instead of subtracting two results. Its help names the types that support it.",
       "Absolute end is exclusive; presets use calendar days in the specified IANA time zone.",
       "Reuse the same time range, subject and filters when continuing a cursor. A frozen time window is not a database snapshot.",
       "UV and sessions are distinct counts and are not additive across breakdown cells.",
@@ -35,8 +39,34 @@ export const toolGuides: Record<Tool, { example: object; notes: string[] }> = {
       "Use mode=execute to answer a numerical question. Do not report validated parameters as observed metrics.",
     ],
   },
+  query_scoped_explore: {
+    example: {
+      request: {
+        mode: "validate",
+        subject: {
+          type: "sites",
+          siteIds: ["<first site ID>", "<second site ID>"],
+        },
+        query: { capability: "visit.views", timeRange: helpRange },
+      },
+    },
+    notes: [
+      "Use discover with type=capability and scopedExplore.subject before choosing this operation.",
+      "Use 2–50 distinct sites from the same tenant for an explicit set. One inaccessible site rejects the whole request; team reads include only accessible sites.",
+      "For an OAuth team subject, pass a top-level teamId from team discovery. For an API key, omit teamId to use the authenticated tenant.",
+      "For event.count and event.count_by_site, pass one exact namespaced eventKey such as custom:checkout or system:@purchase. Validation does not prove the event has occurred.",
+      "For a complete ranking, use visit.views_by_site or event.count_by_site on 1 to 50 authorized sites. Rows return site IDs and counts only; there are no zero-filled sites.",
+      "For visit.views_by_hour or event.count_by_hour, choose a half-open absolute range aligned to complete local-hour boundaries, 100 buckets maximum. Use UTC bucket boundaries, not a repeated local label, as keys.",
+      "For session.observed_views_histogram, use one report window and read only observed views per site-local Session. Do not infer lifetime depth; empty returns null buckets, unlike zeros in measured bands.",
+      "For visitor.observed_sessions_histogram, 0 is an observed Visitor with no nonblank Session key in the report; a report without observed Visitors instead returns null buckets.",
+      "For visitor.page_event_conversion, send one exact eventKey. eventCount counts occurrences, not visitors. The rate divides observed Page visitors who also had the event by all observed Page visitors in the same site-local window. Counts are exact. ratePrecision is exact for binary-exact quotients, binary64 for a rounded finite quotient (e.g. 2/3), and not-applicable when D=0. Null means no denominator; neither ordering nor attribution is implied.",
+      "Only the two histograms accept query.pageObservations with field=page.path, operator=eq and an exact value such as /pricing. Counts use matching Pages before grouping; no whole-entity eligibility, other filters, or comparison. A zero Visitor band means no Session key on matching Pages, even if that Visitor had a Session elsewhere.",
+      "For distinct counts use one full window; do not sum across time buckets or interpret site-local visitors as cross-site unique people.",
+      "Validate and explain read no analytics facts. Execute still checks actual fact volume. The range end is exclusive.",
+    ],
+  },
   query_batch: {
-    example: { queries: [{ id: "overview", ...queryHelpExample }] },
+    example: { queries: [{ id: "summary", ...queryHelpExample }] },
     notes: [
       "At most 8 queries; unique IDs are required. Results are independent and partial failures contain an error code.",
       "A batch shares a clock, not a database snapshot. Reduce page sizes or split queries when a response is too large.",
@@ -54,7 +84,7 @@ export const toolGuides: Record<Tool, { example: object; notes: string[] }> = {
     ],
   },
   get_help: {
-    example: { topic: "query", item: "team_sites", detail: "schema" },
+    example: { topic: "query", item: "traffic.sites", detail: "schema" },
     notes: [
       "Use brief for an overview, full for a workflow example, and schema for exact input definitions.",
     ],
@@ -68,7 +98,7 @@ export const toolGuides: Record<Tool, { example: object; notes: string[] }> = {
     },
     notes: [
       "Discover resource IDs first. Use data or both with timeRange to request analysis results.",
-      "For a dashboard use view=data or both with cardId and optional timeRange. At most eight unique queries; identical queries are reused. See dashboard/data and dashboard/definitions for supported binding shapes and exact result semantics; unsupported, error and partial states must not be presented as successful rendering.",
+      "For a dashboard use view=data or both with cardId, or view=data with up to four cardIds. timeRange is optional. At most eight unique queries per card; identical queries are reused. See dashboard/data and dashboard/definitions for supported binding shapes and exact result semantics; unsupported, error and partial states must not be presented as successful rendering.",
       "For site management metadata pass includeConfig=true with view=definition (site:read). For tracking and privacy settings use type=tracking_settings, id=subject.id, view=definition (tracking:read). The result contains tracking, privacy and canonical blocking-rule fields plus a shared version.",
     ],
   },
@@ -82,8 +112,8 @@ export const toolGuides: Record<Tool, { example: object; notes: string[] }> = {
     },
     notes: [
       "Dry run validates without writing. Execute create with a unique idempotencyKey. Update requires id and expectedVersion from get_resource.",
-      "Dashboard preview returns actual 2/4/6-column placements, utilization and changed card IDs; dataExecution=not_run means card queries have not been executed. A preview does not reserve a version.",
-      "Read back the returned resource ID and version after mutation. For dashboard updates, use cardEdits when preserving unrelated cards; never combine cardEdits and config.",
+      "Dashboard preview returns actual 2/4/6-column placements, utilization and changed card IDs; dataExecution=not_run means card queries have not been executed; data.previewCard reads one card of the draft; data.previewCards reads up to four. A preview does not reserve a version.",
+      "Read back the returned resource ID and version after mutation. For dashboard updates, use cardEdits and defaults when preserving unrelated cards; never combine them with config.",
     ],
   },
   delete_resource: {
@@ -156,7 +186,9 @@ export const toolGuides: Record<Tool, { example: object; notes: string[] }> = {
       page: { limit: 20 },
     },
     notes: [
-      "Maximum seven days. Visitor/session and related events require journey:read. Pass pagination.nextCursor unchanged for the next page.",
+      "To follow a visitor or session, use type=event with relatedTo: it lists the pages and events with their paths, newest first.",
+      "Maximum seven days, or 366 for orders and with sessionPath. Visitor/session and related events require journey:read. Pass pagination.nextCursor unchanged for the next page.",
+      "To read a session of a longer list with get_record or relatedTo, use a range of up to seven days around its startedAt and endedAt.",
     ],
   },
   get_record: {
@@ -167,7 +199,7 @@ export const toolGuides: Record<Tool, { example: object; notes: string[] }> = {
       timeRange: helpRange,
     },
     notes: [
-      "Use the same resolved range as the list. Identity, URLs and payload are excluded.",
+      "Use the same resolved range as the list. Identity, query strings, full referrer addresses and payload are excluded.",
     ],
   },
   query_system: {

@@ -1,10 +1,12 @@
+import { PluginSettingsError } from "@insightflare/sdk-config/plugin-settings";
+import { isRevenueCurrency } from "@insightflare/sdk-core/currencies";
+
 import { BlockingRulesValidationError } from "@/lib/blocking";
 import {
   add,
   and,
   compileD1Mutation,
   compileD1Query,
-  createD1DatabaseClient,
   createDatabaseRuntime,
   deleteFrom,
   eq,
@@ -40,15 +42,21 @@ import {
 } from "@/lib/edge/admin/response";
 import { readTeamAccessForIdentity } from "@/lib/edge/auth/site-access";
 import { deleteLegacyEventCopies } from "@/lib/edge/events/deletion";
+import { IngestPathRulesValidationError } from "@/lib/edge/ingest/processing/path-rules";
+import { fenceDeletedSiteStreams } from "@/lib/edge/ingest/v2/stream-receipt";
+import { createAccessDatabaseClient } from "@/lib/edge/runtime/d1-overload";
 import {
   deleteSiteScriptSettings,
-  readSiteTrackingConfig,
+  InertQueryRulesError,
+  readSiteTrackingConfigDirect,
   upsertSiteScriptSettings,
   upsertSiteTrackingConfig,
+  UrlParameterPolicyUnavailableError,
 } from "@/lib/edge/sites/settings-store";
 import { siteDeletionMutations } from "@/lib/edge/sites/site-deletion";
 import type { Env } from "@/lib/edge/types";
 import { clampString } from "@/lib/edge/utils";
+import { OrdinaryEventRulesValidationError } from "@/lib/ordinary-event-rules";
 import {
   createProjectSlug,
   getProjectSlug,
@@ -59,10 +67,13 @@ import {
   isWebProjectInput,
   normalizeWebDomain,
 } from "@/lib/project-type";
-import { DEFAULT_SITE_SCRIPT_SETTINGS } from "@/lib/site-settings";
+import {
+  DEFAULT_SITE_SCRIPT_SETTINGS,
+  DEFAULT_SITE_SETTINGS,
+} from "@/lib/site-settings";
 
 function database(env: Env) {
-  return createD1DatabaseClient(env.DB);
+  return createAccessDatabaseClient(env.DB);
 }
 
 function siteByIdQuery(siteId: string) {
@@ -215,7 +226,7 @@ export async function createSiteWithDefaultSettings(
   try {
     await upsertSiteScriptSettings(env, siteId, {
       siteDomain: domain,
-      settings: DEFAULT_SITE_SCRIPT_SETTINGS,
+      settings: { ...DEFAULT_SITE_SCRIPT_SETTINGS, beforeSendEnabled: false },
     });
   } catch (error) {
     await database(env).run(
@@ -230,6 +241,7 @@ export async function createSiteWithDefaultSettings(
 }
 export async function deleteSiteData(env: Env, siteId: string): Promise<void> {
   const client = database(env);
+  await fenceDeletedSiteStreams(createDatabaseRuntime(env.DB), [siteId]);
   await deleteLegacyEventCopies(createDatabaseRuntime(env.DB), [siteId]);
   for (const mutation of siteDeletionMutations(siteId))
     await client.run(mutation);
@@ -456,14 +468,15 @@ export async function handleSiteConfigAdmin(
     if (!(await canReadSite(env, a, siteId)))
       return forb("Site access denied", undefined, req);
     try {
-      const settings = await readSiteTrackingConfig(env, siteId);
+      // Editors save whole plugin sets: never hand them a stale edge copy.
+      const settings = await readSiteTrackingConfigDirect(env, siteId);
       return jsonResponseFor(req, {
         ok: true,
         data: settings ?? {
           siteId,
           siteDomain: "",
           allowedHostnames: [],
-          ...DEFAULT_SITE_SCRIPT_SETTINGS,
+          ...DEFAULT_SITE_SETTINGS,
         },
       });
     } catch (error) {
@@ -481,6 +494,51 @@ export async function handleSiteConfigAdmin(
     const cfg = (
       body.config && typeof body.config === "object" ? body.config : {}
     ) as JsonRecord;
+    if (
+      cfg.pageUrlHookEnabled !== undefined &&
+      typeof cfg.pageUrlHookEnabled !== "boolean"
+    )
+      return jsonResponseFor(
+        req,
+        { ok: false, error: "Invalid page URL hook setting" },
+        422,
+      );
+    if (
+      cfg.beforeSendEnabled !== undefined &&
+      typeof cfg.beforeSendEnabled !== "boolean"
+    )
+      return jsonResponseFor(
+        req,
+        { ok: false, error: "Invalid beforeSend setting" },
+        422,
+      );
+    if (
+      cfg.revenueReportCurrency != null &&
+      !isRevenueCurrency(cfg.revenueReportCurrency)
+    )
+      return jsonResponseFor(
+        req,
+        { ok: false, error: "Invalid report currency" },
+        422,
+      );
+    // A page opened before an upgrade still sends these. Say so instead of
+    // reporting a save that changed nothing.
+    if (
+      [
+        "trackerFeatures",
+        "autoTrackOutboundLinks",
+        "performanceSampleRate",
+        "ignoreDoNotTrack",
+      ].some((key) => cfg[key] !== undefined)
+    )
+      return jsonResponseFor(
+        req,
+        {
+          ok: false,
+          error: "InsightFlare was updated. Reload this page and try again.",
+        },
+        422,
+      );
     try {
       const sites = scan(schema.sites);
       const siteRows = filter(sites, eq(sites.columns.id, param(siteId)));
@@ -489,6 +547,13 @@ export async function handleSiteConfigAdmin(
         compileD1Query(limit(siteDomain, 1), { tag: "admin.sites.first" }),
       );
       if (!site) return nf("Site not found", undefined, req);
+      if (cfg.plugins !== undefined && !site.domain.trim()) {
+        return jsonResponseFor(
+          req,
+          { ok: false, error: "Browser plugins require a site domain" },
+          422,
+        );
+      }
       const next = await upsertSiteTrackingConfig(env, siteId, {
         siteDomain: site.domain,
         settings: cfg,
@@ -503,7 +568,14 @@ export async function handleSiteConfigAdmin(
       return jsonResponseFor(
         req,
         { ok: false, error: message },
-        error instanceof BlockingRulesValidationError ? 422 : 500,
+        error instanceof BlockingRulesValidationError ||
+          error instanceof IngestPathRulesValidationError ||
+          error instanceof InertQueryRulesError ||
+          error instanceof UrlParameterPolicyUnavailableError ||
+          error instanceof OrdinaryEventRulesValidationError ||
+          error instanceof PluginSettingsError
+          ? 422
+          : 500,
       );
     }
   }

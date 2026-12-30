@@ -251,10 +251,56 @@ export function executePrivateQuery(
       ),
     );
   }
-  if (input.pathname === "revenue-summary") {
-    return import("./protocol/revenue").then(
-      ({ handleRevenueSummaryContract }) =>
-        handleRevenueSummaryContract(
+  if (
+    input.pathname === "revenue-report" ||
+    input.pathname === "revenue-breakdown" ||
+    input.pathname === "revenue-orders"
+  ) {
+    const operation = input.pathname;
+    return import("./protocol/revenue").then(({ handleRevenueContract }) =>
+      handleRevenueContract(
+        input.env,
+        input.siteId,
+        operation,
+        input.url,
+        ctx,
+        queryContext,
+      ),
+    );
+  }
+  if (
+    input.pathname === "attribution-report" ||
+    input.pathname === "attribution-paths"
+  ) {
+    const operation = input.pathname;
+    return import("./protocol/attribution").then(
+      ({ handleAttributionContract }) =>
+        handleAttributionContract(
+          input.env,
+          input.siteId,
+          operation,
+          input.url,
+          ctx,
+          queryContext,
+        ),
+    );
+  }
+  if (input.pathname === "session-paths") {
+    return import("./protocol/session-paths").then(
+      ({ handleSessionPathsContract }) =>
+        handleSessionPathsContract(
+          input.env,
+          input.siteId,
+          input.url,
+          ctx,
+          queryContext,
+        ),
+    );
+  }
+  if (input.pathname === "traffic-patterns") {
+    return import("./protocol/traffic-patterns").then(
+      ({ handleTrafficPatternsContract }) =>
+        handleTrafficPatternsContract(
           input.env,
           input.siteId,
           input.url,
@@ -461,6 +507,7 @@ export function executePrivateQuery(
           input.url,
           ctx,
           queryContext,
+          input.batchExecution,
         ),
     );
   }

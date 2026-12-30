@@ -65,6 +65,67 @@ export type DimensionBatchSummary = Partial<
     }
   >
 >;
+/** How the goal and funnel reads of one private batch were executed. */
+export const CONVERSION_BATCH_OUTCOMES = [
+  "merged2",
+  "merged3",
+  "merged4",
+  "budgetFallback",
+  "sourceFallback",
+  "queryFailure",
+  "singleton",
+  "cancelled",
+  // Older records only: reads with a filter share a statement now too.
+  "filtered",
+  "stepLimit",
+  "unshareable",
+] as const;
+export type ConversionBatchOutcome = (typeof CONVERSION_BATCH_OUTCOMES)[number];
+export type ConversionBatchSummary = Partial<
+  Record<ConversionBatchOutcome, { events: number; items: number }>
+>;
+/** Sizes of the funnels analysed by one invocation, batched or not. */
+export type FunnelStepSummary = {
+  funnels: number;
+  steps: number;
+  maxSteps: number;
+};
+/** Why a site's metadata was or was not available; never which site. */
+export const SITE_META_OUTCOMES = [
+  "fetched",
+  "blocked",
+  "notFound",
+  "rateLimited",
+  "badStatus",
+  "serverError",
+  "notHtml",
+  "badRedirect",
+  "emptyBody",
+  "unreachable",
+  "timeout",
+] as const;
+export type SiteMetaOutcome = (typeof SITE_META_OUTCOMES)[number];
+export type SiteMetaSummary = { outcome: SiteMetaOutcome; cached: boolean };
+/** The regions a D1 database can have its primary and its replicas in. */
+export const D1_REGIONS = [
+  "WNAM",
+  "ENAM",
+  "WEUR",
+  "EEUR",
+  "APAC",
+  "OC",
+  "other",
+] as const;
+export type D1Region = (typeof D1_REGIONS)[number];
+/** Which database answered, and what of the wait for it was SQL. */
+export type D1ServedSummary = {
+  region: D1Region;
+  replica: boolean;
+  calls: number;
+  statements: number;
+  apiWallMs: number;
+  sqlEngineMs: number;
+};
 export type InvocationHotspots = {
   readonly queries: readonly QueryHotspotSummary[];
   readonly queryCount: number;
@@ -75,6 +136,10 @@ export type InvocationHotspots = {
   readonly filter?: SafeFilterShape;
   readonly filterAmbiguous: boolean;
   readonly dimensionBatch?: DimensionBatchSummary;
+  readonly conversionBatch?: ConversionBatchSummary;
+  readonly funnelSteps?: FunnelStepSummary;
+  readonly siteMeta?: SiteMetaSummary;
+  readonly d1Served?: readonly D1ServedSummary[];
 };
 
 const collectors = new WeakMap<InvocationLogger, HotspotCollector>();
@@ -98,6 +163,10 @@ export class HotspotCollector {
   private filter?: SafeFilterShape;
   private filterAmbiguous = false;
   private dimensionBatch?: DimensionBatchSummary;
+  private conversionBatch?: ConversionBatchSummary;
+  private funnelSteps?: FunnelStepSummary;
+  private siteMeta?: SiteMetaSummary;
+  private readonly d1Served = new Map<string, D1ServedSummary>();
 
   setFilter(shape: SafeFilterShape): void {
     if (this.filterAmbiguous) return;
@@ -190,6 +259,66 @@ export class HotspotCollector {
     counter.events++;
     counter.items += items;
   }
+
+  /** One decision per group or per read that could not join a group. */
+  recordConversionBatch(outcome: ConversionBatchOutcome, items = 1): void {
+    if (
+      !CONVERSION_BATCH_OUTCOMES.includes(outcome) ||
+      !Number.isInteger(items) ||
+      items < 1 ||
+      items > 4
+    )
+      return;
+    const summary = (this.conversionBatch ??= {});
+    const counter = (summary[outcome] ??= { events: 0, items: 0 });
+    counter.events++;
+    counter.items += items;
+  }
+
+  recordFunnelSteps(steps: number): void {
+    if (!Number.isInteger(steps) || steps < 1) return;
+    const summary = (this.funnelSteps ??= {
+      funnels: 0,
+      steps: 0,
+      maxSteps: 0,
+    });
+    summary.funnels++;
+    summary.steps += steps;
+    summary.maxSteps = Math.max(summary.maxSteps, steps);
+  }
+
+  recordSiteMeta(outcome: SiteMetaOutcome, cached: boolean): void {
+    if (!SITE_META_OUTCOMES.includes(outcome)) return;
+    this.siteMeta = { outcome, cached };
+  }
+
+  /** One answered D1 call. A local D1 does not say where it runs. */
+  recordServedBy(
+    region: unknown,
+    primary: unknown,
+    call: Pick<D1ServedSummary, "statements" | "apiWallMs" | "sqlEngineMs">,
+  ): void {
+    if (typeof region !== "string" || typeof primary !== "boolean") return;
+    const known = D1_REGIONS.find((item) => item === region) ?? "other";
+    const key = `${known}:${primary}`;
+    let served = this.d1Served.get(key);
+    if (!served) {
+      served = {
+        region: known,
+        replica: !primary,
+        calls: 0,
+        statements: 0,
+        apiWallMs: 0,
+        sqlEngineMs: 0,
+      };
+      this.d1Served.set(key, served);
+    }
+    served.calls++;
+    served.statements += call.statements;
+    served.apiWallMs += finite(call.apiWallMs) ?? 0;
+    served.sqlEngineMs += finite(call.sqlEngineMs) ?? 0;
+  }
+
   snapshot(): InvocationHotspots {
     return {
       queries: [...this.queries.values()].map((q) => ({
@@ -202,6 +331,14 @@ export class HotspotCollector {
       filterAmbiguous: this.filterAmbiguous,
       ...(this.dimensionBatch
         ? { dimensionBatch: structuredClone(this.dimensionBatch) }
+        : {}),
+      ...(this.conversionBatch
+        ? { conversionBatch: structuredClone(this.conversionBatch) }
+        : {}),
+      ...(this.funnelSteps ? { funnelSteps: { ...this.funnelSteps } } : {}),
+      ...(this.siteMeta ? { siteMeta: { ...this.siteMeta } } : {}),
+      ...(this.d1Served.size
+        ? { d1Served: [...this.d1Served.values()].map((item) => ({ ...item })) }
         : {}),
       d1ApiWallSumMs: this.apiWall,
       d1ApiCallCount: this.apiCalls,

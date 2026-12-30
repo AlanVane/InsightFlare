@@ -89,7 +89,7 @@ const CASES: readonly [string, "event" | "session" | "visitor"][] = [
   ],
 ];
 
-describe("P5 35 scoped QueryOperation SQL integration contract", () => {
+describe("P5 43 scoped QueryOperation SQL integration contract", () => {
   const scopedOperations = Object.entries(FILTER_SCOPE_CAPABILITIES).filter(
     ([, value]) => value.kind === "scoped",
   );
@@ -97,13 +97,9 @@ describe("P5 35 scoped QueryOperation SQL integration contract", () => {
     ([, value]) => value.kind === "none",
   );
 
-  it("enumerates exactly 35 scoped and six intentionally unsupported operations", () => {
-    expect(scopedOperations).toHaveLength(35);
-    // revenue-summary reads trusted system facts and rejects filters.
-    expect(unscopedOperations).toHaveLength(6);
-    expect(unscopedOperations.map(([operation]) => operation)).toContain(
-      "revenue-summary",
-    );
+  it("enumerates exactly 43 scoped and five intentionally unsupported operations", () => {
+    expect(scopedOperations).toHaveLength(43);
+    expect(unscopedOperations).toHaveLength(5);
     const advanced = parseFilterDsl(
       'count(EVENT { $.name eq "purchase" }) gte 1',
       analyticsFilterRegistry,
@@ -189,7 +185,7 @@ describe("P3–P5 full legal advanced AST SQL compile coverage", () => {
 });
 
 describe("P5 actual production provider wiring for every declared scoped operation", () => {
-  it("registers every implemented scoped consumer, including only site-level Explore", () => {
+  it("registers every implemented scoped consumer, including site and team Explore", () => {
     const env = { DB: {} } as never;
     const site = createD1SiteProviderRegistry({ env, siteId: "site-a" });
     registerComparisonQueryProviders(
@@ -201,9 +197,9 @@ describe("P5 actual production provider wiring for every declared scoped operati
     const scoped = Object.entries(FILTER_SCOPE_CAPABILITIES)
       .filter(([, capability]) => capability.kind === "scoped")
       .map(([operation]) => operation);
-    expect(scoped).toHaveLength(35);
+    expect(scoped).toHaveLength(43);
     expect(site.resolve("explore")).toBeDefined();
-    expect(team.resolve("explore")).toBeUndefined();
+    expect(team.resolve("explore")).toBeDefined();
     for (const operation of scoped.filter(
       (name) => name !== "team-dashboard",
     )) {
@@ -214,5 +210,7 @@ describe("P5 actual production provider wiring for every declared scoped operati
     }
     // Team dashboard is composed through the private SSR query runtime,
     // not through a synthetic D1 site/team API v1 provider.
+    expect(site.resolve("team-dashboard")).toBeUndefined();
+    expect(team.resolve("team-dashboard")).toBeUndefined();
   });
 });

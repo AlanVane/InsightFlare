@@ -5,15 +5,8 @@ import { signIn } from "../support/browser";
 import type { E2eContext } from "../support/flow-context";
 
 export function registerSystemLifecycleScenarios(context: E2eContext) {
-  const {
-    adminPassword,
-    advanceE2eClock,
-    e2eControlRequest,
-    e2eNowMs,
-    flushSite,
-    readSiteOverview,
-    seed,
-  } = context;
+  const { adminPassword, advanceE2eClock, e2eControlRequest, e2eNowMs, seed } =
+    context;
   test("24a. Automatic issue feedback settings preserve permission and simplify daily schedule controls", async ({
     page,
   }) => {
@@ -83,6 +76,34 @@ export function registerSystemLifecycleScenarios(context: E2eContext) {
       await expect(scheduleCell).toContainText(/\d{2}:\d{2} UTC/);
       await expect(scheduleCell).not.toContainText("每日");
     }
+
+    // A manual run passes through the TaskRunner Durable Object and its alarm.
+    const maintenance = page
+      .getByRole("row")
+      .filter({ hasText: "数据库优化" })
+      .first();
+    const runButton = maintenance.getByLabel("立即运行: 数据库优化");
+    await runButton.click();
+    await expect
+      .poll(async () => {
+        const { payload } = await apiRequest<{
+          tasks: Array<{
+            key: string;
+            active: boolean;
+            lastRun: { triggerType: string; status: string } | null;
+          }>;
+        }>(page, "GET", "/api/private/admin/scheduled-tasks");
+        const task = payload.tasks?.find(
+          ({ key }) => key === "database_maintenance",
+        );
+        return [
+          task?.active,
+          task?.lastRun?.triggerType,
+          task?.lastRun?.status,
+        ];
+      })
+      .toEqual([false, "manual", "success"]);
+    await expect(runButton).toBeVisible();
   });
   test("24. E2E clock is token-protected and can expire an existing session", async ({
     page,
@@ -134,51 +155,8 @@ export function registerSystemLifecycleScenarios(context: E2eContext) {
       throw new Error("E2E clock did not return a timestamp.");
     }
 
-    const collectToken = await page.evaluate(async (siteId) => {
-      const script = await fetch(
-        `/script.js?siteId=${encodeURIComponent(siteId)}`,
-        { cache: "no-store" },
-      ).then((response) => response.text());
-      return script.match(/"collectToken":"([^"\\]+)"/)?.[1] || "";
-    }, siteA?.id || "");
-    expect(collectToken).not.toBe("");
-
-    const analyticsBeforeExpiredToken = await readSiteOverview(
-      page,
-      siteA?.id || "",
-    );
-    const tokenExpiredAt = await advanceE2eClock(page, 13 * 60 * 60 * 1000);
-    expect(tokenExpiredAt).toBe(beforeNowMs + 13 * 60 * 60 * 1000);
-
-    const expiredCollectStatus = await page.evaluate(
-      async ({ collectToken, siteId, timestamp }) => {
-        const response = await fetch("/collect", {
-          body: JSON.stringify({
-            collectToken,
-            hostname: "history.e2e.test",
-            kind: "pageview",
-            pathname: "/expired-token",
-            siteId,
-            timestamp,
-            visitId: crypto.randomUUID(),
-          }),
-          headers: { "content-type": "application/json" },
-          method: "POST",
-        });
-        return response.status;
-      },
-      { collectToken, siteId: siteA?.id || "", timestamp: e2eNowMs },
-    );
-    expect(expiredCollectStatus).toBe(204);
-    await flushSite(page, siteA?.id || "");
-    expect(await readSiteOverview(page, siteA?.id || "")).toEqual(
-      analyticsBeforeExpiredToken,
-    );
-
     const advanced = await advanceE2eClock(page, 31 * 24 * 60 * 60 * 1000);
-    expect(advanced).toBe(
-      beforeNowMs + 13 * 60 * 60 * 1000 + 31 * 24 * 60 * 60 * 1000,
-    );
+    expect(advanced).toBe(beforeNowMs + 31 * 24 * 60 * 60 * 1000);
 
     const expired = await apiRequest<unknown>(
       page,

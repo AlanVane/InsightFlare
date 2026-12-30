@@ -14,7 +14,11 @@ import {
 const requireActor = vi.hoisted(() => vi.fn());
 const canManageTeam = vi.hoisted(() => vi.fn());
 const canManageSite = vi.hoisted(() => vi.fn());
+const canReadSite = vi.hoisted(() => vi.fn());
 const canReadTeam = vi.hoisted(() => vi.fn());
+const isTeamMemberOrOwner = vi.hoisted(() => vi.fn());
+const siteTeam = vi.hoisted(() => vi.fn());
+const readableSitesOf = vi.hoisted(() => vi.fn());
 const createNotificationRule = vi.hoisted(() => vi.fn());
 const deleteNotificationRule = vi.hoisted(() => vi.fn());
 const listNotificationRules = vi.hoisted(() => vi.fn());
@@ -32,13 +36,18 @@ const createNotificationRulePreview = vi.hoisted(() => vi.fn());
 const runNotificationRuleManually = vi.hoisted(() => vi.fn());
 const runScheduledTask = vi.hoisted(() => vi.fn());
 const renderNotificationEmail = vi.hoisted(() => vi.fn());
+const loadNotificationPlaces = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/edge/admin/auth", () => ({
   requireActor,
 }));
 vi.mock("@/lib/edge/admin/access", () => ({
   canManageSite,
   canManageTeam,
+  canReadSite,
   canReadTeam,
+  isTeamMemberOrOwner,
+  readableSitesOf,
+  siteTeam,
 }));
 vi.mock("@/lib/notifications/edge/rule-store", () => ({
   createNotificationRule,
@@ -67,6 +76,9 @@ vi.mock("@/lib/notifications/edge/notification-task", () => ({
 }));
 vi.mock("@/lib/edge/scheduled-tasks/runner", () => ({
   runScheduledTask,
+}));
+vi.mock("@/lib/notifications/edge/places", () => ({
+  loadNotificationPlaces,
 }));
 vi.mock("@/lib/notifications/edge/email-renderer", () => ({
   renderNotificationEmail,
@@ -114,6 +126,11 @@ describe("admin notification handlers", () => {
       user: { id: "user-1" },
       isAdmin: false,
     });
+    siteTeam.mockResolvedValue("team-1");
+    readableSitesOf.mockResolvedValue(() => true);
+    canReadSite.mockResolvedValue(true);
+    canManageSite.mockResolvedValue(true);
+    isTeamMemberOrOwner.mockResolvedValue(true);
     updateNotificationRule.mockResolvedValue(rule());
     createNotificationRule.mockResolvedValue(rule());
     deleteNotificationRule.mockResolvedValue(true);
@@ -121,6 +138,10 @@ describe("admin notification handlers", () => {
     listNotificationMessagesForTeam.mockResolvedValue([{ id: "msg-team" }]);
     listNotificationMessagesForUser.mockResolvedValue([{ id: "msg-user" }]);
     countUnreadAttentionMessages.mockResolvedValue(2);
+    loadNotificationPlaces.mockResolvedValue({
+      teams: { t: "team" },
+      sites: {},
+    });
     markNotificationMessageRead.mockResolvedValue({ id: "msg-1", readAt: 1 });
     markAllNotificationMessagesRead.mockResolvedValue(3);
     getUserNotificationPreferences.mockResolvedValue({ channels: {} });
@@ -144,6 +165,25 @@ describe("admin notification handlers", () => {
     runScheduledTask.mockImplementation(async (_env, _task, _opts, handler) =>
       handler({ runId: "run-1", logger: {}, startedAt: Date.now() }),
     );
+  });
+
+  it("marks listed rules whose condition can no longer run", async () => {
+    const schedule = { kind: "interval", everyMinutes: 60 };
+    listNotificationRules.mockResolvedValue([
+      { ...rule(), schedule, condition: {} },
+      { ...rule(), type: "threshold", schedule, condition: { version: 9 } },
+    ]);
+    const url = new URL(
+      "https://edge.test/api/private/admin/notification-rules",
+    );
+    const response = await handleNotificationRulesAdmin(
+      getRequest(url.pathname),
+      {} as never,
+      url,
+    );
+    await expect(response.json()).resolves.toMatchObject({
+      data: [{ conditionError: null }, { conditionError: "invalid_condition" }],
+    });
   });
 
   it("lists, creates, and deletes notification rules", async () => {
@@ -533,7 +573,7 @@ describe("admin notification handlers", () => {
     ]);
   });
 
-  it("maps unmanaged rule sites to forbidden responses", async () => {
+  it("maps unmanaged rule sites and cross-team rule sites to forbidden responses", async () => {
     getNotificationRule.mockResolvedValue(rule());
     canManageTeam.mockResolvedValue(true);
     canManageSite.mockResolvedValue(false);
@@ -545,7 +585,17 @@ describe("admin notification handlers", () => {
       {} as never,
     );
 
+    canManageSite.mockResolvedValue(true);
+    siteTeam.mockResolvedValueOnce("team-other");
+    const crossTeamSitePreview = await handleNotificationRulePreviewAdmin(
+      request("/api/private/admin/notification-rules/preview", {
+        ruleId: "rule-1",
+      }),
+      {} as never,
+    );
+
     expect(preview.status).toBe(403);
+    expect(crossTeamSitePreview.status).toBe(403);
     expect(createNotificationRulePreview).not.toHaveBeenCalled();
   });
 
@@ -593,6 +643,13 @@ describe("admin notification handlers", () => {
 
     expect(teamResponse.status).toBe(200);
     expect(userResponse.status).toBe(200);
+    for (const response of [teamResponse, userResponse])
+      expect(await response.json()).toMatchObject({
+        data: { places: { teams: { t: "team" } } },
+      });
+    expect(loadNotificationPlaces).toHaveBeenCalledWith(expect.anything(), [
+      { id: "msg-team" },
+    ]);
     expect(listNotificationMessagesForTeam).toHaveBeenCalledWith(
       expect.anything(),
       {
@@ -919,6 +976,35 @@ describe("admin notification handlers", () => {
         userId: "user-2",
       }),
     );
+
+    isTeamMemberOrOwner.mockResolvedValueOnce(false);
+    const outOfTeamUser = await handleNotificationTestAdmin(
+      request("/api/private/admin/notification-test", {
+        teamId: "team-1",
+        userId: "user-outside",
+      }),
+      {} as never,
+    );
+    siteTeam.mockResolvedValueOnce("team-other");
+    const crossTeamSite = await handleNotificationTestAdmin(
+      request("/api/private/admin/notification-test", {
+        teamId: "team-1",
+        siteId: "site-other",
+      }),
+      {} as never,
+    );
+    canReadSite.mockResolvedValueOnce(false);
+    const unreadableSite = await handleNotificationTestAdmin(
+      request("/api/private/admin/notification-test", {
+        teamId: "team-1",
+        siteId: "site-1",
+      }),
+      {} as never,
+    );
+
+    expect(outOfTeamUser.status).toBe(403);
+    expect(crossTeamSite.status).toBe(403);
+    expect(unreadableSite.status).toBe(403);
   });
 
   it("validates manual test notification permissions and partial outcomes", async () => {
@@ -951,5 +1037,41 @@ describe("admin notification handlers", () => {
       undefined,
       expect.any(Function),
     );
+  });
+
+  it("lists messages without places their reader may not see or that fail", async () => {
+    const list = async () => {
+      const response = await handleNotifications(
+        getRequest("/api/private/notifications"),
+        {} as never,
+        new URL("https://edge.test/api/private/notifications"),
+      );
+      expect(response.status).toBe(200);
+      const { data } = (await response.json()) as {
+        data: { messages: unknown[]; places: unknown };
+      };
+      expect(data.messages).toEqual([{ id: "msg-user" }]);
+      return data.places;
+    };
+    loadNotificationPlaces.mockResolvedValue({
+      teams: { mine: "mine", left: "left" },
+      sites: {
+        a: { teamId: "mine", slug: "a" },
+        b: { teamId: "mine", slug: "b" },
+        c: { teamId: "left", slug: "c" },
+        d: { teamId: "elsewhere", slug: "d" },
+      },
+    });
+    readableSitesOf.mockImplementation(async (_env, _actor, teamId) =>
+      teamId === "mine" ? (siteId: string) => siteId === "a" : null,
+    );
+    expect(await list()).toEqual({
+      teams: { mine: "mine" },
+      sites: { a: { teamId: "mine", slug: "a" } },
+    });
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    loadNotificationPlaces.mockRejectedValue(new Error("busy"));
+    expect(await list()).toEqual({ teams: {}, sites: {} });
+    expect(error).toHaveBeenCalled();
   });
 });

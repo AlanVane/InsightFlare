@@ -1,3 +1,13 @@
+import {
+  canonicalEventPayload,
+  isEventEnvelopeV1,
+  SERVER_EVENT_LIMITS,
+} from "@insightflare/sdk-core/protocol";
+import {
+  businessFingerprint,
+  resolveEventName,
+} from "@insightflare/sdk-core/registry";
+
 import type { DatabaseRuntime } from "@/lib/db";
 import { ACTIVE_NOW_WINDOW_MS } from "@/lib/edge/ingest/constants";
 import { jsonResponse } from "@/lib/edge/ingest/normalize";
@@ -16,19 +26,17 @@ import {
   coerceString,
   resolveSessionWindowMinutes,
 } from "@/lib/edge/utils";
-import {
-  canonicalEventPayload,
-  isEventEnvelopeV1,
-  SERVER_EVENT_LIMITS,
-} from "@/lib/events/protocol";
-import { resolveEventName } from "@/lib/events/registry";
 import type { RealtimeSnapshotProtocol } from "@/lib/realtime/snapshot-codec";
 
 import { handleLogDoDiagnostic, readLogDoDiagnostic } from "./diagnostic";
 import { LogDoEffects } from "./effects";
 import { type CoreInput, LogDoStorageEngine } from "./engine-storage";
 import { LogDoMaintenance } from "./maintenance";
-import { canApplyVisibility } from "./reducer";
+import { canApplyVisibility, canBufferSubmitLifecycle } from "./reducer";
+import {
+  noteRevenueConflicts,
+  type RejectedRevenueReport,
+} from "./revenue-conflicts";
 import type { AlarmStorage } from "./scheduler";
 import { peekLiveWalMeta, type WalStorage } from "./wal";
 
@@ -42,6 +50,7 @@ export interface LogDoHost {
   durable: () => Promise<void>;
   abort: (error: unknown) => void;
   resolveDatabase: () => Promise<{ db: DatabaseRuntime; sitePk: number }>;
+  discard?: () => Promise<void>;
   sockets: () => Iterable<WebSocket>;
   report: (kind: "d1" | "effect" | "fatal", error: unknown) => void;
 }
@@ -89,7 +98,7 @@ function browserEvent(
       ...(event.traceId ? { traceId: event.traceId } : {}),
       siteId: event.siteId,
       eventId: event.eventId,
-      eventName: event.eventName,
+      eventName: resolution.definition?.name ?? event.eventName,
       eventDataJson: payload.json,
       nodeCount: payload.nodeCount,
       payloadBytes: payload.payloadBytes,
@@ -142,10 +151,13 @@ export class LogDoEngine {
       hasRealtimeViewer: () =>
         hasAuthorizedRealtimeViewer(host.sockets(), host.now()),
       resolveDatabase: host.resolveDatabase,
+      discard: async () => host.discard?.(),
       durable: host.durable,
       prepareEffects: (line, descriptions) =>
         effects.prepare(line, descriptions),
       prepareDependencyEffects: (events) => effects.prepareDependencies(events),
+      committedStandaloneAnalytics: (events) =>
+        effects.prepareCommittedStandalone(events)(),
       report: (kind, error) => {
         host.report(kind, error);
         if (kind === "fatal") host.abort(error);
@@ -180,7 +192,7 @@ export class LogDoEngine {
     return this.admitted(() => this.ingestRequest(request));
   }
 
-  /** Authorized server events, already validated by the Worker API edge. */
+  /** Authorized server events or browser standalone facts from the Worker. */
   ingestEvents(request: Request): Promise<Response> {
     return this.admitted(() => this.ingestEventsRequest(request));
   }
@@ -206,10 +218,30 @@ export class LogDoEngine {
       const engine = this.storageEngine;
       const completions: Promise<unknown>[] = [];
       let duplicate = false;
-      const results = envelopes.map((envelope) => {
-        if (engine.state.events.has(envelope.eventId)) {
+      const changed: RejectedRevenueReport[] = [];
+      const results = envelopes.flatMap((envelope) => {
+        const known = engine.state.events.get(envelope.eventId);
+        if (known) {
           duplicate = true;
-          return { eventId: envelope.eventId, durable: "wal" as const };
+          // It never reaches the D1 check, so a changed amount is noted here.
+          if (
+            known.business !== undefined &&
+            envelope.systemId !== null &&
+            known.business !==
+              businessFingerprint(
+                envelope.systemId,
+                JSON.parse(envelope.properties),
+              )
+          )
+            changed.push({
+              record: {
+                systemId: envelope.systemId,
+                eventDataJson: envelope.properties,
+                occurredAt: envelope.occurredAt,
+              },
+              recordedEventId: envelope.eventId,
+            });
+          return [{ eventId: envelope.eventId, durable: "wal" as const }];
         }
         // The synchronous prefix of maintenance.ingest appends before yielding.
         completions.push(
@@ -219,6 +251,13 @@ export class LogDoEngine {
             r: {
               v: 4,
               ...(envelope.traceId ? { traceId: envelope.traceId } : {}),
+              // Only /submit sends ordinary browser Standalone envelopes here.
+              // Optional approved identities do not make a Visit or prove a new insert.
+              ...(envelope.source === "browser" &&
+              envelope.systemId === null &&
+              envelope.visitId === null
+                ? { deferStandaloneAnalytics: true as const }
+                : {}),
               siteId: this.host.siteId,
               eventId: envelope.eventId,
               eventName: envelope.name,
@@ -237,20 +276,35 @@ export class LogDoEngine {
             },
           }),
         );
-        return { eventId: envelope.eventId, durable: "wal" as const };
+        return [{ eventId: envelope.eventId, durable: "wal" as const }];
       });
       // A retried event may still be confirming its original append.
       if (duplicate) completions.push(this.reconcile());
-      return { results, completion: Promise.all(completions) };
+      return { results, changed, completion: Promise.all(completions) };
     });
     this.ingress = operation.then(
       () => {},
       () => {},
     );
-    const { results, completion } = await operation;
+    const { results, changed, completion } = await operation;
     await completion;
+    if (changed.length) await this.noteChangedReplays(changed);
     logger?.info("do.ingest.events_accepted", { events: results.length });
     return jsonResponse({ ok: true, results }, 202);
+  }
+
+  /** Best effort, like the note itself: the events are already accepted. */
+  private async noteChangedReplays(
+    changed: readonly RejectedRevenueReport[],
+  ): Promise<void> {
+    try {
+      const { db, sitePk } = await this.host.resolveDatabase();
+      await noteRevenueConflicts(db, sitePk, changed);
+    } catch {
+      currentInvocationLogger()?.warn("do.logdo.revenue_conflict_not_noted", {
+        conflicts: changed.length,
+      });
+    }
   }
 
   private async ingestRequest(request: Request): Promise<Response> {
@@ -316,6 +370,7 @@ export class LogDoEngine {
         logger?.warn("do.ingest.ignored." + (result.reason || "unknown"));
       let input: CoreInput | null | undefined;
       const t = this.host.now();
+      const fromSubmit = envelope.trace?.source === "submit";
       if (record) {
         switch (record.kind) {
           case "pageview":
@@ -324,6 +379,7 @@ export class LogDoEngine {
               t,
               r: record,
               w: resolveSessionWindowMinutes(this.host.env) * 60_000,
+              ...(fromSubmit ? { submitParent: true } : {}),
             };
             break;
           case "visibility":
@@ -412,8 +468,16 @@ export class LogDoEngine {
         if (
           !coldActive &&
           (input.k === "vis" ? !canApplyVisibility(visit, input.r) : !hotActive)
-        )
-          return { completion: this.reconcile().then(response) };
+        ) {
+          if (
+            !fromSubmit ||
+            visit ||
+            cold ||
+            !canBufferSubmitLifecycle(engine.state, input)
+          )
+            return { completion: this.reconcile().then(response) };
+          input.submitPending = true;
+        }
       }
       // The synchronous prefix of maintenance.ingest appends before yielding.
       const completion = this.maintenance.ingest(input).then(() => response());
@@ -599,6 +663,10 @@ export class LogDoEngine {
 
   alarm(): Promise<void> {
     return this.admitted(() => this.maintenance.run());
+  }
+
+  manualFlush(): Promise<void> {
+    return this.admitted(() => this.maintenance.run({ manual: true }));
   }
 
   async forceFlush(): Promise<Response> {

@@ -1,6 +1,7 @@
 import { UAParser } from "ua-parser-js";
 
 import { mergeUaClientHintsIntoHeaders } from "@/lib/edge/collector/client-hints";
+import { currentInvocationLogger } from "@/lib/edge/observability/logger";
 import type {
   Env,
   IngestEnvelopePayload,
@@ -11,6 +12,7 @@ import type {
   NormalizedVisibility,
   TrackerClientPayload,
   TrackerPayloadKind,
+  TrackerPerformancePayload,
 } from "@/lib/edge/types";
 import {
   clampString,
@@ -28,6 +30,7 @@ import { expandCustomEventData } from "./custom-event-json";
 import {
   clampTimestamp,
   normalizePerformancePayload,
+  normalizePerformanceSnapshot,
   resolveTrustedClientTimestamp,
 } from "./normalize";
 import type {
@@ -83,6 +86,72 @@ function parseUtmFromQuery(queryString: string): {
     utmContent: clampString(params.get("utm_content") || "", 255),
   };
 }
+function clientRevision(client: TrackerClientPayload): { revision?: number } {
+  const revision = client.revision;
+  return typeof revision === "number" &&
+    Number.isSafeInteger(revision) &&
+    revision > 0
+    ? { revision }
+    : {};
+}
+
+/**
+ * Report-scoped diagnostics, separate from persisted Visit facts. A revision
+ * or a delivery retry may observe the same Visit again.
+ */
+function logPerformanceQuality(
+  siteId: string,
+  client: TrackerClientPayload,
+  normalized: TrackerPerformancePayload | null,
+) {
+  const logger = currentInvocationLogger();
+  const reported = client.performance;
+  if (!logger || !reported) return;
+  const quality = client.performanceQuality;
+  const status = (key: keyof TrackerPerformancePayload) => {
+    if (normalized?.[key] != null) return "valid";
+    if (reported[key] != null || (key === "inp" && quality?.inpAnomaly))
+      return "anomalous";
+    return "missing";
+  };
+  logger.info("ingest.rum.report", {
+    siteId,
+    metricsVersion: quality?.version ?? null,
+    sdkBuild: quality?.sdkBuild ?? null,
+    ttfbStatus: status("ttfb"),
+    fcpStatus: status("fcp"),
+    lcpStatus: status("lcp"),
+    clsStatus: status("cls"),
+    inpStatus: status("inp"),
+    inpRejectedEntry: !!quality?.inpAnomaly,
+  });
+  const entry = quality?.inpAnomaly;
+  const rejected = (key: keyof TrackerPerformancePayload) => {
+    return normalized?.[key] == null ? coerceNumber(reported[key], null) : null;
+  };
+  if (
+    entry ||
+    (["ttfb", "fcp", "lcp", "cls", "inp"] as const).some(
+      (key) => status(key) === "anomalous",
+    )
+  ) {
+    logger.warn("ingest.rum.rejected_sample", {
+      siteId,
+      metricsVersion: quality?.version ?? null,
+      sdkBuild: quality?.sdkBuild ?? null,
+      documentAgeMs: quality?.documentAgeMs ?? null,
+      rawTtfbMs: rejected("ttfb"),
+      rawFcpMs: rejected("fcp"),
+      rawLcpMs: rejected("lcp"),
+      rawCls: rejected("cls"),
+      rawInpMs: rejected("inp"),
+      entryStartTimeMs: entry?.startTimeMs ?? null,
+      entryDurationMs: entry?.durationMs ?? null,
+      entryDocumentAgeMs: entry?.documentAgeMs ?? null,
+    });
+  }
+}
+
 export async function normalizeIngestRecord(
   envelope: IngestEnvelopePayload,
   context: NormalizeRecordContext,
@@ -220,6 +289,16 @@ export async function normalizeIngestRecord(
       visitId,
       startedAt,
       sessionWindowMs: sessionWindowMinutes * 60 * 1000,
+      ...(envelope.trace?.source === "submit" &&
+      envelope.exactPriorVisit === true &&
+      navigationKind === "route"
+        ? {
+            routePreviousVisitId: clampString(
+              coerceString(client.previousVisitId),
+              128,
+            ),
+          }
+        : {}),
       routePreviousHostname,
       routePreviousPathname,
       routePreviousQueryString,
@@ -279,6 +358,8 @@ export async function normalizeIngestRecord(
     if (!visitId) return { record: null, reason: "missing_visit_id" };
     const performanceVisitId =
       clampString(coerceString(client.performanceVisitId), 128) || visitId;
+    const performance = normalizePerformancePayload(client.performance);
+    logPerformanceQuality(siteId, client, performance);
     return {
       record: {
         kind: "leave",
@@ -291,7 +372,33 @@ export async function normalizeIngestRecord(
         durationMs: coerceNumber(client.durationMs, null),
         exitReason:
           clampString(coerceString(client.exitReason || ""), 40) || "pagehide",
-        performance: normalizePerformancePayload(client.performance),
+        performance,
+        ...clientRevision(client),
+      } satisfies NormalizedLeave,
+    };
+  }
+
+  if (kind === "performance") {
+    if (!visitId) return { record: null, reason: "missing_visit_id" };
+    const performance = normalizePerformanceSnapshot(
+      client.performance,
+      client.performanceQuality?.documentAgeMs,
+    );
+    logPerformanceQuality(siteId, client, performance);
+    return {
+      record: {
+        kind: "leave",
+        traceId,
+        siteId,
+        visitId,
+        performanceVisitId: visitId,
+        receivedAt,
+        leaveAt: eventAt,
+        durationMs: null,
+        exitReason: "",
+        performance,
+        performanceOnly: true,
+        ...clientRevision(client),
       } satisfies NormalizedLeave,
     };
   }
@@ -318,6 +425,7 @@ export async function normalizeIngestRecord(
         visibilityState,
         receivedAt,
         eventAt,
+        ...clientRevision(client),
       } satisfies NormalizedVisibility,
     };
   }
@@ -325,7 +433,9 @@ export async function normalizeIngestRecord(
   if (kind === "identify") {
     if (!visitId) return { record: null, reason: "missing_visit_id" };
     const identifyUserId = clampString(coerceString(client.userId || ""), 255);
-    if (!identifyUserId) return { record: null, reason: "missing_user_id" };
+    // Only POST /submit may clear the identity (userId: null).
+    if (!identifyUserId && client.clearUser !== true)
+      return { record: null, reason: "missing_user_id" };
     const identifyUserName = clampString(
       coerceString(client.userName || ""),
       255,
@@ -339,6 +449,7 @@ export async function normalizeIngestRecord(
         userId: identifyUserId,
         userName: identifyUserName,
         receivedAt,
+        ...clientRevision(client),
       } satisfies NormalizedIdentify,
     };
   }

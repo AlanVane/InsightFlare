@@ -18,7 +18,8 @@ import {
 } from "recharts";
 
 import { cn } from "../utils/cn";
-import { numberFormat } from "./chart-format";
+import { CHART_GRID, CHART_TICK, chartPlotMargin } from "./chart-chrome";
+import { intlLocale, numberFormat } from "./chart-format";
 import type { ChartLocale } from "./types";
 
 export interface ChangeQuadrantPoint {
@@ -170,7 +171,7 @@ export const ChangeQuadrantChart = memo(function ChangeQuadrantChart({
   ].filter((value) => value >= xMin && value <= xMax);
   const clippedUpper = plot.some((point) => point.change > Y_LIMIT);
   const compactFormatter = useMemo(
-    () => new Intl.NumberFormat(locale, { notation: "compact" }),
+    () => new Intl.NumberFormat(intlLocale(locale), { notation: "compact" }),
     [locale],
   );
   const config = useMemo<ChartConfig>(
@@ -187,8 +188,8 @@ export const ChangeQuadrantChart = memo(function ChangeQuadrantChart({
           !plot.length && "opacity-0",
         )}
       >
-        <ScatterChart margin={{ top: 8, right: 24, bottom: 4, left: 0 }}>
-          <CartesianGrid strokeDasharray="3 3" />
+        <ScatterChart margin={{ ...chartPlotMargin(true, 8), right: 24 }}>
+          <CartesianGrid {...CHART_GRID} vertical />
           <ReferenceArea
             y1={lowerExtent}
             y2={-threshold}
@@ -213,6 +214,7 @@ export const ChangeQuadrantChart = memo(function ChangeQuadrantChart({
             allowDataOverflow
             tickLine={false}
             axisLine={false}
+            tick={CHART_TICK}
             tickFormatter={(value) =>
               compactFormatter.format(Math.max(0, Number(value) - 1))
             }
@@ -225,6 +227,7 @@ export const ChangeQuadrantChart = memo(function ChangeQuadrantChart({
             ticks={yTicks}
             tickLine={false}
             axisLine={false}
+            tick={CHART_TICK}
             width={48}
             tickFormatter={(value) => {
               const number = Math.round(Number(value));

@@ -34,6 +34,7 @@ import { SavedFilterSelect } from "@/components/dashboard/filters/filter-panel";
 import { fetchAllSavedFilters } from "@/lib/dashboard/client/data/index";
 import type { TimeWindow } from "@/lib/dashboard/query-state";
 import type { FilterScope } from "@/lib/filter-contract/index";
+import type { Locale } from "@/lib/i18n/config";
 import type { AppMessages } from "@/lib/i18n/messages";
 import { cn } from "@/lib/utils";
 export type ComparisonPeriod = "same" | "previous";
@@ -46,15 +47,19 @@ export interface ComparisonSettings {
 interface ComparisonPanelProps {
   readonly currentFilterDsl: string;
   readonly initialSettings: ComparisonSettings;
+  readonly locale?: Locale;
   readonly messages: AppMessages;
   readonly onApply: (settings: ComparisonSettings) => void;
   readonly onCancel: () => void;
+  /** Present while a comparison is on. */
+  readonly onClose?: () => void;
   readonly resolvedScope: FilterScope;
   readonly siteId?: string;
   readonly timeWindow: TimeWindow;
 }
 function ComparisonFilterDialog({
   filterDsl,
+  locale,
   messages,
   onApply,
   onOpenChange,
@@ -64,6 +69,7 @@ function ComparisonFilterDialog({
   timeWindow,
 }: {
   readonly filterDsl: string;
+  readonly locale?: Locale;
   readonly messages: AppMessages;
   readonly onApply: (filterDsl: string) => void;
   readonly onOpenChange: (open: boolean) => void;
@@ -135,6 +141,7 @@ function ComparisonFilterDialog({
               <div className="mb-4 border-b border-border pb-4">
                 <SavedFilterSelect
                   audience="private-dashboard"
+                  locale={locale}
                   matchedSavedFilter={matchedSavedFilter}
                   messages={messages}
                   savedFilterTriggerKey={savedFilterTriggerKey}
@@ -191,9 +198,11 @@ function ComparisonOption({
 export function ComparisonPanel({
   currentFilterDsl,
   initialSettings,
+  locale,
   messages,
   onApply,
   onCancel,
+  onClose,
   resolvedScope,
   siteId,
   timeWindow,
@@ -324,6 +333,16 @@ export function ComparisonPanel({
           {options}
         </VerticalScrollMask>
         <div className="flex shrink-0 justify-end gap-2 border-t border-border bg-background pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))]">
+          {onClose ? (
+            <Button
+              type="button"
+              variant="outline"
+              className="mr-auto"
+              onClick={onClose}
+            >
+              {messages.dashboardHeader.compareClose}
+            </Button>
+          ) : null}
           <Button type="button" variant="outline" onClick={onCancel}>
             <RiCloseLine data-icon="inline-start" />
             <span>{messages.dashboardHeader.compareCancel}</span>
@@ -346,6 +365,7 @@ export function ComparisonPanel({
       </div>
       <ComparisonFilterDialog
         filterDsl={customFilterDsl}
+        locale={locale}
         messages={messages}
         onApply={(filterDsl) => {
           preserveCustomFilterDraftRef.current = true;

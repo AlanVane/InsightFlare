@@ -16,18 +16,20 @@ import {
   analyticsFilterFieldsForPrincipal,
   assertAnalyticsFilterAccess,
 } from "@/lib/edge/analytics/contract/filter-access";
+import type { QueryLimitExceeded } from "@/lib/edge/analytics/contract/query-limit";
 import type { Env } from "@/lib/edge/types";
 import {
   analyticsFilterRegistry,
   assertFilterAudience,
 } from "@/lib/filter-contract";
+import { toolsFor } from "@/lib/mcp/analytics";
 import { runAnnotation } from "@/lib/mcp/annotation-resource";
 import {
   describeMcpError,
   mcpErrorCode,
   throwMcpAnalyticsError,
 } from "@/lib/mcp/errors";
-import { runExtra } from "@/lib/mcp/operations";
+import { resourceOperationScope, runExtra } from "@/lib/mcp/operations";
 import {
   projectComparisonBreakdown,
   projectQueryResult,
@@ -208,10 +210,13 @@ describe("MCP boundary errors", () => {
       ],
     });
     expect(
-      describeMcpError(parsed.error, "query", { type: "breakdown" }).help,
+      describeMcpError(parsed.error, "query", {
+        type: "traffic",
+        view: "breakdown",
+      }).help,
     ).toEqual({
       topic: "query",
-      item: "breakdown",
+      item: "traffic.breakdown",
       detail: "schema",
     });
     expect(
@@ -236,12 +241,13 @@ describe("MCP boundary errors", () => {
     if (missing.success) throw Error("expected invalid input");
     expect(
       describeMcpError(missing.error, "query", {
-        type: "breakdown",
+        type: "traffic",
+        view: "breakdown",
         params: {},
       }),
     ).toMatchObject({
       issues: [{ path: ["params", "dimension"], reason: "required" }],
-      help: { topic: "query", item: "breakdown", detail: "schema" },
+      help: { topic: "query", item: "traffic.breakdown", detail: "schema" },
     });
     expect(JSON.stringify(result)).not.toContain("secret");
     expect(JSON.stringify(result)).not.toContain("PRIVATE_SQL");
@@ -262,10 +268,67 @@ describe("MCP boundary errors", () => {
       { kind: "dimension-not-supported", dimension: "x" },
       "dimension_not_supported",
     ],
+    [
+      { kind: "internal", operation: "overview", overloaded: true },
+      "temporarily_unavailable",
+    ],
+    [{ kind: "data-unavailable", retryable: true }, "temporarily_unavailable"],
+    [{ kind: "internal", operation: "overview" }, "unavailable"],
     [{ kind: "capability-denied", capability: "private" }, "unavailable"],
     [{ kind: "not-found", resource: "site" }, "unavailable"],
+    [{ kind: "not-found", resource: "funnel" }, "unavailable"],
+    [{ kind: "not-found", resource: "visitor" }, "record_not_found"],
+    [{ kind: "not-found", resource: "session" }, "record_not_found"],
+    [{ kind: "not-found", resource: "event" }, "record_not_found"],
   ])("maps domain error %j without leaking private details", (error, code) => {
     expect(() => throwMcpAnalyticsError(error)).toThrow(code);
+  });
+
+  it("says which limit a query went over and what to narrow", () => {
+    const describeLimit = (exceeded?: QueryLimitExceeded) => {
+      try {
+        throwMcpAnalyticsError({
+          kind: "query-cost-exceeded",
+          cost: 10_000,
+          ...(exceeded ? { exceeded } : {}),
+        });
+      } catch (error) {
+        return describeMcpError(error, "query");
+      }
+    };
+    expect(
+      describeLimit({
+        resource: "events",
+        limit: 50_000,
+        actual: 81_234,
+        fitsFromMs: Date.UTC(2026, 11, 8, 3),
+      }),
+    ).toMatchObject({
+      code: "query_too_expensive",
+      retryable: false,
+      message: "The query has 81,234 events to read; the limit is 50,000.",
+      recovery: expect.stringMatching(
+        /shorter time range.*eventTargets.*From 2026-12-08T03:00:00.000Z on, the same query fits\.$/,
+      ),
+    });
+    expect(
+      describeLimit({
+        resource: "visits",
+        limit: 20_000,
+        actual: 40_000,
+        atLeast: true,
+        beyondRange: true,
+        reference: true,
+      }),
+    ).toMatchObject({
+      message:
+        "The comparison period has at least 40,000 visits to read; the limit is 20,000.",
+      recovery: expect.stringContaining("time gte @range.start AND"),
+    });
+    expect(describeLimit()).toMatchObject({
+      code: "query_too_expensive",
+      message: "Reduce the time range, dimensions or query count.",
+    });
   });
 });
 describe("MCP page snapshots", () => {
@@ -1023,6 +1086,491 @@ describe("MCP result field projection", () => {
   });
 });
 
+describe("MCP site resource operations", () => {
+  const subject = { type: "site", id: "s" } as const;
+  const allScopes = ["analysis:read", "analysis:write", "journey:read"];
+  function harness(scopes: readonly string[] = allScopes) {
+    const { db, env } = fixture();
+    const run = async (
+      name: Parameters<typeof runExtra>[0],
+      args: unknown,
+      at = Date.now(),
+    ) =>
+      (await runExtra(
+        name,
+        args,
+        env,
+        "t",
+        async () => {},
+        new AbortController().signal,
+        at,
+        "g",
+        scopes,
+        "u",
+      )) as Record<string, any>;
+    return { db, env, run };
+  }
+
+  it("walks a goal through preview, create, update and delete", async () => {
+    const { env, run } = harness();
+    const data = { name: " Japan ", filterDsl: 'geo.country eq "JP"' };
+    const create = { subject, type: "goal", action: "create", data };
+    expect(await run("save_resource", create)).toMatchObject({
+      executed: false,
+    });
+    await expect(
+      run("save_resource", { ...create, id: "existing" }),
+    ).rejects.toThrow("invalid_input");
+    await expect(
+      run("save_resource", { ...create, dryRun: false }),
+    ).rejects.toThrow("invalid_input");
+    const created = await run("save_resource", {
+      ...create,
+      dryRun: false,
+      idempotencyKey: "goal-create-1",
+    });
+    const id = created.data.id as string;
+    expect(created.data.name).toBe("Japan");
+    await expect(
+      run("get_resource", { subject, type: "goal", id: "missing" }),
+    ).rejects.toThrow("unavailable");
+    expect(await run("get_resource", { subject, type: "goal", id })).toEqual({
+      data: created.data,
+      version: created.version,
+    });
+    const readWithKey = toolsFor(
+      env,
+      {
+        kind: "apiKey",
+        keyId: "k",
+        teamId: "t",
+        siteIds: [],
+        scopes: ["analytics:read", "analysis:read"],
+      },
+      new AbortController().signal,
+    );
+    await expect(
+      readWithKey("get_resource", { subject, type: "goal", id }),
+    ).resolves.toEqual({ data: created.data, version: created.version });
+    await expect(
+      readWithKey("get_resource", { subject, type: "notification_rule", id }),
+    ).rejects.toThrow("denied");
+    const update = { subject, type: "goal", action: "update", id };
+    await expect(
+      run("save_resource", {
+        ...update,
+        expectedVersion: "stale",
+        data: { name: "Other" },
+      }),
+    ).rejects.toThrow("conflict");
+    expect(
+      await run("save_resource", {
+        ...update,
+        expectedVersion: created.version,
+        data: { name: "   " },
+      }),
+    ).toMatchObject({ executed: false });
+    const updated = await run("save_resource", {
+      ...update,
+      expectedVersion: created.version,
+      dryRun: false,
+      data: { name: "Japan visits" },
+    });
+    expect(updated.data.name).toBe("Japan visits");
+    expect(updated.version).not.toBe(created.version);
+    const remove = { subject, type: "goal", id };
+    expect(await run("delete_resource", remove)).toEqual({
+      preview: true,
+      id,
+      name: "Japan visits",
+      version: updated.version,
+    });
+    await expect(
+      run("delete_resource", {
+        ...remove,
+        confirmId: id,
+        expectedVersion: created.version,
+      }),
+    ).rejects.toThrow("conflict");
+    expect(
+      await run("delete_resource", {
+        ...remove,
+        confirmId: id,
+        expectedVersion: updated.version,
+      }),
+    ).toEqual({ archived: true, id });
+    await expect(
+      run("get_resource", { subject, type: "goal", id }),
+    ).rejects.toThrow("unavailable");
+  });
+
+  it("walks a funnel through preview, create, update and delete", async () => {
+    const { run } = harness();
+    const data = {
+      name: "Checkout",
+      progressionScope: "session",
+      steps: [
+        { id: "first", filterDsl: 'page.path eq "/"' },
+        { id: "second", filterDsl: 'page.path eq "/done"' },
+      ],
+    };
+    const create = { subject, type: "funnel", action: "create", data };
+    expect(await run("save_resource", create)).toMatchObject({
+      executed: false,
+    });
+    await expect(
+      run("save_resource", {
+        ...create,
+        data: {
+          ...data,
+          steps: data.steps.map((step) => ({ ...step, filterDsl: "???" })),
+        },
+      }),
+    ).rejects.toThrow("invalid_input");
+    const created = await run("save_resource", {
+      ...create,
+      dryRun: false,
+      idempotencyKey: "funnel-create-1",
+    });
+    const id = created.data.id as string;
+    await expect(
+      run("get_resource", { subject, type: "funnel", id: "missing" }),
+    ).rejects.toThrow("unavailable");
+    expect(await run("get_resource", { subject, type: "funnel", id })).toEqual({
+      data: created.data,
+      version: created.version,
+    });
+    const update = {
+      subject,
+      type: "funnel",
+      action: "update",
+      id,
+      expectedVersion: created.version,
+    };
+    await expect(
+      run("save_resource", {
+        ...update,
+        data: {
+          steps: [
+            { id: "first", filterDsl: "???" },
+            { id: "second", filterDsl: "???" },
+          ],
+        },
+      }),
+    ).rejects.toThrow("invalid_input");
+    expect(
+      await run("save_resource", { ...update, data: { name: "Buy" } }),
+    ).toMatchObject({ executed: false });
+    const updated = await run("save_resource", {
+      ...update,
+      dryRun: false,
+      data: { name: "Buy" },
+    });
+    expect(updated.data.name).toBe("Buy");
+    const remove = { subject, type: "funnel", id };
+    expect(await run("delete_resource", remove)).toMatchObject({
+      preview: true,
+      name: "Buy",
+    });
+    await expect(
+      run("delete_resource", {
+        ...remove,
+        confirmId: "other",
+        expectedVersion: updated.version,
+      }),
+    ).rejects.toThrow("conflict");
+    expect(
+      await run("delete_resource", {
+        ...remove,
+        confirmId: id,
+        expectedVersion: updated.version,
+      }),
+    ).toEqual({ archived: true, id });
+  });
+
+  it("reads site, project and system metadata and refuses the rest", async () => {
+    const { db, run } = harness();
+    expect(
+      await run("get_resource", { subject, type: "site", id: "s" }),
+    ).toMatchObject({ data: { id: "s", domain: "site.example.org" } });
+    expect(
+      await run("get_resource", { subject, type: "project", id: "s" }),
+    ).toMatchObject({ data: { id: "s" } });
+    for (const args of [
+      { subject, type: "site", id: "other" },
+      { subject, type: "project", id: "other" },
+      { subject, type: "site", id: "s", includeConfig: true },
+      { subject, type: "tracking_settings", id: "s" },
+    ])
+      await expect(run("get_resource", args)).rejects.toThrow("denied");
+    for (const name of [
+      "get_tracking_setup",
+      "verify_tracking",
+      "create_site",
+      "update_site",
+      "update_site_settings",
+    ] as const)
+      await expect(run(name, { subject })).rejects.toThrow("denied");
+    db.exec(
+      "INSERT INTO scheduled_task_runs(id,invocation_id,task_key,task_name,trigger_type,scope_type,status,started_at_ms,expires_at) VALUES('r','i','cleanup','Cleanup','cron','system','success',1,unixepoch()+60)",
+    );
+    expect(
+      await run("get_system_detail", { type: "task_run", id: "r" }),
+    ).toMatchObject({ data: { id: "r", status: "success" } });
+    await expect(
+      run("get_system_detail", { type: "task_run", id: "none" }),
+    ).rejects.toThrow("unavailable");
+    expect(await run("query_system", { type: "tasks" })).toHaveProperty("data");
+  });
+
+  it("gives team keys site and project definitions only with site:read", async () => {
+    const { env } = harness();
+    const as = (...scopes: string[]) =>
+      toolsFor(
+        env,
+        { kind: "apiKey", keyId: "k", teamId: "t", siteIds: [], scopes },
+        new AbortController().signal,
+      );
+    const site = { subject, type: "site", id: "s" };
+    const project = { subject, type: "project", id: "s" };
+    const reader = as("analytics:read", "site:read");
+    expect(await reader("discover", { type: "project" })).toMatchObject({
+      items: [expect.objectContaining({ id: "s" })],
+    });
+    for (const args of [site, project])
+      expect(await reader("get_resource", args)).toMatchObject({
+        data: { id: "s" },
+      });
+    await expect(
+      reader("get_resource", { subject, type: "goal", id: "g" }),
+    ).rejects.toThrow("denied");
+
+    const analyst = as("analytics:read", "analysis:read");
+    // A site ID is where every query starts, so listing sites stays open.
+    expect(await analyst("discover", { type: "site" })).toMatchObject({
+      sites: [expect.objectContaining({ id: "s" })],
+    });
+    await expect(analyst("discover", { type: "project" })).rejects.toThrow(
+      "denied",
+    );
+    for (const args of [
+      site,
+      project,
+      { ...site, view: "both", timeRange: { preset: "last_7_days" } },
+    ])
+      await expect(analyst("get_resource", args)).rejects.toThrow("denied");
+    expect(
+      resourceOperationScope("get_resource", { ...site, view: "data" }),
+    ).toBe("analytics:read");
+  });
+
+  it("lists and reads journey records without private fields", async () => {
+    const { db, env, run } = harness();
+    const now = Date.now();
+    db.exec(
+      "INSERT OR IGNORE INTO site_identities(site_pk,site_id) VALUES(1,'s')",
+    );
+    const visit = db.prepare(
+      `INSERT INTO visits(site_pk,site_id,visit_id,session_id,visitor_id,user_id,user_name,started_at,last_activity_at,duration_ms,status,
+        pathname,query_string,hash_fragment,title,hostname,referrer_url,referrer_host,country,region,city,as_organization,device_type)
+       VALUES(1,'s',?1,'session','visitor','secret-user','secret-name',?2,?2,100,'complete',
+        ?3,'secret-query','secret-hash','secret-title','site.example.org',?4,?5,'JP','secret-region','secret-city','secret-network','mobile')`,
+    );
+    const start = now - 60_000;
+    visit.run(
+      "visit-1",
+      start,
+      "/list",
+      "https://search.example/secret-referrer",
+      "search.example",
+    );
+    // Activity before the range counts neither in a list nor in a record.
+    visit.run(
+      "visit-old",
+      start - 20 * 86_400_000,
+      "/old",
+      "https://old.example/",
+      "old.example",
+    );
+    // An older row may still have a query string in its path.
+    visit.run("visit-2", start + 1000, "/item?secret-inline", "", "");
+    db.exec(`INSERT INTO event_names(id,site_pk,name) VALUES(1,1,'signup');
+      INSERT INTO events(site_pk,event_id,visit_id,event_name_id,occurred_at,received_at,source,properties_json,node_count,payload_bytes)
+        VALUES(1,'event-1','visit-2',1,${start + 2000},${start + 2000},'browser','{"a":"secret-value"}',2,20)`);
+    const timeRange = { kind: "preset", preset: "last_7_days" } as const;
+    const search = (input: Record<string, unknown>) =>
+      run("search_records", { subject, timeRange, ...input });
+    const visitor = {
+      visitorId: "visitor",
+      firstSeenAt: start,
+      lastSeenAt: start + 1000,
+      sessions: 1,
+      views: 2,
+      referrerHost: "search.example",
+      country: "JP",
+      deviceType: "mobile",
+    };
+    const session = {
+      sessionId: "session",
+      startedAt: start,
+      endedAt: expect.any(Number),
+      durationMs: expect.any(Number),
+      views: 2,
+      events: 1,
+      entryPath: "/list",
+      referrerHost: "search.example",
+      country: "JP",
+      deviceType: "mobile",
+    };
+    const visitors = await search({ type: "visitor" });
+    expect(visitors.data).toEqual([visitor]);
+    const sessions = await search({ type: "session", page: { limit: 5 } });
+    expect(sessions.data).toEqual([session]);
+    expect(
+      await search({
+        type: "session",
+        relatedTo: { type: "visitor", id: "visitor" },
+      }),
+    ).toMatchObject({ data: [session] });
+    const seen = [visitors, sessions];
+    for (const type of ["visitor", "session"] as const) {
+      const events = await search({
+        type: "event",
+        relatedTo: { type, id: type },
+      });
+      // The pages and events of one visitor in order, newest first.
+      expect(events.data).toEqual([
+        {
+          id: "event-1",
+          kind: "custom",
+          eventName: "signup",
+          occurredAt: start + 2000,
+          pathname: "/item",
+        },
+        {
+          id: "visit-2",
+          kind: "pageview",
+          eventName: "pageview",
+          occurredAt: start + 1000,
+          pathname: "/item",
+        },
+        {
+          id: "visit-1",
+          kind: "pageview",
+          eventName: "pageview",
+          occurredAt: start,
+          pathname: "/list",
+        },
+      ]);
+      seen.push(events);
+    }
+    // A list of events without a visitor or session stays as it was.
+    const standalone = await search({ type: "event" });
+    expect(standalone.data).toEqual([
+      { eventId: "event-1", eventName: "signup", occurredAt: start + 2000 },
+    ]);
+    await expect(
+      search({
+        type: "visitor",
+        relatedTo: { type: "session", id: "session" },
+      }),
+    ).rejects.toThrow("invalid_input");
+    const read = (type: string, id: string) =>
+      run("get_record", { subject, timeRange, type, id });
+    expect((await read("visitor", "visitor")).data).toEqual(visitor);
+    expect((await read("session", "session")).data).toEqual(session);
+    const event = {
+      eventId: "event-1",
+      eventName: "signup",
+      occurredAt: start + 2000,
+    };
+    expect((await read("event", "event-1")).data).toEqual({
+      ...event,
+      pathname: "/item",
+    });
+    // The id of a page view in a timeline can be read as well.
+    const view = {
+      eventId: "visit-2",
+      kind: "pageview",
+      eventName: "pageview",
+      occurredAt: start + 1000,
+      pathname: "/item",
+    };
+    expect((await read("event", "visit-2")).data).toEqual(view);
+    const related = await run("get_record", {
+      subject,
+      timeRange,
+      type: "event",
+      id: "visit-2",
+      includeRelated: true,
+    });
+    expect(related.data).toEqual({
+      ...view,
+      sessionId: "session",
+      visitorId: "visitor",
+      visitId: "visit-2",
+    });
+    expect(JSON.stringify([...seen, related])).not.toContain("secret");
+    // Without journey access an event has no path and a page view is unknown.
+    const eventsOnly = (id: string) =>
+      runExtra(
+        "get_record",
+        { subject, timeRange, type: "event", id },
+        env,
+        "t",
+        async () => {},
+        new AbortController().signal,
+        now,
+        "g",
+        ["analytics:read", "analytics_detail:read"],
+      );
+    expect(await eventsOnly("event-1")).toMatchObject({ data: event });
+    expect(JSON.stringify(await eventsOnly("event-1"))).not.toContain("/item");
+    await expect(eventsOnly("visit-2")).rejects.toThrow("record_not_found");
+    for (const type of ["visitor", "session", "event"])
+      await expect(read(type, "m".repeat(128))).rejects.toThrow(
+        "record_not_found",
+      );
+    for (const type of ["session", "event"])
+      await expect(
+        search({ type, relatedTo: { type: "visitor", id: "missing" } }),
+      ).rejects.toThrow("record_not_found");
+  });
+
+  it("reads a visitor or session that only a server event shows in the range", async () => {
+    const { db, run } = harness();
+    const now = Date.now();
+    const old = now - 20 * 86_400_000;
+    db.exec(`INSERT OR IGNORE INTO site_identities(site_pk,site_id) VALUES(1,'s');
+      INSERT INTO visits(site_pk,site_id,visit_id,session_id,visitor_id,started_at,last_activity_at,status,pathname,hostname,country)
+        VALUES(1,'s','visit-old','session','visitor',${old},${old},'complete','/old','site.example.org','JP');
+      INSERT INTO event_names(id,site_pk,name) VALUES(1,1,'renewed');
+      INSERT INTO events(site_pk,event_id,event_name_id,occurred_at,received_at,source,session_id,visitor_id,node_count,payload_bytes)
+        VALUES(1,'event-1',1,${now - 1000},${now - 1000},'server','session','visitor',1,2)`);
+    const request = {
+      subject,
+      timeRange: { kind: "preset", preset: "last_7_days" },
+    };
+    for (const type of ["visitor", "session"]) {
+      const list = await run("search_records", { ...request, type });
+      expect(list.data).toHaveLength(1);
+      const record = await run("get_record", { ...request, type, id: type });
+      expect(record.data).toEqual(list.data[0]);
+    }
+  });
+
+  it("requires journey access for visitor records", async () => {
+    const { run } = harness(["analytics_detail:read"]);
+    await expect(
+      run("search_records", {
+        subject,
+        type: "visitor",
+        timeRange: { kind: "preset", preset: "today" },
+      }),
+    ).rejects.toThrow("denied");
+  });
+});
+
 it("provides safe bounded diagnostics without exposing provider details", () => {
   expect(
     describeMcpError(Error("private provider detail"), "query"),
@@ -1034,6 +1582,41 @@ it("provides safe bounded diagnostics without exposing provider details", () => 
     code: "deadline_exceeded",
     retryable: true,
   });
+  const overload = describeMcpError(
+    Error("D1_ERROR: D1 DB is overloaded. Too many requests queued."),
+    "query",
+  );
+  expect(overload).toMatchObject({
+    code: "temporarily_unavailable",
+    retryable: true,
+    message: expect.stringContaining("repeat the same request"),
+  });
+  expect(JSON.stringify(overload)).not.toContain("queued");
+  // A change may be saved although its result could not be read.
+  const save = (tool: string, args: object) =>
+    describeMcpError(Error("temporarily_unavailable"), tool, args);
+  for (const [tool, args] of [
+    ["save_resource", { action: "update", dryRun: false }],
+    [
+      "save_resource",
+      { action: "update", dryRun: false, idempotencyKey: "key-1234" },
+    ],
+    ["update_site", { dryRun: false }],
+    ["delete_resource", { id: "a", confirmId: "a" }],
+  ] as const)
+    expect(save(tool, args)).toMatchObject({
+      code: "temporarily_unavailable",
+      retryable: false,
+      message: expect.stringContaining("may already be saved"),
+    });
+  for (const [tool, args] of [
+    ["save_resource", { action: "update", dryRun: true }],
+    ["save_resource", { action: "update" }],
+    ["save_resource", { action: "create", dryRun: false }],
+    ["create_site", { dryRun: false }],
+    ["delete_resource", { id: "a" }],
+  ] as const)
+    expect(save(tool, args)).toMatchObject({ retryable: true });
 });
 
 it("identifies an invalid result projection by index without echoing it", () => {
@@ -1042,7 +1625,7 @@ it("identifies an invalid result projection by index without echoing it", () => 
     throw Error("expected projection rejection");
   } catch (error) {
     const description = describeMcpError(error, "query", {
-      type: "comparison",
+      type: "traffic",
     });
     expect(description).toMatchObject({
       code: "invalid_input",

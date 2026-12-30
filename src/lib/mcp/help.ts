@@ -12,6 +12,7 @@ import {
   skillMatchesSearch,
   textMatchesSearch,
 } from "@/lib/agent/skills/registry";
+import { AgentValidationError } from "@/lib/agent/validation/issues";
 import {
   SCHEDULED_TASKS,
   type ScheduledTaskKey,
@@ -20,16 +21,26 @@ import {
 import { MCP_BATCH_POLICY, mcpQueryExecution } from "./batch-policy";
 import {
   allowedQueryTypes,
+  compareOptions,
   filterFields,
   options,
+  paramsSchema,
+  type QueryType,
   queryTypes,
   registry,
   schemas,
   type ScopePrincipal,
   type Tool,
+  typeScopes,
+  usesSavedGoal,
   visible,
 } from "./contract";
-import { dashboardWriteSchemas } from "./dashboard-resource";
+import {
+  dashboardWriteSchemaLinks,
+  dashboardWriteSchemaModule,
+  dashboardWriteSchemas,
+  schemaLinks,
+} from "./dashboard-resource";
 import { describeExplore, exploreHelpParams } from "./explore-help";
 import {
   type Extra,
@@ -37,13 +48,14 @@ import {
   goalWriteSchemas,
   requiredScopes,
 } from "./operations";
+import { renamedQuery } from "./query-registry";
 
 const queryCommonHelp = {
   result_envelope: {
     summary: "Interpret and select query response data.",
     notes: [
       "Execute returns data and meta, including queryType, operation, subject, plannedScope, resolvedRange (except realtime), and provider metadata.",
-      'Optional resultFields selects exact top-level data keys after execution and authorization. Pagination and meta are preserved. For example, comparison accepts ["current"], not ["data.current.views"]. Empty [] keeps metadata and pagination. Unknown keys fail at execution. Selection does not reduce provider work.',
+      'Optional resultFields selects exact top-level data keys after execution and authorization. Pagination and meta are preserved. For example, with compareTo use ["change"], not ["data.change.views"]. Empty [] keeps metadata and pagination. Unknown keys fail at execution. Selection does not reduce provider work.',
       "Validate/explain do not read observed data or verify projected keys. For numerical results use execute.",
     ],
   },
@@ -76,6 +88,7 @@ const systemTaskImpact = {
     "Dashboard counters and trends for recent hours may lag behind raw visits.",
   event_hourly_rollup:
     "Event rollups and the event field catalog for recent hours may lag.",
+  site_insights: "Automatic insights are not updated.",
   notification_tick: "Notification rules are not evaluated or delivered.",
   database_maintenance:
     "Expired operational records accumulate and stale runs stay unmarked.",
@@ -93,7 +106,7 @@ function systemTaskHelp(detail: "brief" | "full" | "schema") {
       ...(detail === "brief" ? {} : { description }),
     })),
     failureDetails:
-      "MCP exposes run status and duration only. An instance administrator can read a failed run's error name and message in the scheduled task run history of the InsightFlare admin console (app/manage/scheduled-tasks).",
+      "MCP exposes run status and duration. Run detail can also include a coarse reason category. An instance administrator can read a failed run's error name and message in the scheduled task run history of the InsightFlare admin console (app/manage/scheduled-tasks).",
   };
 }
 
@@ -107,35 +120,39 @@ function searchableText(value: unknown, out: string[] = []): string[] {
   return out;
 }
 
+const everyCallScope = "analytics:read";
+const furtherScopes = (scopes: readonly string[]) =>
+  [...new Set(scopes.flatMap(requiredScopes))].filter(
+    (scope) => scope !== everyCallScope,
+  );
 export function mcpAuthorizationHints() {
   return {
     method:
       "Ask the owner to edit this connection in InsightFlare authorization management. New business permissions take effect without reconnecting; a deliberately downscoped credential may remain restricted.",
-    queryScopes: Object.fromEntries(
-      queryTypes.options.map((t) => [
-        t,
-        [
-          ...new Set([
-            ...requiredScopes(registry[t].scope),
-            ...(t === "event_field_values" ? ["analytics_detail:read"] : []),
-          ]),
-        ],
-      ]),
-    ),
-    journeyScopes: requiredScopes("journey:read"),
-    resourceScopes: {
-      "get_resource.site.includeConfig": requiredScopes("site:read"),
-      "get_resource.tracking_settings": requiredScopes("tracking:read"),
-      create_site: requiredScopes("site:write"),
-      update_site: requiredScopes("site:write"),
-      update_site_settings: requiredScopes("tracking:write"),
+    everyCall: [everyCallScope],
+    furtherScopes: {
+      note: "Needed besides everyCall. A query type that is not listed needs nothing more, unless it uses a saved filter or goal.",
+      query: Object.fromEntries(
+        queryTypes.options
+          .map((type) => [type, furtherScopes(typeScopes(type))] as const)
+          .filter(([, scopes]) => scopes.length > 0),
+      ),
+      savedFilterOrGoal: furtherScopes(["analysis:read"]),
+      visitorOrSessionRecords: furtherScopes(["journey:read"]),
+      resource: {
+        "discover.project": furtherScopes(["site:read"]),
+        "get_resource.site": furtherScopes(["site:read"]),
+        "get_resource.site.data": furtherScopes([]),
+        "get_resource.project": furtherScopes(["site:read"]),
+        "get_resource.tracking_settings": furtherScopes(["tracking:read"]),
+      },
+      tool: Object.fromEntries(
+        Object.entries(extra).map(([tool, entry]) => [
+          tool,
+          furtherScopes([entry.scope]),
+        ]),
+      ),
     },
-    scopesByTool: Object.fromEntries(
-      Object.entries(extra).map(([tool, entry]) => [
-        tool,
-        requiredScopes(entry.scope),
-      ]),
-    ),
   };
 }
 export function describeMcpTool(principal: ScopePrincipal, args: unknown) {
@@ -145,7 +162,7 @@ export function describeMcpTool(principal: ScopePrincipal, args: unknown) {
   return {
     ...result,
     searchIgnored:
-      "search only filters directories: the root directory, topic=skills, the query tool's query list, and dashboard definitions or visualizations. Drop item, or use get_help({ search }) to search everything.",
+      "search only filters directories: the root directory, topic=skills, the query tool's query list, and dashboard card presets, definitions or the full Canvas V2 chart catalog. Drop item, or use get_help({ search }) to search everything.",
   };
 }
 
@@ -179,8 +196,14 @@ function describeHelp(
   const q = search?.trim();
   function page<T extends { id: string }>(
     entries: readonly T[],
-    matcher: (entry: T, search: string) => boolean = (entry, search) =>
-      textMatchesSearch(searchableText(entry), search),
+    {
+      matcher = (entry, search) =>
+        textMatchesSearch(searchableText(entry), search),
+      maxPageSize = Infinity,
+    }: {
+      matcher?: (entry: T, search: string) => boolean;
+      maxPageSize?: number;
+    } = {},
   ) {
     if (q) state.searched = true;
     const matches = entries.filter((entry) => !q || matcher(entry, q));
@@ -188,7 +211,10 @@ function describeHelp(
       ? matches.findIndex((entry) => entry.id === cursor)
       : -1;
     if (cursor && index < 0) throw Error("invalid_cursor");
-    const selected = matches.slice(index + 1, index + 1 + (limit ?? 20));
+    const selected = matches.slice(
+      index + 1,
+      index + 1 + Math.min(limit ?? 20, maxPageSize),
+    );
     const hasMore = index + 1 + selected.length < matches.length;
     return {
       items: selected,
@@ -196,6 +222,15 @@ function describeHelp(
       cursor: hasMore ? selected.at(-1)?.id : null,
     };
   }
+  const queryEntry = (id: QueryType) => ({
+    id,
+    summary: queryGuides[id].summary,
+    help: {
+      topic: "query",
+      item: id,
+      ...(detail === "schema" ? { detail: "schema" } : {}),
+    },
+  });
   const mcpSkills = () =>
     skillDirectory("mcp").filter((entry) => entry.interfaces.mcp);
   const rootSearchMatches = (search: string) => {
@@ -240,12 +275,14 @@ function describeHelp(
       tools: Object.keys(tools),
       topics: page(
         topics.map(({ id }) => ({ id })),
-        ({ id }, search) => {
-          const entry = topics.find((topic) => topic.id === id);
-          return textMatchesSearch(
-            entry ? [entry.id, entry.summary, ...(entry.items ?? [])] : [id],
-            search,
-          );
+        {
+          matcher: ({ id }, search) => {
+            const entry = topics.find((topic) => topic.id === id);
+            return textMatchesSearch(
+              entry ? [entry.id, entry.summary, ...(entry.items ?? [])] : [id],
+              search,
+            );
+          },
         },
       ),
       ...(q ? { matches: rootSearchMatches(q) } : {}),
@@ -269,7 +306,7 @@ function describeHelp(
               : {}),
             help: { topic: "skills", item: entry.id },
           })),
-          (entry, search) => skillMatchesSearch(entry.id, search),
+          { matcher: (entry, search) => skillMatchesSearch(entry.id, search) },
         ),
       };
     const skill = readAgentSkill(selectedItem, "mcp");
@@ -307,27 +344,66 @@ function describeHelp(
     return queryCommonHelp[selectedItem as keyof typeof queryCommonHelp];
   }
   if (topic === "query" && selectedItem) {
+    const views = allowedTypes.filter((id) =>
+      id.startsWith(selectedItem + "."),
+    );
+    if (views.length && !queryTypes.safeParse(selectedItem).success)
+      return {
+        item,
+        usage: "Choose one of these views, the first being the default.",
+        views: views.map(queryEntry),
+      };
     const parsed = queryTypes.safeParse(selectedItem);
-    if (!parsed.success) throw Error("invalid_topic");
+    if (!parsed.success) {
+      const suggestion = renamedQuery(selectedItem);
+      if (!suggestion) throw Error("invalid_topic");
+      throw new AgentValidationError(
+        [{ path: ["item"], reason: "renamed_query", suggestion }],
+        { topic: "query" },
+      );
+    }
     const key = parsed.data;
     const guide = queryGuides[key];
+    const [type, view] = key.split(".");
+    const subject =
+      registry[key].subject === "team"
+        ? { type: "team", id: "<team id>" }
+        : { type: "site", id: "<site id>" };
+    const example = {
+      type,
+      ...(view ? { view } : {}),
+      subject,
+      params: guide.params,
+    };
+    const compare =
+      "compare" in guide
+        ? {
+            params: guide.compare,
+            compareTo: { timeRange: { kind: "previous" } },
+          }
+        : undefined;
     return {
       item,
       operation: registry[key].operation,
       available: allowedTypes.includes(key),
       subject: registry[key].subject,
-      requiredScopes: [
-        ...new Set([
-          ...requiredScopes(registry[key].scope),
-          ...(key === "event_field_values" ? ["analytics_detail:read"] : []),
-        ]),
-      ],
+      requiredScopes: [...new Set(typeScopes(key).flatMap(requiredScopes))],
+      ...(usesSavedGoal(key)
+        ? { goalIdScopes: requiredScopes("analysis:read") }
+        : {}),
       ...(detail === "schema"
         ? {
             params:
               key === "explore"
                 ? exploreHelpParams(principal)
                 : z.toJSONSchema(options[key], { io: "input" }),
+            ...(compare && Object.hasOwn(compareOptions, key)
+              ? {
+                  paramsWithCompareTo: z.toJSONSchema(paramsSchema(key, true), {
+                    io: "input",
+                  }),
+                }
+              : {}),
           }
         : {}),
       scope: registry[key].scope,
@@ -336,28 +412,15 @@ function describeHelp(
       ...(key === "explore" && detail === "full"
         ? { capabilities: describeExplore(principal) }
         : {}),
-      example: {
-        type: key,
-        subject:
-          registry[key].subject === "team"
-            ? { type: "team", id: "<team id>" }
-            : { type: "site", id: "<site id>" },
-        params: guide.params,
-        mode: "validate",
-      },
+      example: { ...example, mode: "validate" },
+      ...(compare
+        ? { compareExample: { ...example, ...compare, mode: "execute" } }
+        : {}),
       ...(detail === "full"
         ? {
             notes: guide.notes,
             ...queryDetails[key],
-            executeExample: {
-              type: key,
-              subject:
-                registry[key].subject === "team"
-                  ? { type: "team", id: "<team id>" }
-                  : { type: "site", id: "<site id>" },
-              params: guide.params,
-              mode: "execute",
-            },
+            executeExample: { ...example, mode: "execute" },
             resultEnvelope:
               "Execute returns data and meta. Use resultFields to select top-level keys; pagination and meta are retained. Validate/explain do not execute.",
             related: [
@@ -368,7 +431,7 @@ function describeHelp(
               { topic: "filter" },
             ],
           }
-        : key === "team_sites"
+        : key === "traffic.sites"
           ? {
               notes: [
                 "Trends are omitted unless interval is explicitly provided.",
@@ -378,6 +441,15 @@ function describeHelp(
     };
   }
   if (topic === "save_resource" && selectedItem) {
+    if (detail === "schema" && selectedItem.startsWith("dashboard_schema_")) {
+      const schema = dashboardWriteSchemaModule(selectedItem);
+      if (!schema) throw Error("invalid_topic");
+      return {
+        item,
+        schema,
+        schemaModules: schemaLinks(schema),
+      };
+    }
     const guide = domainHelp("resources", selectedItem, detail);
     if (!guide) throw Error("invalid_topic");
     if (selectedItem === "dashboard")
@@ -385,7 +457,12 @@ function describeHelp(
         item,
         ...guide,
         ...(detail === "schema"
-          ? { dataSchemas: dashboardWriteSchemas() }
+          ? {
+              dataSchemas: dashboardWriteSchemas(),
+              schemaModules: dashboardWriteSchemaLinks(),
+              schemaUsage:
+                "Templates and add_preset build cards from predefined inputs. Resolve Canvas V2 $ref identifiers by fetching only the listed Help items you use; each lists its own references. Do not fetch the URNs over the network. V1 is still accepted as input but not described here; new saves return V2. Validation also applies stored-version, layout, role, authorization, and CAS checks.",
+            }
           : {}),
       };
     if (
@@ -419,21 +496,21 @@ function describeHelp(
     if (!guide) throw Error("invalid_topic");
     if (topic === "dashboard") {
       const entries = guide as typeof guide & {
+        cardPresets?: readonly { id: string }[];
         definitions?: readonly { id: string }[];
-        visualizations?: readonly { type: string }[];
+        presets?: readonly { id: string }[];
       };
+      if (item === "canvas_v2" && entries.presets) {
+        const { presets, ...rest } = entries;
+        return { ...rest, presets: page(presets, { maxPageSize: 20 }) };
+      }
+      if (entries.cardPresets) {
+        const { cardPresets, ...rest } = entries;
+        return { ...rest, cardPresets: page(cardPresets) };
+      }
       if (entries.definitions) {
         const { definitions, ...rest } = entries;
         return { ...rest, definitions: page(definitions) };
-      }
-      if (entries.visualizations) {
-        const { visualizations, ...rest } = entries;
-        return {
-          ...rest,
-          visualizations: page(
-            visualizations.map((entry) => ({ ...entry, id: entry.type })),
-          ),
-        };
       }
     }
     if (topic === "system") return { ...guide, ...systemTaskHelp(detail) };
@@ -455,7 +532,8 @@ function describeHelp(
             ? {
                 conditionalPrerequisites: {
                   definitions: requiredScopes("analysis:read"),
-                  "site.includeConfig": requiredScopes("site:read"),
+                  site: requiredScopes("site:read"),
+                  project: requiredScopes("site:read"),
                   tracking_settings: requiredScopes("tracking:read"),
                 },
               }
@@ -463,8 +541,9 @@ function describeHelp(
               ? {
                   conditionalPrerequisites: {
                     saved_filter: requiredScopes("analysis:read"),
-                    event_fields: requiredScopes("event_schema:read"),
-                    event_field_values: [
+                    saved_goal: requiredScopes("analysis:read"),
+                    "events.fields": requiredScopes("event_schema:read"),
+                    "events.field_values": [
                       ...requiredScopes("event_schema:read"),
                       "analytics_detail:read",
                     ],
@@ -501,19 +580,9 @@ function describeHelp(
               }
             : {
                 paramsUsage:
-                  "This schema describes the shared query envelope. Follow a query's help link to obtain its exact params schema; continue the directory with the same detail and cursor.",
+                  "This schema describes the shared query envelope. An ID is a type and, after a dot, its view. Follow a query's help link to obtain its exact params schema; continue the directory with the same detail and cursor.",
               }),
-          queries: page(
-            allowedTypes.map((id) => ({
-              id,
-              summary: queryGuides[id].summary,
-              help: {
-                topic: "query",
-                item: id,
-                ...(detail === "schema" ? { detail: "schema" } : {}),
-              },
-            })),
-          ),
+          queries: page(allowedTypes.map(queryEntry)),
         }
       : {}),
     ...(detail === "schema"

@@ -66,10 +66,9 @@ import {
   ResourceEmptyPreview,
   ResourceEmptyState,
 } from "@/components/dashboard/common/resource-empty-state";
-import {
-  type ApiKeysInitialData,
-  managementQueryOptions,
-} from "@/lib/dashboard/management-data";
+import { intlLocale } from "@/lib/dashboard/format";
+import { type ApiKeysInitialData } from "@/lib/dashboard/management-data";
+import { apiKeysQueryOptions } from "@/lib/dashboard/management-query-options";
 import { onboardingPreview } from "@/lib/dashboard/onboarding-preview";
 import { requestAdminService } from "@/lib/dashboard-api/client/admin-service";
 import type {
@@ -78,6 +77,7 @@ import type {
 } from "@/lib/dashboard-api/contract/types/index";
 import type { Locale } from "@/lib/i18n/config";
 import type { AppMessages } from "@/lib/i18n/messages";
+import Link from "@/lib/router";
 interface ApiKeysClientProps {
   locale: Locale;
   messages: AppMessages;
@@ -160,28 +160,10 @@ function getScopeGroups(
 }
 function dateTime(locale: Locale, value: number | null): string {
   if (!value) return "";
-  return new Intl.DateTimeFormat(locale, {
+  return new Intl.DateTimeFormat(intlLocale(locale), {
     dateStyle: "medium",
     timeStyle: "short",
   }).format(new Date(value * 1000));
-}
-export function apiKeysQueryOptions(
-  userId: string,
-  teamId: string,
-  deferred?: Promise<ApiKeysInitialData | null> | null,
-  retainInFlight = false,
-) {
-  return managementQueryOptions(
-    ["dashboard", "api-keys", teamId, userId],
-    (signal) =>
-      requestAdminService<ApiKeyData[]>("api-keys", {
-        params: { teamId },
-        signal,
-      }),
-    (snapshot: ApiKeysInitialData) => snapshot.keys,
-    deferred,
-    retainInFlight,
-  );
 }
 export function ApiKeysClient(props: ApiKeysClientProps) {
   const copy = props.messages.teamManagement.apiKeys;
@@ -376,6 +358,15 @@ function ApiKeysClientContent({
             <RiKey2Line className="size-4" />
             {copy.title}
           </CardTitle>
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            {copy.mcpHint}{" "}
+            <Link
+              href={`/${locale}/app/integrations`}
+              className="text-foreground underline underline-offset-4"
+            >
+              {copy.mcpLink}
+            </Link>
+          </p>
         </CardHeader>
         <CardContent>
           <AutoResizer initial={false}>

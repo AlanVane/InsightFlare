@@ -4,6 +4,7 @@ import {
   type ReactNode,
   useContext,
 } from "react";
+import { CanvasChartNotice } from "@insightflare/product-ui/canvas-charts";
 import { AutoTransition } from "@insightflare/ui/auto-transition";
 import { Spinner } from "@insightflare/ui/spinner";
 import {
@@ -22,12 +23,16 @@ import {
 import type { AppMessages } from "@/lib/i18n/messages";
 import { cn } from "@/lib/utils";
 
+import { HoverHint } from "./hover-hint";
+
 export type CardStatus =
   | "loading"
   | "ready"
   | "empty"
   | "error"
   | "unavailable"
+  /** The read needs more rows or queries than one card may use. */
+  | "over-limit"
   | "unsupported"
   /** The source cannot apply the active filter; never silently ignored. */
   | "filter-unsupported"
@@ -71,6 +76,8 @@ function noticeFor(status: CardStatus, messages: AppMessages) {
       };
     case "filter-unsupported":
       return { text: copy.filterUnsupported, Icon: RiFilterOffLine };
+    case "over-limit":
+      return { text: copy.overLimit, Icon: RiErrorWarningLine };
     case "unavailable":
       return { text: copy.unavailable, Icon: RiForbidLine };
     case "unsupported":
@@ -94,7 +101,9 @@ export function CardShell({
   children,
   note,
   meta,
+  emptyText,
   loadingIndicator = true,
+  bare = false,
 }: {
   readonly title: string;
   readonly status: CardStatus;
@@ -105,7 +114,10 @@ export function CardShell({
   /** Short secondary text aligned to the end of the header. */
   readonly meta?: ReactNode;
   /** Cards that draw their own loading state opt out of the block. */
+  readonly emptyText?: string;
   readonly loadingIndicator?: boolean;
+  /** Content only, for a surface that frames and titles the card itself. */
+  readonly bare?: boolean;
 }) {
   const { icon: Icon, actions } = useContext(CardChromeContext);
   const notice = noticeFor(status, messages);
@@ -123,32 +135,37 @@ export function CardShell({
   return (
     <section
       data-slot="card"
-      className="relative flex h-full min-h-0 flex-col overflow-hidden border border-foreground/10 bg-card text-card-foreground"
+      className={cn(
+        "relative flex h-full min-h-0 flex-col overflow-hidden text-card-foreground",
+        !bare && "border border-foreground/10 bg-card",
+      )}
       aria-busy={status === "loading"}
     >
       <header
         className={cn(
           "@container/card-header flex h-10 min-h-0 shrink-0 items-center gap-2 pr-2 pl-4",
+          bare && "hidden",
           headless && "absolute top-0 right-0 z-10 h-9",
         )}
       >
         {Icon ? (
           <Icon className="size-4 shrink-0 text-muted-foreground" />
         ) : null}
-        <h3
-          hidden={headless}
-          title={title}
-          className={cn(
-            "min-w-0 truncate",
-            // Chart cards title like analysis page cards; KPI tiles label
-            // like the overview metric grid.
-            Icon
-              ? "text-sm font-medium text-foreground"
-              : "text-xs text-muted-foreground",
-          )}
-        >
-          {title}
-        </h3>
+        <HoverHint content={title} whenTruncated>
+          <h3
+            hidden={headless}
+            className={cn(
+              "min-w-0 truncate",
+              // Chart cards title like analysis page cards; KPI tiles label
+              // like the overview metric grid.
+              Icon
+                ? "text-sm font-medium text-foreground"
+                : "text-xs text-muted-foreground",
+            )}
+          >
+            {title}
+          </h3>
+        </HoverHint>
         {note ? (
           <Tooltip>
             <TooltipTrigger asChild>
@@ -174,7 +191,9 @@ export function CardShell({
           {actions}
         </div>
       </header>
-      <div className={cn("relative min-h-0 flex-1", headless && "pt-3")}>
+      <div
+        className={cn("relative min-h-0 flex-1", headless && !bare && "pt-3")}
+      >
         {/* Content fades in once, as on the analysis pages; a card whose
             status does not change keeps its instance. */}
         <AutoTransition
@@ -199,10 +218,10 @@ export function CardShell({
               <Spinner className="size-5 text-muted-foreground" />
             </div>
           ) : notice ? (
-            <div className="flex h-full flex-col items-center justify-center gap-1.5 px-4 text-center text-xs text-muted-foreground">
-              <notice.Icon className="size-5 shrink-0 opacity-70" aria-hidden />
-              <span className="line-clamp-2">{notice.text}</span>
-            </div>
+            <CanvasChartNotice
+              icon={notice.Icon}
+              text={status === "empty" && emptyText ? emptyText : notice.text}
+            />
           ) : (
             <span />
           )}

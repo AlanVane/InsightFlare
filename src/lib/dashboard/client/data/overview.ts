@@ -163,23 +163,16 @@ export function startOverviewInitialReads(
       }),
     );
   }
-  ignore(
-    fetchOverviewSourceCardTab(siteId, window, "domain", filters, options),
-  );
-  ignore(
-    requestOverviewGeoPoints<unknown>(
-      siteId,
-      window,
-      overviewGeoPointsFilters(filters),
-      {
-        transport,
-        limit: 5000,
-        resolvedScope: scope,
-      },
-    ),
-  );
-  const dimensions = () =>
+  // One statement can answer all of these.
+  const cards = () =>
     Promise.allSettled([
+      fetchOverviewSourceCardTab(siteId, window, "domain", filters, options),
+      requestOverviewGeoPoints<unknown>(
+        siteId,
+        window,
+        overviewGeoPointsFilters(filters),
+        { transport, limit: 5000, resolvedScope: scope },
+      ),
       fetchOverviewPageCardTab(siteId, window, "path", filters, options),
       fetchOverviewClientDimensionTab(
         siteId,
@@ -197,5 +190,5 @@ export function startOverviewInitialReads(
       ),
     ]);
   // Comparisons retain independent reads, just like the existing client.
-  ignore(comparison ? dimensions() : runBatch(dimensions));
+  ignore(comparison ? cards() : runBatch(cards));
 }

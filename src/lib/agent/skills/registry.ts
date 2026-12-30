@@ -24,13 +24,11 @@ const additional: SharedSkill[] = [
     mcp: {
       tools: ["discover", "get_help", "query", "query_batch", "process_filter"],
       queries: [
-        "overview",
-        "comparison",
-        "breakdown",
-        "comparison_breakdown",
+        "traffic.summary",
+        "traffic.breakdown",
         "explore",
-        "event_types",
-        "event_fields",
+        "events.types",
+        "events.fields",
       ],
       steps: [
         "Resolve the target, question, comparable range, reporting zone and metric denominator. Establish an aggregate baseline before drilling down.",
@@ -53,9 +51,9 @@ const additional: SharedSkill[] = [
       tools: ["discover", "get_help", "query", "process_filter"],
       queries: [
         "filter_values",
-        "event_types",
-        "event_fields",
-        "event_field_values",
+        "events.types",
+        "events.fields",
+        "events.field_values",
         "explore",
       ],
       steps: [
@@ -76,12 +74,11 @@ const additional: SharedSkill[] = [
     mcp: {
       tools: ["discover", "get_help", "query", "query_batch", "get_resource"],
       queries: [
-        "overview",
-        "timeseries",
-        "comparison",
-        "breakdown",
+        "traffic.summary",
+        "traffic.timeseries",
+        "traffic.breakdown",
         "explore",
-        "goal_summary",
+        "goal.summary",
         "funnel",
       ],
       steps: [
@@ -102,19 +99,17 @@ const additional: SharedSkill[] = [
     mcp: {
       tools: ["discover", "get_help", "query", "query_batch", "process_filter"],
       queries: [
-        "overview",
-        "timeseries",
-        "comparison",
-        "comparison_breakdown",
-        "breakdown",
-        "channels",
-        "pages",
-        "referrers",
+        "traffic.summary",
+        "traffic.timeseries",
+        "traffic.breakdown",
+        "traffic.channels",
+        "traffic.pages",
+        "traffic.referrers",
         "explore",
       ],
       steps: [
-        "Establish site, period and comparable reference period. Query overview and timeseries to locate the change.",
-        "Use comparison and a supported comparison_breakdown. Inspect sources, pages or devices only when they explain a material segment.",
+        "Establish site, period and comparable reference period. Query traffic.summary and traffic.timeseries to locate the change.",
+        "Use compareTo with traffic.summary, then with traffic.channels, referrers, pages or a supported breakdown to find the rows behind the change. Go deeper only where they explain a material segment.",
         "Verify intersections with observed filter values or Explore; compare matched cohorts, not independently ranked segments. Read conversion_analysis if engagement or conversion is relevant.",
         "Check coverage and units; distinguish observed association from cause. Stop once material contributions and uncertainty are explained.",
       ],
@@ -127,11 +122,19 @@ const additional: SharedSkill[] = [
     result: "Report conversion basis, rates, step drop-off and evidence.",
     mcp: {
       tools: ["discover", "get_resource", "query"],
-      queries: ["event_types", "goal_summary", "goal_timeseries", "funnel"],
+      queries: [
+        "events.types",
+        "goal.summary",
+        "goal.timeseries",
+        "funnel",
+        "attribution.report",
+        "attribution.paths",
+      ],
       steps: [
         "Discover actual events and existing goals/funnels. Do not invent an event name.",
         "Read definitions, goal basis and funnel window. Compare matching scopes and time ranges.",
         "Query summary, trend and funnel; report denominators and observed drop-off. Distinguish site-wide goal conversion from ordered funnel conversion; report absolute loss and largest relative drop-off separately.",
+        "To find the sources of conversions, query attribution.report and attribution.paths. Like goal.summary, both accept an unsaved condition instead of a goal. Keep counting and lookback the same when comparing conversions.",
         "Use the same eligible cohort and conversion window when comparing periods. Do not infer that a traffic segment caused a conversion change without a matched analysis.",
       ],
     },
@@ -144,12 +147,12 @@ const additional: SharedSkill[] = [
       "Return the saved dashboard ID and verified configuration; distinguish configuration verification from data execution.",
     mcp: {
       tools: ["discover", "get_help", "get_resource", "save_resource", "query"],
-      queries: ["event_types"],
+      queries: ["events.types", "explore"],
       steps: [
         "Discover accessible data sources, existing goals/funnels and observed event names; select metrics that answer the requested question.",
-        "Read dashboard/layout, visualizations, definitions, bindings, calculations and examples. Use real definition IDs and allowed shapes/sizes.",
-        "Arrange the base layout and consider 2/4-column overrides. Validate the complete config with dryRun.",
-        "Execute with a unique idempotencyKey, read includeConfig=true and compare the stored config. Read each relevant card with get_resource(view=data,cardId). Inspect all binding statuses; report unsupported or partial results and distinguish actual data from browser rendering. Independently query relevant source metrics when needed.",
+        "Start from dashboard/templates and dashboard/card_presets: create with data.template, then add cards with add_preset. Only for a question no preset answers, read dashboard/canvas_v2, layout, definitions and examples, use allowed fixed definitions or a validated Explore query, address a real output field by datasetId and fieldId; respect the four allowed sizes.",
+        "Arrange the base layout with move and resize edits and consider the 2 and 4-column layouts. Preview every write with dryRun, and check new cards with previewCard.",
+        "Execute with a unique idempotencyKey, read includeConfig=true with configVersion=2 and compare the config. Read each selected card with get_resource(view=data,cardId,configVersion=2). Inspect actual query/transform status and dataset completeness; report unavailable/partial separately from verified data and browser rendering.",
       ],
     },
   },
@@ -163,8 +166,8 @@ const additional: SharedSkill[] = [
     mcp: {
       tools: ["get_resource", "save_resource", "get_help"],
       steps: [
-        "Read the full dashboard and identify the specific cards to change.",
-        "Consult dashboard/editing and layout; use cardEdits for targeted updates, size for new cards, and current expectedVersion.",
+        "Read the dashboard for its cards and layout, then each card to change with cardId and configVersion=2. Compare storedConfigVersion when supplied; read-only normalization does not persist migration.",
+        "Consult dashboard/editing and layout; use cardEdits for targeted updates, add_preset for common new cards, and expectedVersion from the latest read. Do not overwrite stored V2 with a V1 card or use configVersion as the revision.",
         "Preview, execute, then read back. On conflict, reread and reconcile rather than blindly overwrite.",
       ],
     },

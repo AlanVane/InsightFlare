@@ -81,7 +81,7 @@ const ERROR_OPS = new Set([
   "query.application",
   "ae.reader.sql",
 ]);
-const NON_API_ROUTES = new Set([
+export const NON_API_ROUTES = new Set([
   "api.other",
   "page.other",
   "page.dashboard.workspace",
@@ -100,6 +100,7 @@ const NON_API_ROUTES = new Set([
   "page.dashboard.analytics.sessions",
   "server_function.handler",
   "server_function.dashboard.bootstrap",
+  "server_function.dashboard.custom",
   "do.ingest",
   "do.snapshot",
   "do.active",

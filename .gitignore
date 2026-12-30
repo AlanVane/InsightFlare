@@ -11,8 +11,7 @@ dist
 *.vars
 *.ae-disabled.toml
 *.ae-disabled.json
-src/tracker/sdk.min.ts
-src/tracker/sdk.no-perf.min.ts
+packages/sdk-browser/src/fragments.generated.ts
 coverage
 logs/
 plan/

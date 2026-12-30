@@ -25,6 +25,32 @@ const timeZoneNameFormatterCache = new Map<string, Intl.DateTimeFormat>();
 const timeZoneValidityCache = new Map<string, boolean>();
 const MAX_TIME_ZONE_VALIDITY_CACHE_ENTRIES = 128;
 
+const canonicalUtcMillis = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const lastAnalyticsUtcMs = Date.UTC(9999, 11, 31, 23, 59, 59, 999);
+
+/** Exact modern analytics instants, not local times or reporting buckets. */
+export function formatCanonicalAnalyticsUtcMs(
+  timestampMs: number,
+): string | null {
+  if (
+    !Number.isSafeInteger(timestampMs) ||
+    Object.is(timestampMs, -0) ||
+    timestampMs < 0 ||
+    timestampMs > lastAnalyticsUtcMs
+  )
+    return null;
+  return new Date(timestampMs).toISOString();
+}
+
+export function parseCanonicalAnalyticsUtcMs(text: string): number | null {
+  if (text.length !== 24 || !canonicalUtcMillis.test(text)) return null;
+  const timestampMs = Date.parse(text);
+  // The engine's potentially permissive calendar parser is not the contract.
+  return formatCanonicalAnalyticsUtcMs(timestampMs) === text
+    ? timestampMs
+    : null;
+}
+
 export interface ZonedDateTimeParts {
   year: number;
   month: number;
@@ -268,12 +294,15 @@ export function zonedTimeToUtcMs(
   ) {
     return utcGuess;
   }
-  let offset = timeZoneOffsetMinutes(resolved, utcGuess);
-  let result = utcGuess - offset * 60_000;
+  const offset = timeZoneOffsetMinutes(resolved, utcGuess);
+  const result = utcGuess - offset * 60_000;
   const nextOffset = timeZoneOffsetMinutes(resolved, result);
   if (nextOffset !== offset) {
-    offset = nextOffset;
-    result = utcGuess - offset * 60_000;
+    const candidate = utcGuess - nextOffset * 60_000;
+    if (timeZoneOffsetMinutes(resolved, candidate) === nextOffset) {
+      return candidate;
+    }
+    return Math.max(result, candidate);
   }
   return result;
 }
@@ -427,10 +456,14 @@ export function addZonedInterval(
       hour: parts.hour + amount,
     });
   }
+  const atDayStart = timestampMs === startOfZonedDay(timestampMs, timeZone);
+  const timeParts = atDayStart
+    ? { hour: 0, minute: 0, second: 0, millisecond: 0 }
+    : parts;
   if (interval === "day") {
     const next = addCalendarDays(parts, amount);
     return zonedTimeToUtcMs(timeZone, {
-      ...parts,
+      ...timeParts,
       year: next.year,
       month: next.month,
       day: next.day,
@@ -439,7 +472,7 @@ export function addZonedInterval(
   if (interval === "week") {
     const next = addCalendarDays(parts, amount * 7);
     return zonedTimeToUtcMs(timeZone, {
-      ...parts,
+      ...timeParts,
       year: next.year,
       month: next.month,
       day: next.day,
@@ -447,7 +480,7 @@ export function addZonedInterval(
   }
   const next = addCalendarMonths(parts, amount);
   return zonedTimeToUtcMs(timeZone, {
-    ...parts,
+    ...timeParts,
     year: next.year,
     month: next.month,
     day: next.day,

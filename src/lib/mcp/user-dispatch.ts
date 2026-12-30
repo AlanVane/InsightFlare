@@ -1,4 +1,11 @@
+import { AgentValidationError } from "@/lib/agent/validation/issues";
+import {
+  principalCanvasExploreExecutor,
+  principalCanvasFixedExecutor,
+  principalCanvasScopedExploreResolver,
+} from "@/lib/custom-dashboards/server/canvas-principal";
 import { scanVisibleDashboardReferences } from "@/lib/custom-dashboards/server/references";
+import { readEventProducerSelection } from "@/lib/edge/sites/event-producer-selection";
 import type { Env } from "@/lib/edge/types";
 import type { GrantAccessResolver } from "@/lib/oauth/grant-access";
 import type { UserOAuthIdentity } from "@/lib/oauth/user-store";
@@ -9,9 +16,11 @@ import {
 } from "@/lib/pagination";
 
 import {
+  canvasAnalyticsActor,
   describeMcpDiscovery,
   describeMcpTool,
   executeMcpQueryBatch,
+  executeScopedMcpExplore,
   mcpAuthorizationHints,
   queryScopes,
   schemas,
@@ -19,14 +28,18 @@ import {
   toolsFor,
   visible,
 } from "./analytics";
+import { readScopedMcpExplore } from "./contract";
 import {
   type DashboardAccess,
   runDashboardResource,
 } from "./dashboard-resource";
 import { validateDiscoveryContext } from "./discovery";
 import {
+  discoverMcpNotificationRules,
+  discoveryScopes,
   type Extra,
   extra,
+  readMcpNotificationRule,
   requiredScopes,
   resourceOperationScope,
   runExtra,
@@ -48,17 +61,24 @@ function requiredFor(name: Tool, args: unknown): string[] {
     type?: string;
     relatedTo?: unknown;
     includeRelated?: boolean;
+    includeConfiguration?: boolean;
     filter?: { type?: string };
     other?: { type?: string };
   };
   const needed = [baseScope];
+  if (
+    name === "discover" &&
+    input.type === "system_event" &&
+    input.includeConfiguration
+  )
+    needed.push("tracking:read");
   if (name === "query") needed.push(...queryScopes(args));
   if (Object.hasOwn(extra, name))
     needed.push(resourceOperationScope(name as Extra, args));
+  if (name === "discover") needed.push(...discoveryScopes(input.type));
   if (
-    (name === "process_filter" &&
-      (input.filter?.type === "saved" || input.other?.type === "saved")) ||
-    (name === "discover" && input.type === "resource")
+    name === "process_filter" &&
+    (input.filter?.type === "saved" || input.other?.type === "saved")
   )
     needed.push("analysis:read");
   if (
@@ -70,6 +90,41 @@ function requiredFor(name: Tool, args: unknown): string[] {
   )
     needed.push("journey:read");
   return [...new Set(needed.flatMap(requiredScopes))];
+}
+
+type SiteAccessRow = { teamId: string; scopes: readonly string[] };
+
+/** One connection usually has the same access to every site it lists. State
+ * that once, and keep on each site whatever differs between them. */
+export function shareSiteAccess<T extends SiteAccessRow>(
+  sites: readonly T[],
+): {
+  everySite?: Partial<SiteAccessRow>;
+  sites: (Omit<T, keyof SiteAccessRow> & Partial<SiteAccessRow>)[];
+} {
+  const [first] = sites;
+  if (!first) return { sites: [] };
+  const sameTeam = sites.every((site) => site.teamId === first.teamId);
+  const sameScopes = sites.every(
+    (site) =>
+      site.scopes.length === first.scopes.length &&
+      site.scopes.every((scope) => first.scopes.includes(scope)),
+  );
+  return {
+    ...(sameTeam || sameScopes
+      ? {
+          everySite: {
+            ...(sameTeam ? { teamId: first.teamId } : {}),
+            ...(sameScopes ? { scopes: first.scopes } : {}),
+          },
+        }
+      : {}),
+    sites: sites.map(({ teamId, scopes, ...site }) => ({
+      ...site,
+      ...(sameTeam ? {} : { teamId }),
+      ...(sameScopes ? {} : { scopes }),
+    })),
+  };
 }
 
 /** V2 dispatcher. A user token is never passed directly into an analytics executor. */
@@ -108,7 +163,13 @@ export function toolsForUser(
       requiredFor(name, args).some((s) => !principal.scopes.includes(s))
     )
       throw Error("denied");
-    const result = await toolsFor(env, principal, abort, now)(name, args);
+    const result = await toolsFor(
+      env,
+      principal,
+      abort,
+      now,
+      readEventProducerSelection,
+    )(name, args);
     if (name === "get_resource" || name === "delete_resource") {
       const input = args as {
         type: string;
@@ -152,12 +213,75 @@ export function toolsForUser(
     scopes: identity.scopes,
     allowWholeTeam: identity.accessMode !== "sites",
     capturedAtMs: now,
-    executeQuery: (input) =>
-      executeTarget("query", input, input.subject, signal),
+    executeCanvasFixed: principalCanvasFixedExecutor(
+      env,
+      async ({ type, id }) => {
+        const required = ["analytics:read", "analysis:read"];
+        const principal =
+          type === "team"
+            ? await resolver.resolveTeam(id, required)
+            : await resolver.resolveSite(id, required);
+        return principal ? canvasAnalyticsActor(principal) : null;
+      },
+      now,
+    ),
     resolveTeam: (id) => resolver.resolveTeam(id, ["analysis:read"]),
+    canManageTeam: async (id) =>
+      (await resolver.resolveWholeTeam(id, ["analysis:write"])) !== null,
+    resolveCanvasScopedExplore: principalCanvasScopedExploreResolver(
+      env,
+      async (source) => {
+        const required = ["analytics:read", "analysis:read"];
+        const principal =
+          source.type === "team"
+            ? await resolver.resolveTeam(source.teamId, required)
+            : await resolver.resolveSite(source.siteIds[0]!, required);
+        return principal ? canvasAnalyticsActor(principal) : null;
+      },
+      now,
+    ),
+    executeCanvasExplore: principalCanvasExploreExecutor(
+      env,
+      async (siteId) => {
+        const allowed = await resolver.resolveSite(siteId, [
+          "analytics:read",
+          "analysis:read",
+        ]);
+        return allowed ? canvasAnalyticsActor(allowed) : null;
+      },
+      now,
+    ),
+    signal,
   };
   return async function execute(name: Tool, args: unknown) {
     if (!visible(name, ceiling)) throw Error("denied");
+    const scoped = readScopedMcpExplore(name, args);
+    if (scoped) {
+      const { subject } = scoped.request;
+      // Resolve a real grant before selecting a tenant. Explicit sets use
+      // one known site only to locate the tenant; the shared operation must
+      // still authorize all requested sites, with no cross-tenant combining.
+      const scopes = requiredScopes(baseScope);
+      const principal =
+        subject.type === "team"
+          ? scoped.teamId
+            ? await resolver.resolveTeam(scoped.teamId, scopes)
+            : null
+          : await resolver.resolveSite(
+              subject.type === "site" ? subject.siteId : subject.siteIds[0]!,
+              scopes,
+            );
+      if (signal.aborted) throw Error("request_cancelled");
+      if (!principal || (scoped.teamId && scoped.teamId !== principal.teamId))
+        throw Error("denied");
+      return executeScopedMcpExplore(
+        env,
+        principal,
+        scoped.request,
+        signal,
+        now,
+      );
+    }
     if (name === "get_context") {
       schemas.get_context.parse(args);
       return {
@@ -192,6 +316,22 @@ export function toolsForUser(
         input.type !== "site"
       )
         throw Error("invalid_input");
+      if (
+        input.type === "resource" &&
+        input.resourceType === "notification_rule"
+      ) {
+        const subject = input.subject;
+        if (subject?.type !== "team") throw Error("unsupported_subject");
+        if (!(await resolver.resolveWholeTeam(subject.id, ["analysis:read"])))
+          throw Error("denied");
+        signal.throwIfAborted();
+        return discoverMcpNotificationRules(
+          env,
+          subject.id,
+          identity.grantId,
+          input,
+        );
+      }
       if (input.type === "resource" && input.resourceType === "dashboard") {
         if (!input.subject || input.subject.type === "site")
           throw Error("unsupported_subject");
@@ -232,7 +372,7 @@ export function toolsForUser(
           teamId: input.teamId,
         });
         return {
-          sites: result.items,
+          ...shareSiteAccess(result.items),
           cursor: result.next
             ? await encodePageCursor(env, binding, result.next)
             : null,
@@ -342,7 +482,7 @@ export function toolsForUser(
             "query",
             {
               subject,
-              type: "overview",
+              type: "traffic",
               timeRange: {
                 kind: "preset",
                 preset: "last_7_days",
@@ -391,6 +531,39 @@ export function toolsForUser(
             read.timeRange !== undefined)
         )
           throw Error("invalid_input");
+        if (read.type === "notification_rule") {
+          if (read.subject.type !== "team") throw Error("unsupported_subject");
+          if (
+            read.view !== "definition" ||
+            read.timeRange ||
+            read.includeConfig ||
+            read.cardId
+          )
+            throw Error("invalid_input");
+          if (
+            !(await resolver.resolveWholeTeam(read.subject.id, [
+              "analysis:read",
+            ]))
+          )
+            throw Error("denied");
+          signal.throwIfAborted();
+          return readMcpNotificationRule(env, read.subject.id, read.id, now);
+        }
+        if (
+          read.type === "tracking_settings" &&
+          read.includeConfig !== undefined
+        )
+          throw new AgentValidationError(
+            [
+              {
+                path: ["includeConfig"],
+                reason: "unsupported_parameter",
+                suggestion:
+                  "Omit includeConfig. A tracking_settings definition already includes tracking, privacy and blocking settings.",
+              },
+            ],
+            { topic: "resources", item: "tracking_settings" },
+          );
         if (
           read.type === "tracking_settings" ||
           (read.type === "site" && read.includeConfig === true)
@@ -400,9 +573,7 @@ export function toolsForUser(
             read.id !== read.subject.id ||
             read.view !== "definition" ||
             read.timeRange !== undefined ||
-            read.cardId !== undefined ||
-            (read.type === "tracking_settings" &&
-              read.includeConfig !== undefined)
+            read.cardId !== undefined
           )
             throw Error("invalid_input");
           const principal = await resolver.resolveSite(

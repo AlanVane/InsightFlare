@@ -24,7 +24,7 @@ export const productUiLabels = {
       title: "Recent live events",
       loading: "Loading",
       empty: "No data",
-      direct: "Direct",
+      direct: "No referrer",
     },
     eventMetrics: {
       totalEvents: "Total Events",
@@ -79,6 +79,7 @@ export const productUiLabels = {
       unavailableCell: "This cohort has not reached this period yet.",
       compareCurrentPeriod: "Current period",
       cohortsMetric: "Cohorts",
+      partialPeriod: "Period still running, left out of averages",
       visitorsMetric: "Cohort Visitors",
       periodOneMetric: "First Return",
       averageReturnMetric: "Average Return",
@@ -160,7 +161,7 @@ export const productUiLabels = {
       title: "实时事件",
       loading: "加载中",
       empty: "暂无数据",
-      direct: "直接访问",
+      direct: "无引荐来源",
     },
     eventMetrics: {
       totalEvents: "事件总数",
@@ -209,6 +210,7 @@ export const productUiLabels = {
       unavailableCell: "该群组还没有进入这个周期。",
       compareCurrentPeriod: "当前周期",
       cohortsMetric: "群组数",
+      partialPeriod: "周期尚未结束，不计入平均",
       visitorsMetric: "群组访客",
       periodOneMetric: "首期回访",
       averageReturnMetric: "平均回访",
@@ -290,7 +292,7 @@ export const productUiLabels = {
       title: "即時事件",
       loading: "載入中",
       empty: "暫無資料",
-      direct: "直接造訪",
+      direct: "無引薦來源",
     },
     eventMetrics: {
       totalEvents: "事件總數",
@@ -339,6 +341,7 @@ export const productUiLabels = {
       unavailableCell: "該群組還沒有進入這個週期。",
       compareCurrentPeriod: "目前週期",
       cohortsMetric: "群組數",
+      partialPeriod: "週期尚未結束，不計入平均",
       visitorsMetric: "群組訪客",
       periodOneMetric: "首期回訪",
       averageReturnMetric: "平均回訪",
@@ -420,7 +423,7 @@ export const productUiLabels = {
       title: "最近のライブイベント",
       loading: "読み込み中",
       empty: "データなし",
-      direct: "直接",
+      direct: "参照元なし",
     },
     eventMetrics: {
       totalEvents: "総イベント数",
@@ -451,11 +454,11 @@ export const productUiLabels = {
     funnelVisualization: {
       sessions: {
         overallConversion: "全体コンバージョン",
-        converted: "コンバージョンセッション数",
+        converted: "達成セッション数",
       },
       visitors: {
         overallConversion: "全体コンバージョン",
-        converted: "コンバージョン訪問者数",
+        converted: "達成訪問者数",
       },
     },
     retention: {
@@ -475,6 +478,7 @@ export const productUiLabels = {
       unavailableCell: "このコホートはまだこの期間に到達していません。",
       compareCurrentPeriod: "現在の期間",
       cohortsMetric: "コホート数",
+      partialPeriod: "期間が未完了のため平均に含めません",
       visitorsMetric: "コホート訪問者数",
       periodOneMetric: "初回再訪",
       averageReturnMetric: "平均再訪",

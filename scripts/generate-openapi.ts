@@ -193,6 +193,7 @@ const schemaChildKeys = new Set([
   "contains",
   "else",
   "if",
+  "items",
   "not",
   "propertyNames",
   "then",
@@ -458,8 +459,23 @@ function schemaNameHint(schema: Record<string, unknown>): string | undefined {
     return undefined;
   }
   const names = new Set(Object.keys(properties));
+  if (names.has("visualization") && names.has("queries"))
+    return "DashboardCard";
+  if (names.has("visualization") && names.has("slots"))
+    return "DashboardCardV1";
   if (names.has("error") && names.has("meta")) return "ApiV1ErrorEnvelope";
-  if (names.size === 1 && names.has("requestId")) return "ApiV1ResponseMeta";
+  if (
+    names.has("requestId") &&
+    (names.size === 1 ||
+      (names.size === 2 &&
+        names.has("generatedAt") &&
+        !(
+          Array.isArray(schema.required) &&
+          schema.required.includes("generatedAt")
+        )))
+  ) {
+    return "ApiV1ResponseMeta";
+  }
   if (
     names.size === 3 &&
     names.has("path") &&
@@ -559,19 +575,34 @@ function rewriteSchemaChildren(
 function deduplicateOperationSchemas(spec: OpenAPISpec): void {
   const counts = new Map<
     string,
-    { count: number; schema: Record<string, unknown>; uses: SchemaUse[] }
+    {
+      count: number;
+      schema: Record<string, unknown>;
+      uses: SchemaUse[];
+      parents: Set<string>;
+    }
   >();
-  const collect = (schema: Record<string, unknown>, use: SchemaUse) => {
+  const collect = (
+    schema: Record<string, unknown>,
+    use: SchemaUse,
+    parent = "",
+  ) => {
     const key = stableSchemaKey(schema);
-    const entry = counts.get(key) ?? { count: 0, schema, uses: [] };
+    const entry = counts.get(key) ?? {
+      count: 0,
+      schema,
+      uses: [],
+      parents: new Set(),
+    };
     entry.count += 1;
     entry.uses.push(use);
+    entry.parents.add(parent);
     counts.set(key, entry);
     visitNamedSchemaChildren(schema, use.name, (child, name) =>
-      collect(child, { operationId: use.operationId, name }),
+      collect(child, { operationId: use.operationId, name }, key),
     );
   };
-  forEachOperationSchema(spec, collect);
+  forEachOperationSchema(spec, (schema, use) => collect(schema, use));
 
   const componentNames = new Map<string, string>();
   const definitions = new Map<string, Record<string, unknown>>();
@@ -581,13 +612,20 @@ function deduplicateOperationSchemas(spec: OpenAPISpec): void {
     existingByKey.set(stableSchemaKey(schema), name);
   }
 
-  const candidates = [...counts.entries()]
-    .filter(
-      ([, entry]) =>
+  const repeated = new Map(
+    [...counts].filter(
+      ([key, entry]) =>
         entry.count >= 2 &&
-        stableSchemaKey(entry.schema).length >= 256 &&
+        key.length >= 256 &&
         !hasNonComponentReference(entry.schema),
-    )
+    ),
+  );
+  // A part that repeats only because its whole does needs no name of its own.
+  const candidates = [...repeated]
+    .filter(([, { count, parents }]) => {
+      const [parent] = parents;
+      return parents.size > 1 || repeated.get(parent!)?.count !== count;
+    })
     .sort(([left], [right]) => left.localeCompare(right));
 
   for (const [key, entry] of candidates) {
@@ -3863,7 +3901,7 @@ function buildSpec(): OpenAPISpec {
     info: {
       title: "InsightFlare API",
       description:
-        "Privacy-focused web analytics API. API v1 endpoints use an API key passed as a Bearer token in the Authorization header. All timestamps in typed API v1 query bodies and response objects are ISO 8601 date-time strings unless the field name explicitly ends with `Ms`. Fields ending with `Ms` represent millisecond values, such as durations or Unix timestamps depending on context. Analytics ranges use [from, to) semantics.",
+        "Privacy-focused web analytics API. API v1 endpoints use a team API key passed as a Bearer token in the Authorization header. The same key can connect MCP clients to the `/mcp` endpoint, where it needs `analytics:read` and can only read; editing through MCP requires OAuth. OAuth tokens are not accepted by API v1. All timestamps in typed API v1 query bodies and response objects are ISO 8601 date-time strings unless the field name explicitly ends with `Ms`. Fields ending with `Ms` represent millisecond values, such as durations or Unix timestamps depending on context. Analytics ranges use [from, to) semantics.",
       version: getAppVersion(),
       contact: {
         name: "InsightFlare",
@@ -3897,7 +3935,7 @@ function buildSpec(): OpenAPISpec {
           type: "http",
           scheme: "bearer",
           description:
-            "API key passed as a Bearer token in the Authorization header.",
+            "Team API key passed as a Bearer token in the Authorization header. Create one under API Keys in team management.",
         },
       },
       parameters: {
@@ -4278,7 +4316,7 @@ function populateTypedApiV1Examples(spec: OpenAPISpec): void {
         ...Object.entries(
           (typedOperation.responses ?? {}) as Record<string, unknown>,
         )
-          .filter(([status]) => status === "200" || status === "201")
+          .filter(([status]) => ["200", "201", "202"].includes(status))
           .map(([, response]) => response),
       ];
       for (const body of bodies) {
@@ -4606,7 +4644,7 @@ function mergeProjectOperations(spec: OpenAPISpec): void {
           content: { "text/plain": { schema: { type: "string" } } },
         },
         "500": {
-          description: "Tracker configuration or token issuance failed.",
+          description: "Tracker configuration or assembly failed.",
           content: { "text/plain": { schema: { type: "string" } } },
         },
       },

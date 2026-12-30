@@ -1,4 +1,13 @@
 appName: InsightFlare
+appDescription: InsightFlare 分析仪表盘
+uiPrimitives:
+  sidebarTitle: 侧边栏
+  sidebarMobileDescription: 显示移动端侧边栏。
+  toggleSidebar: 切换侧边栏
+  close: 关闭
+  loading: 加载中
+  breadcrumb: 面包屑导航
+  more: 更多
 uiGallery:
   searchLabel: 搜索 UI 组件
   searchPlaceholder: 搜索组件
@@ -31,15 +40,21 @@ uiGallery:
   expandCode: 展开代码
   collapseCode: 收起代码
 navigation:
+  primary: 主导航
   overview: 总览
+  insights: 洞察
   realtime: 实时
   pages: 页面
   referrers: 来源
   sessions: 会话
+  paths: 路径
   events: 事件
   funnels: 漏斗
   goals: 目标
+  revenue: 收入
   campaigns: 推广
+  attribution: 归因
+  patterns: 流量特征
   visitors: 访客
   retention: 留存
   geo: 位置
@@ -47,6 +62,10 @@ navigation:
   browsers: 浏览器
   performance: 性能
   settings: 设置
+  traffic: 流量
+  audience: 访客
+  visitorList: 访客列表
+  conversions: 转化
 common:
   deviceLabels:
     desktop: 桌面端
@@ -129,6 +148,7 @@ common:
     fileNameLabel: 文件名
     download: 导出 CSV
     empty: 当前没有可导出的行。
+    budgetExceeded: 已达到导出上限，请缩小时间范围或添加筛选条件后重试。
   tableColumns:
     action: 列设置
     title: 配置表格列
@@ -183,6 +203,7 @@ dashboardHeader:
   compareCustomFilterDescription: 为对比单独设置筛选条件。
   compareApply: 应用对比
   compareCancel: 取消
+  compareClose: "关闭对比"
   compareDisabled: 当前页面中对比不可用。
   filterButton: 筛选
   filterButtonEvent: 筛选 (事件)
@@ -198,8 +219,8 @@ dashboardHeader:
   rangeGroupAdvanced: 高级
   intervalDisabledMinute: 仅在 1 小时内可选分钟间隔。
   intervalDisabledHour: 仅在 7 天内可选小时间隔。
-  intervalDisabledDay: 仅在最近 90 天内可选日间隔。
-  intervalDisabledWeek: 仅在最近 12 个月内可选周间隔。
+  intervalDisabledDay: 仅在 90 天以内的时间范围可选日间隔。
+  intervalDisabledWeek: 仅在 12 个月以内的时间范围可选周间隔。
   filterTitle: 筛选条件
   filterSubtitle: 新建、保存筛选条件，或者使用个人/团队保存的筛选条件。
   filterDisabledRealtime: 实时页面中筛选不可用。
@@ -952,6 +973,18 @@ filterBuilder:
     purchaseWithoutRefund:
       name: "购买但无退款记录"
       description: "筛选符合「购买但无退款记录」条件的访客。 此为分析示例，请根据站点实际路径、事件名称、Payload 属性和阈值调整。"
+    confirmedOrders:
+      name: "已确认订单"
+      description: "筛选由服务端以 @purchase 上报的订单。"
+    confirmedRenewals:
+      name: "已确认续费"
+      description: "筛选由服务端以 @purchase 上报的订阅续费。"
+    confirmedRepeatBuyers:
+      name: "已确认的复购访客"
+      description: "筛选服务端上报了至少两笔订单的访客。"
+    confirmedSpend:
+      name: "已确认消费满 100 USD"
+      description: "筛选服务端上报的订单合计至少 100 USD 的访客。请按站点实际情况调整币种与金额（以最小货币单位计）。"
     pageAndEventSession:
       name: "同时包含浏览和自定义事件"
       description: "筛选符合「同时包含浏览和自定义事件」条件的会话。"
@@ -1251,10 +1284,11 @@ overview:
   sourceLinkColumn: 来源链接
   channelTab: 渠道
   channelColumn: 渠道
-  direct: 直接访问
+  direct: 无引荐来源
   channelLabels:
     direct: 直接访问
     organic_search: 自然搜索
+    ai_assistant: AI 助手
     social: 社交媒体
     paid_search: 付费搜索
     paid_social: 付费社交
@@ -1300,9 +1334,9 @@ referrers:
   radarLoyalty: 回访率
   radarFrequency: 访问频次
   radarTraffic: 流量占比
-  directSourceNote: 这部分流量没有外部来源站点，属于直接访问。
+  directSourceNote: 这部分访问没有引荐来源，可能是直接访问，也可能来自未传递来源的应用或链接。
   breakdownTitle: 来源明细
-  directViews: 直接访问量
+  directViews: 无引荐来源的浏览量
   uniqueDomains: 来源域名数
   uniqueLinks: 来源链接数
   topSource: 主要外部来源
@@ -1402,23 +1436,6 @@ sessionDetail:
   performanceTitle: 当前会话性能
   range: 范围
 events:
-  revenue:
-    title: "收入"
-    subtitle: "按币种统计服务端上报的已确认购买与退款。为分析口径，并非会计账目。"
-    empty: "此时间范围内没有购买或退款事件。从服务端发送 @purchase 与 @refund 事件即可查看收入。"
-    filtersIgnored: "收入不受仪表盘筛选条件影响。"
-    currency: "币种"
-    gross: "购买总额"
-    refunds: "退款"
-    net: "净收入"
-    orders: "订单数"
-    averageOrderValue: "平均订单价值"
-    refundRate: "退款率（同时间范围）"
-    diagnosticsTitle: "数据检查"
-    unmatchedRefunds: "找不到对应购买的退款"
-    currencyMismatchedRefunds: "币种与原购买不同的退款"
-    overRefundedOrders: "退款超过购买金额的订单"
-    loadFailed: "无法加载收入数据。"
   title: 自定义事件
   subtitle: 查看事件规模、上下文、事件载荷字段与原始触发记录。
   detailTitle: 事件详情
@@ -1538,6 +1555,7 @@ funnels:
   emptyHint: 使用页面浏览和自定义事件创建漏斗来跟踪转化。
   loadError: 无法加载漏斗。
   detailLoadError: 无法加载漏斗分析。
+  retry: 重试
   invalidFunnel: 请填写名称，并至少补全两个筛选步骤。
   created: 漏斗已创建。
   createFailed: 创建漏斗失败。
@@ -1556,9 +1574,510 @@ funnels:
   sessions: 会话
   visitors: 访客
   conversion: 转化率
+  pathsAfterStep: "后续路径"
+  pathsOfDropOff: "流失去向"
+  pathsOfDropOffHint: "查看同一次会话中经过这一步、但之后没有到达下一步的会话。不检查更早的步骤，所以数量可能与漏斗的流失不同。"
   stepConversion: 步骤转化率
   dropOff: 流失
   updated: 更新于
+attribution:
+  title: "归因"
+  subtitle: "根据转化前各次会话的来源，分析是哪些渠道带来了转化。"
+  loadFailed: "无法加载归因数据。"
+  conversion: "转化"
+  purchases: "购买"
+  goals: "目标"
+  pages: "页面"
+  events: "事件"
+  goalFallback: "目标"
+  searchConversion: "搜索目标、页面和事件"
+  customCondition: "自定义条件"
+  saveAsGoal: "存为目标"
+  counting: "计数方式"
+  countings:
+    visitor: "每位访客一次"
+    session: "每次会话一次"
+    every: "每次都计"
+  countingDetails:
+    visitor: "每位访客只计一次，没有访客信息的不计入"
+    session: "每次会话只计一次，没有访客信息的不计入"
+    every: "每次符合条件都计入，没有访客信息的除外"
+  lookback: "回溯窗口"
+  lookbackDays: "回溯 {days} 天"
+  renewals: "续费"
+  withoutRenewals: "不含续费"
+  withRenewals: "包含续费"
+  model: "归因模型"
+  models:
+    last_non_direct: "末次非直接"
+    last: "末次触点"
+    first: "首次触点"
+    linear: "线性"
+  modelDescriptions:
+    last_non_direct: "转化全部归于最后一个非直接访问的来源；只有直接访问时才归于直接访问。"
+    last: "转化全部归于最后一次会话的来源。"
+    first: "转化全部归于回溯窗口内第一次会话的来源。"
+    linear: "转化平均分给此前的每一次会话。"
+  trendTitle: "转化趋势"
+  trendBy: "趋势指标"
+  cumulativeConversions: "累计转化数"
+  sourcesTitle: "来源"
+  utmTitle: "UTM 参数"
+  visitorsTitle: "访客"
+  compareTitle: "模型对比"
+  compareDescription: "同一批转化在不同模型下的分配结果。首次与末次触点的差异，可以帮助了解渠道多出现在转化前的哪个阶段。"
+  compareBy: "对比指标"
+  selectionTitle: "归因于{dimension} {value} 的转化"
+  selectionHint: "点击表格中的一行，查看归因于它的转化在其他表格中的分布。全局筛选不会改变。"
+  selectionNote: "其他表格的数字和占比只计这些转化。指标卡、趋势图和转化路径仍为全部转化。"
+  clearSelection: "取消选择"
+  restValues: "其余"
+  notListed: "该项在此转化中排名靠后，已计入“其余”。"
+  conversionsTitle: "转化对比"
+  conversionsDescription: "在相同的归因模型和回溯窗口下，并排比较不同转化的来源，最多 4 个。购买按订单计，其他转化按“{counting}”计。"
+  addConversion: "添加转化"
+  removeConversion: "移除 {name}"
+  conversions: "转化数"
+  share: "占比"
+  converted: "转化访客"
+  convertedDetail: "至少转化一次的访客"
+  conversionRateDetail: "{visitors} 位访客中有 {converted} 位转化"
+  netDetail: "已减去退款 {refunds}"
+  averageValue: "平均转化价值"
+  averageTouches: "平均会话数"
+  averageTouchesDetail: "回溯窗口内，截至转化时的会话"
+  averageDelay: "平均转化时长"
+  averageDelayDetail: "从首次会话到转化"
+  unattributed: "无法归因"
+  coverage: "归因覆盖率"
+  coverageDetail: "{count} 个转化无法归因"
+  filterNotice: "筛选条件选中的是转化，此前的会话无论是否符合条件都会参与归因。"
+  rateNotice: "转化率的分母是符合筛选条件的访客。例如要看浏览过某页的访客有多少转化，请按该页筛选，并把筛选范围设为“访客”。"
+  refundNotice: "退款计入原订单的来源，并包含所选时间之后发生的退款，因此净收入可能与收入页不同。"
+  unconvertedNotice: "另有 {orders} 个订单没有可用汇率，未计入。"
+  noPurchases: "此时间范围内没有购买。也可以选择目标、页面或事件作为转化。"
+  pathsTitle: "转化路径"
+  pathsDescription: "每个转化之前最近 4 次会话的渠道，更早的会话合并显示。会话较少的路径从靠右的列开始。线条越宽，转化越多。"
+  sessionsTitle: "转化前会话数"
+  oneSession: "1 次会话"
+  sessionCount: "{count} 次会话"
+  delaysTitle: "转化时长"
+  commonPathsTitle: "常见路径"
+  commonPathsDescription: "转化前最近 4 次会话的来源，按先后顺序排列。"
+  singleSession: "所有转化都在一次会话内完成，因此不显示路径图和分布。"
+  otherPaths: "其他 {count} 条路径"
+  withinHour: "1 小时内"
+  withinDay: "1–24 小时"
+  daysRange: "{from}–{to} 天"
+  daysOrMore: "{days} 天以上"
+  visitorsDescription: "取自被归因的那次会话。"
+  otherChannels: "其余渠道"
+  attributedOrders: "可归因订单"
+  attributedConversions: "可归因转化"
+  shareOf: "占{total}"
+  pathSteps:
+    last: "最后一次会话"
+    second: "倒数第 2 次"
+    third: "倒数第 3 次"
+    fourth: "倒数第 4 次"
+    earlier: "更早的会话"
+  dimensions:
+    referrer_site: "来源网站"
+    referrer: "来源域名"
+    landing: "入口页面"
+    platform: "广告平台"
+    source: "UTM 来源"
+    medium: "UTM 媒介"
+    term: "UTM 关键词"
+    content: "UTM 内容"
+  platforms:
+    google: "Google Ads"
+    microsoft: "Microsoft Ads"
+    meta: "Meta Ads"
+    tiktok: "TikTok Ads"
+    linkedin: "LinkedIn Ads"
+    x: "X Ads"
+    baidu: "百度推广"
+    yandex: "Yandex Direct"
+    none: "非广告点击"
+sessionPaths:
+  title: "路径"
+  subtitle: "查看访客在一次会话中先后访问的页面和触发的事件。"
+  loadFailed: "无法加载路径数据。"
+  nodesLabel: "路径内容"
+  direction: "方向"
+  steps: "步数"
+  stepCount: "{count} 步"
+  ids: "网址中的编号"
+  mergeIds: "合并网址编号"
+  keepIds: "不合并网址编号"
+  directories: "目录"
+  keepDirectories: "不合并目录"
+  mergeDirectories: "合并到 {count} 级目录"
+  directoriesNotice: "带 * 的步骤包含该目录下的全部页面，连续浏览其中多个页面只计一次。"
+  searchAnchor: "搜索页面和事件"
+  sessionShare: "占全部会话"
+  sessionShareDetail: "共 {total} 次会话"
+  averageSteps: "平均步数"
+  averageStepsDetail: "连续重复的步骤只计一次"
+  single: "仅此一步"
+  diagram: "路径图"
+  diagramDescription: "线条越宽，会话越多。每步列出最常见的 8 项，连续重复的步骤只计一次。"
+  passiveEvents: "不含停留时长、元素曝光、媒体进度和网络变化等自动记录的事件。"
+  firstVisit: "起点和终点按首次经过计算，终点须在起点之后。"
+  otherNodes: "其余项"
+  shareOfSessions: "占会话"
+  commonPaths: "常见路径"
+  path: "路径"
+  share: "占比"
+  otherPaths: "其他 {count} 条路径"
+  filterNotice: "筛选条件选中的是会话，路径会显示这些会话的全部步骤。"
+  eventFilterNotice: "当前筛选范围为事件，路径只包含符合条件的页面和事件。"
+  sessionsAll: "所选时间内的会话"
+  sessionsStart: "经过起点的会话"
+  sessionsEnd: "到达终点的会话"
+  sessionsBoth: "经过起点后到达终点的会话"
+  sessionsStartMissed: "经过起点但未到达终点的会话"
+  reached: "到达率"
+  reachedDetail: "共 {total} 次会话经过起点"
+  outcome: "是否到达终点"
+  missedEnd: "未到达终点的会话"
+  missedRate: "未到达率"
+  missedNotice: "只含未到达终点的会话，显示到会话的最后一步。"
+  direct: "直接到达"
+  directDetail: "{count} 次会话中间没有其他步骤"
+  singleDetail: "{count} 次会话没有其他步骤"
+  moreSteps: "更多步骤"
+  noOtherStep: "无其他步骤"
+  empty: "所选时间内没有符合条件的会话。"
+  viewSessions: "查看会话"
+  setAsStart: "设为起点"
+  setAsEnd: "设为终点"
+  nodeSessions: "{count} 次会话"
+  saveAsFunnel: "存为漏斗"
+  funnelNotice: "漏斗允许步骤之间有其他操作，而路径中的步骤前后相连，所以漏斗的数字可能更大。"
+  funnelMergedNotice: "漏斗没有“合并网址编号”，含 :id 的步骤改用网址的开头和结尾匹配，可能包含其他页面，可在筛选中调整。"
+  restPaths: "其余路径"
+  exclude: "排除步骤"
+  excludeNode: "从路径中排除"
+  excluded: "已排除"
+  excludedNotice: "已排除的项不算步骤，它前后的步骤直接相连。"
+  showOnly: "只看这些会话"
+  showAll: "不再只看这些会话"
+  onlyThrough: "只看经过"
+  removeCondition: "移除条件：{name}"
+  clearConditions: "全部清除"
+  sessionsThrough: "经过所选步骤的会话"
+  nodes:
+    pages: "页面"
+    events: "事件"
+    both: "页面和事件"
+  forward:
+    shareOfStep: "占前一步的会话"
+    title: "从起点往后"
+    end: "离开"
+    noEvent: "无后续事件"
+    step: "第 {step} 步"
+  backward:
+    shareOfStep: "占后一步的会话"
+    title: "从终点往前"
+    end: "进入"
+    noEvent: "无更早事件"
+    step: "往前第 {step} 步"
+  start:
+    anchor: "起点"
+    session: "会话开始"
+  end:
+    anchor: "终点"
+    session: "会话结束"
+insights:
+  title: "洞察"
+  subtitle: "每天自动与往常对比，列出值得注意的变化；突然上升和收不到数据每半小时检查一次。"
+  filteredEmpty: "没有符合条件的洞察。"
+  empty: "已分析，没有明显变化"
+  emptyHint: "有值得注意的变化时会显示在这里。"
+  loadFailed: "无法加载洞察。"
+  actionFailed: "操作失败，请重试。"
+  offTitle: "自动洞察未开启"
+  offHint: "开启后，每天自动把访问量、来源、页面、国家/地区、事件和目标与往常对比，列出不寻常的变化，并补看过去 30 天。不使用 AI 模型。"
+  offManagers: "请团队所有者或管理员在站点设置中开启。"
+  turnOn: "开启"
+  offNote: "自动洞察已关闭，以下是之前的结果。"
+  notStarted: "站点有数据后，会在半小时内自动开始分析。"
+  preparing: "正在准备过去的数据，可能需要一些时间，可以离开此页面。"
+  analyzing: "正在分析…"
+  failed: "上次分析失败，稍后会自动重试。"
+  waiting: "还需要约 {count} 天的数据才能开始分析。"
+  short: "历史数据较短，目前与过去 4 周对比；积累满 9 周后，改为与过去 8 周对比。"
+  schedule: "已分析到 {day}，每天 {time}（{timeZone}）更新"
+  openSettings: "设置"
+  analyze: "立即分析"
+  new: "新"
+  important: "重要"
+  automated: "疑似自动流量"
+  openImportant: "有进行中的重要变化"
+  handling:
+    ignore: "忽略"
+    undo: "撤销"
+    ignored: "已忽略"
+    normal: "正常变化"
+    ignoredBy: "{name} 于 {time} 忽略了这条变化。变化明显扩大或出现新的主要来源时，会重新提示。"
+    normalBy: "{name} 于 {time} 标为正常变化。这些天不计入往常水平；变化明显扩大时，会重新提示。"
+    ignoredAt: "团队成员于 {time} 忽略了这条变化。变化明显扩大或出现新的主要来源时，会重新提示。"
+    normalAt: "团队成员于 {time} 标为正常变化。这些天不计入往常水平；变化明显扩大时，会重新提示。"
+    reason: "知道原因？"
+    reasonPlaceholder: "例如：发布了新文章"
+    reasonSave: "保存为标注"
+    reasonSaved: "已保存为当天的标注。"
+    outdated: "这条变化刚刚更新过，请重新查看后再选择。"
+    markNormal: "这属于正常"
+  team:
+    subtitle: "团队各站点与往常相比的明显变化。"
+    site: "站点"
+    allSites: "全部站点"
+    empty: "没有明显变化"
+    manage: "管理站点"
+    manageHint: "选择哪些站点每天自动分析。"
+    allOn: "全部开启"
+    allOff: "全部关闭"
+    save: "保存"
+  groups:
+    open: "进行中"
+    week: "最近 7 天"
+    month: "最近 30 天"
+    older: "更早"
+  status:
+    open: "进行中"
+    recovered: "已恢复"
+    level: "已成为新的常态"
+    handled: "已处理"
+    stopped: "仍几乎没有数据"
+    live: "今天，进行中"
+  lasted: "持续"
+  days: "{count} 天"
+  mainSource: "主要来源"
+  filters:
+    category: "类别"
+    importance: "重要程度"
+    status: "状态"
+    all: "全部类别"
+    allImportance: "全部程度"
+    important: "仅重要"
+    allStatus: "全部状态"
+  categories:
+    traffic: "流量"
+    event: "事件"
+    goal: "目标"
+    quality: "访问质量"
+    trend: "长期趋势"
+    data: "数据异常"
+  subjects:
+    visitors: "访客数"
+    source: "来自 {name} 的访客数"
+    direct: "无引荐来源的访客数"
+    page: "访问 {name} 的访客数"
+    country: "来自 {name} 的访客数"
+    campaign: "推广活动 {name} 的访客数"
+    event: "事件 {name} 的次数"
+    goal: "目标 {name} 的转化率"
+    bounceRate: "跳出率"
+    duration: "平均停留时长"
+    unknownCountry: "未知国家/地区的访客占比"
+  deletedGoal: "已删除的目标"
+  titles:
+    up: "{subject}明显上升"
+    down: "{subject}明显下降"
+    trendUp: "近 4 周{subject}持续上升"
+    trendDown: "近 4 周{subject}持续下降"
+    stopped: "几乎没有收到数据"
+    spike: "{subject}突然上升"
+    silent: "没有收到访问"
+  numbers:
+    day: "{value}，往常约 {expected}"
+    week: "7 天 {value}，往常约 {expected}"
+    month: "28 天 {value}，之前 28 天 {expected}"
+    hours: "{hours} 小时 {value}，往常约 {expected}"
+  detail:
+    show: "查看详情"
+    hide: "收起详情"
+    noChart: "下次分析后会显示图表。"
+    before: "之前 28 天"
+    inWindow: "{label}（{window}）"
+    signals: "相关变化"
+    what: "内容"
+    day: "日期"
+    value: "实际"
+    expected: "往常"
+    now: "此刻"
+    change: "变化"
+    firstSeen: "新出现"
+    course: "经过"
+    annotations: "附近的标注"
+    view: "查看当时的数据"
+    loadFailed: "无法加载详情。"
+  windows:
+    week: "7 天"
+    month: "28 天"
+    hours: "最近 {hours} 小时"
+  changes:
+    new: "首次发现"
+    bigger: "变化进一步扩大"
+    cause: "主要变化转为其他来源或项目"
+    important: "变为重要"
+    returned: "再次出现"
+    recovered: "恢复到往常水平"
+    level: "没有回落，已成为新的常态"
+    stopped: "仍几乎没有数据，不再重复提示"
+    live: "正在发生"
+    ended: "已结束"
+  settings:
+    enable: "开启自动洞察"
+    enableHint: "默认开启。首次分析时会补看过去 30 天。"
+    time: "分析时间"
+    timeHint: "分析前一个完整的日期。更改后不会重复分析同一天。"
+    timeZone: "时区"
+    timeZoneHint: "决定每天从何时开始。更改后会按新时区重新统计，已有的洞察保持不变。"
+    timeWithZone: "{time}（{timeZone}）"
+    scheduleTitle: "分析计划"
+    scheduleHint: "各站点可以使用不同的时间。"
+    autoTime: "首次分析时自动选择"
+    statusTitle: "状态"
+    statusHint: "最近一次分析的情况。"
+    analyzed: "已分析到"
+    notAnalyzed: "尚未分析"
+    lastRun: "上次分析"
+    nextRun: "下次分析"
+    history: "可用历史"
+    historyDays: "{count} 天"
+    saved: "已保存。"
+    saveFailed: "保存失败，请重试。"
+    never: "—"
+revenue:
+  title: "收入"
+  subtitle: "统计服务端上报的已确认购买与退款。为分析口径，并非会计账目。"
+  loadFailed: "无法加载收入数据。"
+  currency: "币种"
+  originalCurrencies: "原始币种"
+  convertTo: "折算为"
+  convertedTo: "折算为 {currency}"
+  searchCurrency: "搜索币种代码或名称"
+  convertedNotice: "所有订单已按购买当天（UTC）的汇率折算为 {currency}，退款沿用原订单的汇率。"
+  provisionalNotice: "最近几天的汇率尚未发布，暂用此前最近一天的汇率，之后金额可能略有变化。"
+  unconvertedNotice: "另有 {orders} 个订单、{refunds} 笔退款没有可用汇率，未计入。"
+  ratesUnavailable: "暂时无法获取汇率，当前按原始币种显示。"
+  kind: "订单类型"
+  allKinds: "全部订单类型"
+  kindOneTime: "一次性购买"
+  kindInitial: "首次订阅"
+  kindRenewal: "续费"
+  unclassified: "未分类"
+  gross: "购买总额"
+  refunds: "退款"
+  net: "净收入"
+  orders: "订单数"
+  averageOrderValue: "平均订单价值"
+  linkedOrders: "已关联访客"
+  allLinked: "所有订单均已关联"
+  notLinked: "{none} 单未提供访客信息 · {missing} 单未找到访问"
+  filterNotice: "筛选条件选中订单，退款跟随其订单。未匹配到购买的退款不计入。"
+  scopeNotice: "在当前筛选范围下，会计入符合条件的会话或访客的全部订单；未关联会话或访客的订单不计入。"
+  unmatchedRefunds: "未匹配到购买的退款"
+  currencyMismatchedRefunds: "币种与原购买不同的退款"
+  overRefundedOrders: "退款超过购买金额的订单"
+  trendTitle: "收入趋势"
+  campaign: "广告系列"
+  country: "国家/地区"
+  device: "设备"
+  unattributed: "未关联访问"
+  otherValues: "其余 {count} 项"
+  noCampaign: "无广告系列"
+  ordersTitle: "订单"
+  searchOrders: "搜索订单号"
+  ordersEmpty: "没有符合条件的订单"
+  time: "时间"
+  orderId: "订单号"
+  amount: "金额"
+  refundStatus: "退款状态"
+  allRefundStates: "全部退款状态"
+  refundNone: "未退款"
+  refundPartial: "部分退款"
+  refundFull: "已退款"
+  visitNotFound: "未找到访问"
+  noIdentity: "未提供访客信息"
+  linkStatus: "关联状态"
+  allLinkStates: "全部关联状态"
+  linkVisit: "已关联访问"
+  linkDirect: "仅有访客标识"
+  issuesTitle: "需要检查的订单记录"
+  refundIssue: "问题"
+  issueUnmatched: "没有对应的购买"
+  issueCurrencyMismatch: "币种与购买不同"
+  issueOverRefunded: "退款超过购买金额"
+  issueConflictingReport: "重复上报且内容不同（未计入）"
+  conflictingReports: "与已记录内容不同而被拒绝的上报"
+  cancel: "取消"
+  dismissIssue: "忽略"
+  dismissTitle: "忽略这条上报？"
+  dismissDescription: "已记录的内容保持不变，内容相同的上报不再列出。此操作无法撤销。"
+  dismissFailed: "忽略失败"
+  issuesLimited: "仅列出最近 {count} 条。"
+  orderDetails: "订单详情"
+  paid: "实付"
+  purchase: "购买"
+  refundId: "退款号"
+  transactions: "交易记录"
+  extraData: "附加数据"
+  noExtraData: "此事件没有附加数据"
+  technicalDetails: "技术信息"
+  orderUnlinked: "此订单未关联访问，没有来源和访客信息。"
+  orderNoPurchase: "未匹配到此退款对应的购买。"
+  orderOtherCurrency: "有退款的币种与购买不同，未计入退款金额。"
+  orderOverRefunded: "退款总额超过了购买金额。"
+  orderRefundsLimited: "仅列出 {shown} 笔退款，共 {total} 笔；上方金额已包含全部退款。"
+  cumulative: "累计收入"
+  viewRevenue: "收入"
+  viewComposition: "构成"
+  compositionBy: "构成维度"
+  otherSeries: "其他"
+  cumulativeGross: "累计购买总额"
+  cumulativeOrders: "累计订单数"
+  conversionRate: "转化率"
+  conversionDetail: "{visitors} 位访客中有 {buyers} 位下单"
+  revenuePerVisitor: "每访客收入"
+  revenuePerVisitorShort: "每访客"
+  revenuePerVisitorDetail: "购买总额除以全部访客数"
+  visitorsUnavailable: "按事件或订单类型筛选时无法计算"
+  orderPage: "下单页面"
+  grossDetail: "客户实付，含税和运费"
+  refundsDetail: "占购买总额的 {share}"
+  netDetail: "购买总额减去退款"
+  ordersDetail: "{count} 笔退款"
+  averageDetail: "购买总额除以订单数"
+  guide:
+    title: "接入收入统计"
+    description: "由你的服务端上报已确认的购买与退款。"
+    apiKey: "代码需在服务端运行。API Key 需要 events:system:write 权限，请勿放入网页。"
+    http: "第二段代码不使用 SDK，直接调用接口，适用于其他语言的服务端。"
+    visit:
+      title: "关联访客"
+      description: "下单时取得访问 ID，订单才能显示来源和访客。"
+      usage: "创建订单时获取，并将它与订单一起保存。付款回调中没有浏览器环境，无法再获取。"
+      missing: "访客未同意统计或统计脚本未运行时，结果为 null。订单仍可上报并计入收入，但没有来源信息。"
+    setup:
+      title: "安装服务端 SDK"
+      description: "适用于 Node.js 和 Cloudflare Workers，自动批量发送并重试。"
+      delivery: "purchase 和 refund 只是加入发送队列，返回 true 不代表已送达。最终未能送达的事件会传给 onError。"
+      exit: "进程退出前调用 await insightflare.shutdown()。在 Cloudflare Workers 中，每个请求创建一个实例，并将 insightflare.flush() 传给 ctx.waitUntil。"
+    purchase:
+      title: "上报购买"
+      description: "确认收款后发送 @purchase。"
+      amount: "amountMinor 是客户实付总额，含税和运费，以币种的最小单位表示，例如 19.99 USD 为 1999，500 JPY 为 500。"
+      kind: "kind 可选：one_time 为一次性购买，initial 为首次订阅，renewal 为续费。"
+      repeat: "发送失败时用相同的 eventId 重试，不会重复计算。同一订单号只保留第一次上报的内容，最多可补报 30 天内的订单。"
+    refund:
+      title: "上报退款"
+      description: "退款完成后发送 @refund，支持部分退款。"
+      usage: "orderId 和币种需与原购买一致，每笔退款使用不同的 refundId。无需提供访问 ID，来源取自原购买。"
 goals:
   title: 目标分析
   subtitle: 使用一个可复用的事件或页面条件衡量转化。
@@ -1586,6 +2105,7 @@ goals:
   emptyHint: 使用页面条件或自定义事件创建目标来跟踪转化。
   loadError: 无法加载目标。
   detailLoadError: 无法加载目标分析。
+  retry: 重试
   invalidGoal: 请填写名称，并补全转化条件。
   created: 目标已创建。
   updatedSuccess: 目标已更新。
@@ -1670,6 +2190,66 @@ visitorDetail:
   geoLocationTitle: 地理位置
   performanceTitle: 当前访客性能
   range: 范围
+trafficPatterns:
+  current: "本期"
+  difference: "差值"
+  differenceNote: "本期减去{label}，每小时平均{metric}。"
+  percentagePoints: "{value} 个百分点"
+  comparisonDetail: "{label}：{value}"
+  moreNow: "本期更多"
+  moreBefore: "{label}更多"
+  differenceCell: "{day} {hour}：{change}（本期 {now}，{label} {before}）"
+  comparisonUnclear: "有一个时段的规律不够稳定，无法比较"
+  sameWeekday: "近一年{weekday}的中位数 {value}"
+  singlePageDetail: "{count} 个会话只看了一页"
+  less: "少"
+  more: "多"
+  title: "流量特征"
+  subtitle: "访客什么时候来，流量是否平稳"
+  sessions: "会话"
+  views: "浏览量"
+  sessionsNoun: "会话"
+  viewsNoun: "浏览量"
+  reportTime: "报告时区"
+  visitorTime: "访客当地时间"
+  loading: "正在加载"
+  loadError: "数据加载失败"
+  retry: 重试
+  shortPeriod: "当前时间范围不足两周，规律仅供参考。"
+  busiest: "最忙时段"
+  quietest: "最闲时段"
+  shareOfTraffic: "占全部流量 {share}"
+  unclear: "规律不明显"
+  insufficient: "数据不足"
+  weekendTitle: "周末与工作日"
+  noDifference: "没有稳定差异"
+  weekendHigher: "周末更高"
+  weekdayHigher: "工作日更高"
+  weekendDetail: "日均：工作日 {weekday}，周末 {weekend}"
+  burst: "突发依赖"
+  burstDetail: "流量最高的 {days} 天所占比例"
+  weekTitle: "星期与小时"
+  hoursTitle: "一天中的时段"
+  averageNote: "每小时平均{metric}。"
+  unplaced: "另有 {count} 条缺少访客时区，未计入。"
+  allDays: "全部日期"
+  slot: "{day} {hour}：{value}"
+  typicalTitle: "典型的一天"
+  typicalNote: "依据最近 8 周，按报告时区。"
+  todayHigher: "今天高于平时：目前 {value}，平时此时为 {low}–{high}。"
+  todayUsual: "今天在平时范围内：目前 {value}，平时此时为 {low}–{high}。"
+  todayLower: "今天低于平时：目前 {value}，平时此时为 {low}–{high}。"
+  weekdays: "工作日"
+  weekends: "周末"
+  usual: "平时"
+  usualRange: "平时范围"
+  today: "今天"
+  calendarTitle: "每日流量"
+  calendarNote: "最近一年，按报告时区。点击某天查看详情。"
+  calendarDay: "{day}：{value}"
+  topDay: "所选范围内最高的一天"
+  direct: "直接访问"
+  singlePage: "单页会话占比"
 retention:
   title: 留存分析
   subtitle: 基于群组的访客回访分析。
@@ -1694,6 +2274,7 @@ retention:
   emptyHint: 扩大时间范围，或在顶部选择更粗的时间间隔，可以更快看到留存形态。
   loadError: 无法加载留存数据。
   unavailableCell: 该群组还没有进入这个周期。
+  partialPeriod: "周期尚未结束，不计入平均"
   visitorsDetail: 访客
   rateDetail: 留存率
   cohortDetail: 群组
@@ -1847,24 +2428,488 @@ performance:
   statusColumn: 状态
 share: {}
 siteSettings:
+  sdkGuide:
+    title: "高级用法"
+    description: "多数网站只需安装脚本。想统计更多内容或控制发送时，可以参考这些写法。"
+    copy: "复制代码"
+    copied: "代码已复制。"
+    copyFailed: "复制失败，请手动选择代码复制。"
+    ready: "脚本加载完成后才能调用，例如写在按钮点击的处理函数里。"
+    options: "window.insightflareOptions 必须写在统计脚本之前。如果页面上已经有统计脚本，请不要重复添加。用到多个选项时，合并到同一个对象中。"
+    required: "请先在“{section}”中开启“{setting}”，否则添加这段代码后，访问不会被记录。"
+    events:
+      title: "记录自定义事件"
+      description: "统计注册、下单等操作。"
+      usage: "track 每次调用都会记录。trackOnce 在页面重新加载前，同名事件只记录一次。setGlobalProperties 设置的属性会附加到之后的每个事件。"
+    identify:
+      title: "识别登录用户"
+      description: "把访问和你网站的用户对应起来。"
+      usage: "登录后调用 identify，退出登录时调用 reset。页面重新加载后需要再次调用 identify。建议使用内部编号，不要使用邮箱或手机号。"
+    consent:
+      title: "等访客同意后再统计"
+      description: "配合网站的隐私同意提示使用。"
+      usage: "访客同意时设为 active，拒绝时设为 disabled，在此之前不会收集数据。访客的选择需要由你的网站保存，下次打开页面时直接使用。"
+      deferred: "如果开启了“{plugin}”插件，等待期间的记录会先保存在页面内存中，同意后再发送。"
+    beforeSend:
+      title: "发送前修改或过滤"
+      description: "跳过不需要的记录，或去掉敏感内容。"
+      usage: "返回 null 会丢弃这条记录，其他情况必须返回 record。可以修改页面标题，以及自定义事件的名称和属性；改动其他内容会导致整条记录被丢弃。"
+    transformUrl:
+      title: "改写页面网址"
+      description: "例如把订单号换成统一的路径。"
+      usage: "只影响记录的网址，不影响访客实际打开的页面。路径可以修改，查询参数和 Hash 只能删除。"
+    disable:
+      title: "在部分页面关闭插件"
+      description: "只影响添加了这段代码的页面。"
+      usage: "填写插件 ID，可在“{section}”页的插件名称下方找到。标有“仅整站设置”的插件不能这样关闭。"
+    debug:
+      title: "查看发送情况"
+      description: "确认统计脚本是否正常工作。"
+      usage: "先开启“{plugin}”插件，再在浏览器控制台运行。之后发送的内容类型和服务器响应都会显示在控制台。"
+  advanced:
+    title: "高级设置"
+    rulesTitle: "合并与映射"
+    description: "多数网站无需设置。需要整理报表中的页面路径或事件名称时再使用。"
+    ruleCount: "{count} 条规则"
+    unset: "未设置"
+    modified: "有未保存的修改"
+    invalid: "设置需要调整"
+  pathAliases:
+    title: "路径合并"
+    description: "把多个路径算作同一个页面，让报表更清晰。规则对新访问生效。"
+    rules: "合并规则"
+    hint: "每行一条，格式为“原路径 | 合并后的路径”，最多 64 条。例如 /docs/old | /docs。用 {id} 匹配数字编号：/products/{id} | /products/:id 会把所有商品页合并到一起。"
+    invalid: "有规则需要调整：每个原路径只能出现一次，{id} 要单独占一段，合并后的路径不能再命中其他规则。"
+    sample: "试一个路径"
+    preview: "将记录为"
+    invalidSample: "请输入以 / 开头的路径，例如 /docs/old。"
+    previewUnavailable: "屏蔽规则加载失败，暂时无法预览。"
+    previewBlocked: "此路径已被屏蔽，不会记录。"
+    previewHint: "保存前，先看看路径会如何记录。"
+  ordinaryEvents:
+    title: "事件映射"
+    description: "无需改动网站代码，就能给事件改名、整理属性。规则对新事件生效。"
+    scope: "适用于 v7 浏览器 SDK 在访问期间上报的事件。服务端 API 和旧版 SDK 上报的事件保持原样。"
+    destination: "网站代码里请继续使用原事件名。规则保存后，直接用新名称上报的事件会被忽略。"
+    rules: "映射规则"
+    hint: "每行一条：原名称 | 新名称 | 属性: 新属性 (值=新值)，多个属性用 | 分隔。没有列出的属性和值不会保留。"
+    invalid: "有规则需要调整：请检查格式，并确认每个名称只使用一次，且没有被电商、数据层或自定义 DOM 事件占用。"
+    sampleName: "试一个事件"
+    sampleProperties: "事件属性（JSON）"
+    preview: "将记录为"
+    previewUnavailable: "修正上面的规则后即可预览。"
+    previewDropped: "此事件不会记录，因为它用的是规则中的新名称。请改用原名称。"
+    invalidSample: "请输入事件名称和有效的 JSON 对象。"
+    previewHint: "保存前，先看看事件会如何记录。"
+  plugins:
+    pluginFields:
+      recordText: "记录链接和按钮文字"
+      excludePaths: "不统计的页面，用逗号分隔（可选）"
+      excludePathsHint: "路径以 / 结尾时，其下的所有页面都不统计，例如 /admin/。"
+      hosts: "你的其他域名，用逗号分隔（可选）"
+      extensions: "文件扩展名，用逗号分隔"
+      excludeFiles: "不统计的文件，用逗号分隔（可选）"
+      contactChannels: "要统计的渠道"
+      shareChannels: "要统计的渠道"
+      clickSelectors: "另外要统计的元素，用逗号分隔（可选）"
+      impressionSelectors: "要统计的元素，用逗号分隔（可选）"
+      selectorsHint: "填写简单的 CSS 选择器，例如 .card、#plans 或 [data-plan]。"
+      threshold: "需要露出的面积（%）"
+      minVisibleMs: "需要停留的时长（毫秒）"
+      idleTimeoutMs: "无操作多久算闲置（毫秒）"
+      minSegmentMs: "最短记录时长（毫秒）"
+      notFoundPaths: "错误页路径，用逗号分隔（可选）"
+      notFoundPathsHint: "网站有专门的错误页时填写，例如 /404。"
+      searchParams: "携带搜索词的网址参数，用逗号分隔"
+      recordQuery: "记录搜索词"
+      instantSearch: "包括边输入边显示结果的搜索框"
+      invalid: "请检查标红的字段。各项不能重复；路径以 / 开头，不能包含空格、? 或 #。"
+      options:
+        email: "邮件"
+        phone: "电话"
+        sms: "短信"
+        whatsapp: "WhatsApp"
+        telegram: "Telegram"
+        native: "系统分享菜单"
+        copy_link: "复制链接"
+        facebook: "Facebook"
+        x: "X"
+        linkedin: "LinkedIn"
+        other: "其他"
+        video: "视频"
+        audio: "音频"
+      componentText: "记录组件上的文字"
+      copiedText: "记录复制的文字"
+      excludeFields: "不统计的字段，用逗号分隔（可选）"
+      excludeFieldsHint: "填写报表中显示的字段名称，例如 comment。"
+      recordSize: "记录文件大小范围"
+      minOfflineMs: "忽略短于此时长的断网（毫秒）"
+      mediaTypes: "要统计的类型"
+      recordValue: "记录金额和价格"
+      layerName: "数据层变量名"
+    cmpFields:
+      category: "同意类别"
+      timeout: "等待同意的时长（毫秒）"
+    webMcpFields:
+      toolKeys: "工具名称"
+      hint: "每行一个，最多 32 个，例如 search_docs。报表会显示这些名称。"
+      maxConcurrent: "最多同时调用数（1–32）"
+      maxPerMinute: "每分钟最多调用数（1–120）"
+      recordErrors: "记录失败原因"
+    ruleFields:
+      empty: "请至少添加一项，或关闭此插件。"
+      remove: "移除"
+      addEvent: "添加事件"
+      addProperty: "添加属性"
+      domSource: 浏览器事件
+      eventSource: "数据层中的事件"
+      eventTarget: "报表中的名称"
+      properties: "要保留的属性"
+      propertyFrom: "原属性，下级用 . 连接"
+      propertyTo: "新属性"
+      propertyKind: "值的类型"
+      propertyValues: "可用的值，用逗号分隔"
+      fixed: "固定附带的属性（可选）"
+      invalid: "请检查标红的字段。名称不能重复，事件名称不能以 #、@ 或 gtm. 开头。"
+      mode: "记录方式"
+      modes:
+        auto: "自动记录"
+        mapped: "只记录列出的事件"
+      layerName: "数据层变量名"
+      excludeEvents: "不统计的事件，用逗号分隔（可选）"
+      autoHint: "自动记录时，只保留数字、是或否，以及较短的代码（例如 pro）。自由文本、嵌套数据，以及名称像是个人信息的属性不会记录。"
+      propertyKinds:
+        string: "文字"
+        number: "数字"
+        boolean: "是或否"
+        enum: "固定选项"
+    sizeHint: "按 gzip 压缩估算，包含 SDK 核心和此网站的设置，实际大小可能略有不同。多个插件共用的代码只计算一次。"
+    compressedSize: "约 {size}"
+    uncompressedSize: "压缩前 {size}"
+    filters:
+      label: "筛选插件"
+      all: "全部"
+      enabled: "已开启"
+      changed: "有修改"
+      search: "搜索插件"
+      empty: "没有符合条件的插件。"
+    title: 插件
+    description: "按需开启这个网站要用的功能，统计脚本只会包含你选择的插件。"
+    unavailable: "为项目添加域名后，即可使用浏览器插件。"
+    fields:
+      max: "最多暂存记录数"
+      ttlSeconds: "保留时长（秒）"
+      batch: "每批记录数"
+      waitMs: "最长等待（毫秒）"
+      retries: 重试次数
+    selectedCount: "已选插件"
+    selectedSize: "脚本大小"
+    sampleRate: "测量的访问比例"
+    sampleHint: "测量加载速度、响应速度和布局稳定性（TTFB、FCP、LCP、CLS、INP）。比例越高结果越准，越低则数据量越小。"
+    groups:
+      collection: "基础采集"
+      links: "链接与元素"
+      forms: "表单与内容"
+      media: "媒体、性能与环境"
+      integrations: "应用集成"
+      privacy: "隐私、诊断与发送"
+    status:
+      pendingEnable: "保存后开启"
+      pendingDisable: "保存后关闭"
+      modified: "有未保存的修改"
+      invalid: "设置需要调整"
+      unsupported: "需要更新 InsightFlare 才能使用"
+      privacyBlocked: "隐私模式下不启用"
+    metadata:
+      adds: "开启后约增加"
+      saves: "关闭后约减少"
+      usage: "使用方式"
+      runtime: "按页面关闭"
+      projectOnly: "仅整站设置"
+    usage:
+      automatic: "开启即用"
+      declarative: "添加 HTML 属性"
+      onDemand: "在代码中调用"
+      consent: "由访客同意决定"
+      delivery: "开启即用"
+    documentation:
+      show: "了解更多"
+      hide: "收起"
+      behavior: "工作原理"
+      impact: "使用须知"
+      usage: "如何使用"
+      example: "示例"
+      runtimeHint: "如需在某些页面关闭此插件，请在统计脚本加载前添加以下代码。"
+    descriptions:
+      youtube: "了解网站上的 YouTube 视频被看了多少。"
+      vimeo: "了解网站上的 Vimeo 视频被看了多少。"
+      htmlMedia: "了解哪些音频和视频被播放，以及访客看了多少。"
+      internalLinks: "了解访客通过哪些链接在站内浏览。"
+      contactLinks: "了解访客通过邮件、电话、WhatsApp 等渠道联系你的次数。"
+      shareTracking: "了解访客分享了什么、分享到了哪里。"
+      fileSelection: "了解访客如何使用上传控件、选择了哪类文件。"
+      fileDownloads: "了解访客点击下载了哪些文件。"
+      siteSearch: "了解访客如何使用站内搜索，以及有多少搜索没有结果。"
+      cmp: "访客在同意横幅中接受统计后，再开始采集。"
+      commerce: "了解访客从浏览商品到购买的过程。"
+      customDom: "把网站已有的浏览器事件变成统计事件。"
+      dataLayer: "直接使用网站数据层中已有的事件。"
+      pwa: "了解有多少访客安装了你的网页应用，并从设备上打开它。"
+      printTracking: "了解访客想打印哪些内容。"
+      networkConnectivity: "了解访客断网的频率和时长。"
+      engagement: "统计访客真正在浏览页面的时间，而不只是页面打开了多久。"
+      webMcp: "了解网站的 WebMCP 工具被调用的次数、耗时和成功率。"
+      anchorNavigation: "了解访客在长页面中跳转到了哪些章节。"
+      uiInteraction: "了解访客如何使用标签页、折叠面板、弹窗和菜单。"
+      elementClick: "了解访客点击了哪些按钮。"
+      elementImpression: "了解横幅、价格卡片等重要内容出现在屏幕上的次数。"
+      formInteraction: "了解有多少访客开始填写、提交或放弃表单。"
+      formField: "找出让访客花费较多时间的表单字段。"
+      clipboard: "了解访客复制了哪些命令、优惠码和段落。"
+      notFound: "了解访客打开不存在的页面的次数。"
+      visitor: "用匿名标识识别回访，并关联同一访客的多次访问。"
+      hints: "让报表中的浏览器、系统和设备信息更准确。"
+      pageview: "在页面加载时记录访问，是流量、访客和来源报表的基础。"
+      spa: "记录 React、Vue、Svelte 等应用中的页面切换。"
+      lifecycle: "统计访问持续了多久，也能识别访客切换标签页后再返回。"
+      click: "访客点击“注册”等按钮或链接时，上报你自定义的事件。"
+      form: "访客提交表单时，上报你自定义的事件。"
+      outbound: "了解访客从你的网站去了哪些外部网站。"
+      vitals: "测量真实访客感受到的页面速度和稳定性。"
+      debug: "在浏览器控制台查看 SDK 的发送情况。"
+      deferred: "等待访客同意期间先暂存记录，同意后再发送。"
+      queue: "把多条记录合并发送以减少请求，并在网络出错时重试。"
+    details:
+      internalLinks:
+        behavior: "访客点击指向本站其他页面的链接时，记录目标页面、链接文字，以及是否在新标签页中打开。"
+        impact: "页内跳转、文件下载、联系方式和分享链接由各自的插件统计，不会重复计入。"
+        usage: "无需额外设置。如果网站使用多个域名，请填写其他域名，这样它们之间的链接也算作站内链接。"
+      contactLinks:
+        behavior: "自动识别邮件、电话、短信、WhatsApp 和 Telegram 链接，并记录访客使用的渠道。"
+        impact: "不会记录电话号码、邮箱地址和链接文字。"
+        usage: "链接无需额外设置。自定义按钮可添加 data-insightflare-contact，值为渠道名称，例如 email。"
+      shareTracking:
+        behavior: "自动识别分享到 X、Facebook、LinkedIn、WhatsApp 和 Telegram 的链接，记录点击以及分享的是本站哪个页面。"
+        impact: "点击算作分享意向。分享是否完成只能由你的代码上报。"
+        usage: "分享链接无需额外设置。自定义按钮可添加 data-insightflare-share，值为渠道名称。如果还要上报分享结果，就不要添加此属性，改为按示例调用 beginShare。"
+      fileSelection:
+        behavior: "记录访客选择的文件数量、类型（例如图片、文档）和大致大小。"
+        impact: "不会读取文件名和文件内容。选中文件时即计入，与之后是否上传无关。"
+        usage: "上传控件无需设置。支持拖放时，请在 drop 事件中调用 reportFileDrop(element, event)。"
+      fileDownloads:
+        behavior: "根据文件扩展名或 download 属性识别下载链接，每次点击时记录文件的路径和类型。"
+        impact: "统计的是点击次数，与下载是否完成无关。查询参数不会记录。"
+        usage: "无需额外设置。如果由代码触发下载，请调用 reportFileDownload 并传入文件名称。想让报表中的名称更清楚，可在链接上添加 data-insightflare-name。"
+      youtube:
+        behavior: "记录开始播放、实际播放时长、看过的比例和播放错误，包含视频标题。"
+        impact: "不会加载 YouTube 代码，也不会修改你的播放器。如果页面使用 YouTube 的播放器代码但没有连接某个视频，该视频不会统计。"
+        usage: "嵌入地址需要包含 enablejsapi=1，其他无需设置。添加 data-insightflare-name 可指定固定名称。"
+      vimeo:
+        behavior: "记录开始播放、实际播放时长、看过的比例和播放错误，包含视频标题。"
+        impact: "不会加载 Vimeo 代码，也不会记录私密视频的访问链接。"
+        usage: "无需额外设置，嵌入的 Vimeo 播放器会自动识别。添加 data-insightflare-name 可指定固定名称。"
+      htmlMedia:
+        behavior: "记录开始播放、实际播放时长、看过的比例和播放错误，包含文件地址和标题。"
+        impact: "拖动跳过的部分不算观看。静音自动播放的背景视频不统计，直到访客打开声音。时长和比例在播放结束或离开页面时记录。"
+        usage: "无需额外设置，页面上的 video 和 audio 元素会自动识别。添加 data-insightflare-name 可指定固定名称。"
+      siteSearch:
+        behavior: "访客打开搜索结果页、提交搜索表单或使用搜索框时，记录一次搜索。刷新页面、翻页和更改筛选条件不会重复记录。"
+        impact: "搜索词会出现在报表中。看起来像邮箱、电话或其他长号码的搜索词不会记录，但姓名等内容无法识别。如果访客可能输入敏感信息，请关闭“记录搜索词”。页面网址中的搜索词仍可能出现在页面报表中，可在“页面网址”中关闭查询参数。"
+        usage: "大多数网站无需设置。如果结果页使用其他网址参数，请将它加入列表。要统计无结果的搜索，请在结果返回后立即调用 reportSiteSearch。为搜索框添加 data-insightflare-ignore 可以不统计它。"
+      cmp:
+        behavior: "网站确认访客同意之前，统计保持关闭。访客撤回同意后，统计会停止，未发送的记录也会清除。"
+        impact: "访客没有选择时，统计保持关闭。超过等待时长后，getAnalyticsConsent() 会返回超时状态，方便排查横幅问题。"
+        usage: "可配合任何同意横幅使用。访客做出选择后，用同意类别和 granted 或 denied 调用 setAnalyticsConsent。SDK 不会保存访客的选择，因此每次加载页面都要调用一次。"
+      commerce:
+        behavior: "从数据层读取 GA4 标准电商事件，例如浏览商品、加入购物车和购买，包含商品、数量和金额。"
+        impact: "这些事件反映购物行为，不计入收入，已完成的订单请从服务端上报。订单号、优惠码和客户信息不会记录。"
+        usage: "网站已有 GA4 电商事件时无需额外设置。没有数据层时，可在操作发生时调用 reportCommerce。"
+      customDom:
+        behavior: "监听你列出的浏览器事件，并用你指定的名称记录。"
+        impact: "只记录你列出的属性。像邮箱、电话或令牌的值会去掉。"
+        usage: "在此添加事件，然后在 window 上派发 CustomEvent，名称为 if:analytics: 加上你填写的事件名，数据放在 detail 中。"
+      dataLayer:
+        behavior: "读取网站已有的数据层，把 dataLayer.push 和 gtag 事件记录为自定义事件。"
+        impact: "不会改变数据层本身，也不影响其他工具。访客同意统计之前的事件不会补记。每次页面访问最多记录 20 种、共 100 个事件。"
+        usage: "默认自动记录。需要更多属性时，改为只记录列出的事件，并逐个选择属性。开启调试日志后，可在控制台看到哪些属性没有记录。"
+      pwa:
+        behavior: "记录浏览器确认的安装，以及从主屏幕或桌面启动的次数。"
+        impact: "部分浏览器不会通知安装结果。如果应用能通过其他方式确认，可调用 reportPwaInstalled。"
+        usage: "安装和启动无需额外设置。要统计自定义安装提示，请在显示时调用 reportPwaPrompt，访客做出选择后再调用一次。"
+      printTracking:
+        behavior: "记录浏览器打印窗口打开的次数。"
+        impact: "浏览器不会告知是否真的打印，因此数据反映的是打印意向。"
+        usage: "开启即可统计。如果有自己的打印按钮，可在打印前调用 reportPrintDialog 并传入名称，以区分打印的内容。"
+      networkConnectivity:
+        behavior: "访客恢复联网后，记录断网时长；浏览器提供网络类型时也一并记录。"
+        impact: "如果访客在断网期间关闭页面，则不会有记录。"
+        usage: "无需额外设置。"
+      engagement:
+        behavior: "统计页面处于可见状态的时长，以及其中访客在滚动、点击、触摸或按键的时长。闲置后停止计入。"
+        impact: "只判断是否有操作，不会记录按键、位置或内容。"
+        usage: "无需额外设置。长文较多的网站可以适当调高闲置时长。"
+      webMcp:
+        behavior: "记录每次工具调用从开始到结束的耗时，以及成功、失败或取消。"
+        impact: "不会收集工具的输入和输出。超过 5 分钟未结束的调用不计入。"
+        usage: "在此填写工具名称，然后在工具的处理函数中用工具名称调用 beginWebMcpCall，结束时用结果调用它返回的函数。"
+      anchorNavigation:
+        behavior: "访客通过链接跳转到同一页面的某个章节时，记录章节的锚点和链接文字。"
+        impact: "适合带目录的长文和文档页，滚动到某个章节不计入。"
+        usage: "无需额外设置。"
+      uiInteraction:
+        behavior: "记录访客打开或关闭折叠面板、弹窗和菜单，以及切换标签页的操作，包含组件上的文字。"
+        impact: "只统计访客操作后发生的变化。一次操作引起多处变化时，只记录其中一处。每次页面访问最多记录 50 次。"
+        usage: '支持 details 和 dialog 元素，以及使用 aria-expanded 或 role="tab" 的组件。添加 data-insightflare-name 可指定固定名称。其他组件请调用 beginUiInteraction。'
+      elementClick:
+        behavior: "记录所有按钮的点击，包含按钮文字；按钮有名称时也一并记录。"
+        impact: "链接和表单提交由各自的插件统计；带有 data-insightflare-event 的元素仍上报自己的事件。每次页面访问最多记录 50 次点击。"
+        usage: "按钮无需额外设置。要统计其他元素，可为它添加 data-insightflare-click，或在此填写选择器。没有填写名称时，会使用元素的 id 或 name 属性。"
+      elementImpression:
+        behavior: "元素露出足够面积并停留到设定时长后，记录一次曝光。每次页面访问中，同一名称只计一次。"
+        impact: "页面在后台时不计时，后加载的元素也会统计。每次页面访问最多记录 50 次。"
+        usage: "为元素添加 data-insightflare-impression 并填写名称。如果元素已有 id 或 name 属性，也可以直接在此填写选择器。"
+      formInteraction:
+        behavior: "记录访客何时开始填写和提交表单、所用时间，以及在哪个字段放弃。因漏填或填错而被浏览器拦下的提交会单独计入。"
+        impact: "不会收集访客填写的内容。搜索表单由“站内搜索”插件统计。如果代码发送表单时没有触发 submit 事件，需要主动上报，否则会被视为放弃填写。如果同时使用“表单事件”，同一次提交会在两处各计一次。"
+        usage: "表单无需设置，名称取自 data-insightflare-name、id 或 name 属性，都没有时使用提交地址。要记录提交是否成功，请在提交处理函数中调用 beginFormAttempt(form)，再用 success 或 failure 调用它返回的函数。"
+      formField:
+        behavior: "记录访客在每个字段停留的时间、是否修改，以及返回修改的次数，在提交表单或离开页面时汇总发送。"
+        impact: "不会收集访客填写的内容。密码、支付信息、邮箱、电话等个人信息字段会自动跳过。"
+        usage: "带有 id 或 name 属性的字段无需设置。添加 data-insightflare-name 可使用更清楚的名称，添加 data-insightflare-ignore 可以不统计该字段。"
+      clipboard:
+        behavior: "记录访客从页面上复制的文字（最多 200 字）及其长度。"
+        impact: "看起来像邮箱、电话或密钥的文字不会记录，但姓名等内容无法识别。从输入框，以及带有 data-insightflare-ignore 或 data-insightflare-private 的区域复制时不会记录。如果页面上会显示个人信息，请关闭“记录复制的文字”。"
+        usage: "访客选中文字复制时无需设置。使用复制按钮时，请调用 reportCopy 并传入文字所在的元素。为区域添加 data-insightflare-name 可以指定名称。"
+      notFound:
+        behavior: "通过服务器的 404 响应、页面中的标记、你填写的路径或代码上报来识别错误页。"
+        impact: "每次页面访问只计一次。页面地址会照常出现在页面报表中。"
+        usage: "服务器返回 404 状态码时通常无需设置。单页应用请在错误提示上添加 data-insightflare-not-found，或调用 reportNotFound。"
+      visitor:
+        behavior: "在浏览器中保存一个随机标识，仅用于当前网站。"
+        impact: "关闭后无法识别回访访客。跟踪强度为“弱”或处于隐私模式时，不会使用此标识。"
+        usage: "无需额外设置。用户退出登录时，可调用 reset() 更换新的标识。"
+      hints:
+        behavior: "向浏览器获取版本号、系统版本、设备型号等信息。"
+        impact: "主要适用于 Chrome、Edge 等 Chromium 浏览器。其他浏览器仍可正常识别，只是信息较少。"
+        usage: "无需额外设置。"
+      pageview:
+        behavior: "每次加载页面时，记录页面地址和访客来源。"
+        impact: "建议大多数网站保持开启。关闭后，只有调用 page() 才会记录页面加载。"
+        usage: "无需额外设置。如果想由应用决定何时计入访问，可关闭此插件并自行调用 page()。"
+      spa:
+        behavior: "地址变化但页面没有刷新时，记录一次新的访问，前进和后退也包括在内。"
+        impact: "只有在“页面网址”中保留了查询参数或 Hash，它们的变化才会计入。"
+        usage: "适用于各类框架，无需额外设置。如果已在路由切换时调用 page()，请关闭此插件，避免重复计数。"
+      lifecycle:
+        behavior: "记录访客离开、切换标签页和返回的时间。离开较久后再返回，会算作新的访问。"
+        impact: "关闭后，访问时长会不完整。浏览器意外关闭时，也可能缺少结束时间。"
+        usage: "无需额外设置。"
+      click:
+        behavior: "访客点击带有 data-insightflare-event 属性的元素时，发送一个事件。"
+        impact: "没有添加属性的元素不会被统计。你仍可在代码中用 track() 上报事件。"
+        usage: '将 data-insightflare-event 设为事件名称。可用 data-insightflare-event-* 添加属性，例如 data-insightflare-event-section="header"，也可在 data-insightflare-event-data 中传入 JSON。'
+      form:
+        behavior: "访客提交所标记的表单时，发送一个事件。"
+        impact: "每次提交都会计入，包括被服务器拒绝的提交。要了解开始填写和成功提交的情况，请使用“表单完成情况”。"
+        usage: "在表单上将 data-insightflare-event 设为事件名称，并将 data-insightflare-event-trigger 设为 submit。请勿在事件属性中放入个人信息。"
+      outbound:
+        behavior: "访客点击指向其他网站的链接时，记录一个 #outbound_click 事件，包含链接的地址、域名和文字。"
+        impact: "地址中的查询参数和疑似个人信息会被去除。子域名也算作其他网站，除非你在“站内链接”中填写了它们。"
+        usage: "无需额外设置。"
+      vitals:
+        behavior: "按比例抽取访问，测量加载速度、响应速度和布局稳定性。"
+        impact: "访问量较小的网站，建议调高比例，结果会更稳定。部分浏览器不支持所有指标。"
+        usage: "选择测量比例即可，无需其他设置。"
+      debug:
+        behavior: "在控制台输出 SDK 的发送内容类型和服务器响应，需要手动开启。"
+        impact: "访客不会看到日志。调试完成后可以关闭。"
+        usage: "在浏览器控制台运行 insightflare.debug()。刷新页面后需要重新运行。"
+      deferred:
+        behavior: "等待同意期间，记录只保存在页面内存中。访客同意后发送，拒绝则删除。"
+        impact: "访客关闭页面后，暂存的记录会丢失。请确认你的隐私政策允许在同意前暂存数据。不要与“同意管理”同时开启，后者在同意前不会采集任何数据，也就没有可暂存的记录。"
+        usage: "在脚本加载前将 mode 设为 pending。访客选择后，同意时调用 setMode('active')，拒绝时调用 setMode('disabled')。之后的页面请直接按访客的选择设置 mode。"
+      queue:
+        behavior: "达到每批数量或最长等待时间后发送。服务器繁忙或连接中断时自动重试。"
+        impact: "适合事件较多的网站。数据会稍晚到达；如果在断网时关闭浏览器，未发送的记录可能丢失。"
+        usage: "默认设置适合大多数网站。调用 flush() 可立即发送等待中的记录。"
+    labels:
+      youtube: "YouTube"
+      vimeo: "Vimeo"
+      htmlMedia: "音视频播放"
+      siteSearch: "站内搜索"
+      internalLinks: "站内链接"
+      contactLinks: "联系方式点击"
+      shareTracking: "内容分享"
+      fileSelection: "文件选择"
+      fileDownloads: "文件下载"
+      cmp: "同意管理"
+      commerce: "购物行为"
+      customDom: "自定义 DOM 事件"
+      dataLayer: "数据层"
+      pwa: "PWA 安装与启动"
+      printTracking: "页面打印"
+      networkConnectivity: "网络连接"
+      engagement: "有效浏览时长"
+      webMcp: "WebMCP 工具调用（实验性）"
+      anchorNavigation: "页内跳转"
+      uiInteraction: "组件交互"
+      elementClick: "元素点击"
+      elementImpression: "元素曝光"
+      formInteraction: "表单完成情况"
+      formField: "表单字段"
+      clipboard: "内容复制"
+      notFound: "404 页面"
+      visitor: "访客识别"
+      hints: "设备与浏览器信息"
+      pageview: "页面访问"
+      spa: "单页应用"
+      lifecycle: "访问时长"
+      click: "点击事件"
+      form: "表单事件"
+      outbound: "外链点击"
+      vitals: "网页性能"
+      debug: "调试日志"
+      deferred: "同意前暂存"
+      queue: "批量发送"
   title: "项目设置"
-  subtitle: "管理项目信息、数据采集和公开分享。"
   sections:
+    nav: "设置分类"
     basic:
       title: "基本信息"
-      description: "管理项目信息与公开分享。"
-    tracking:
-      title: 跟踪设置
-      description: 配置跟踪器如何采集访问与性能数据。
+      description: "名称、公开分享和安装脚本。"
+    collection:
+      title: "采集与隐私"
+      description: "决定记录哪些访问，以及记录多少信息。"
+    rules:
+      title: "数据规则"
+      description: "排除不需要的访问，整理报表中的页面路径和事件名称。"
     blocking:
-      title: 屏蔽规则
-      description: 在事件写入存储前，按请求上下文过滤采集数据。
+      title: "屏蔽规则"
+      description: "符合规则的访问不会被记录。"
     protection:
-      title: 请求防护
-      description: 控制检测到的机器人以及托管或代理网络请求在进入分析数据前的处理方式。
+      title: "机器人流量"
+      description: "决定是否记录自动化程序的访问。"
+    reports:
+      title: "报表"
+      description: "设置报表的默认显示方式。"
+    insights:
+      title: "自动洞察"
+      description: "每天自动分析数据，找出不寻常的变化。"
     danger:
-      title: 危险区域
-      description: 包含破坏性操作和需要谨慎处理的设置。
+      title: "危险操作"
+      description: "转移或删除项目。"
+  revenueCurrency:
+    title: "收入币种"
+    description: "收入页默认将所有订单折算为此币种，仍可在页面上切换。只会向汇率服务请求币种代码，不会发送订单数据。"
+    none: "不折算"
+  unsaved:
+    message: "有未保存的修改。"
+    invalid: "有设置需要调整，修正后才能保存。"
+    discard: "撤销修改"
+    leaveTitle: "放弃未保存的修改？"
+    leaveDescription: "离开此页面后，未保存的修改会丢失。"
+    stay: "继续编辑"
+    leave: "放弃并离开"
   editTitle: "项目信息"
   editSubtitle: "修改项目名称、私有路径和域名。"
   nameLabel: "项目名称"
@@ -1878,8 +2923,6 @@ siteSettings:
   publicSlugPlaceholder: 例如 my-site
   publicSlugHint: 自定义 URL 路径标识。留空将自动生成。
   publicLinkLabel: 公开链接
-  publicLinkHint: 启用公开访问后，可通过此链接分享分析数据。
-  publicDisabledHint: 启用公开访问后将显示分享链接。
   copiedLink: 链接已复制
   trackingStrengthGroupTitle: 跟踪强度
   trackingStrengthDescription: 选择脚本对访客标识与统计精度的处理方式。
@@ -1894,12 +2937,19 @@ siteSettings:
   botProtectionEnabledHint: 开启后拦截高置信度机器人请求；关闭后这类请求仍会计入统计。
   hostingProxyBlockingEnabledLabel: 拦截托管/代理网络请求
   hostingProxyBlockingEnabledHint: 开启后拦截来自托管或代理网络的疑似机器人请求，默认关闭。
-  queryHashGroupTitle: 查询参数与 Hash 跟踪
-  queryHashGroupDescription: 控制 URL 查询参数、Hash 与 Do Not Track 的处理方式。
-  trackQueryParamsLabel: 开启查询参数跟踪
-  trackHashLabel: 开启 Hash 跟踪
-  blockingRulesSave: 保存屏蔽规则
-  blockingRulesSaving: 正在保存屏蔽规则...
+  queryHashGroupTitle: "网址记录方式"
+  queryHashGroupDescription: "选择记录页面网址时，是否保留查询参数和 Hash。"
+  queryRulesInert: "不记录查询参数时，查询参数屏蔽规则不会生效。请开启记录，或删除这些规则。"
+  queryHashPreviewOriginal: "访问的路径"
+  queryHashPreviewResult: "将记录为"
+  pageUrlHookLabel: "用代码改写页面网址"
+  pageUrlHookDescription: "在网站上添加 transformUrl 函数，即可在记录前修改页面网址，例如去掉其中的订单号。请先开启此项，再添加函数。"
+  pageUrlHookPolicy: "不能与路径、查询参数或来源屏蔽规则同时使用。"
+  pageUrlHookBlocked: "已设置路径、查询参数或来源屏蔽规则，此项暂不可用。如果页面仍在使用 transformUrl，请移除这些规则或该函数，否则访问不会被记录。"
+  beforeSendLabel: "允许用代码修改或过滤记录"
+  beforeSendDescription: "在网站上添加 beforeSend 函数，即可在发送前修改或丢弃记录。关闭后追踪脚本更小，但仍设置了 beforeSend 的页面不会再记录任何数据。"
+  trackQueryParamsLabel: "记录查询参数"
+  trackHashLabel: "记录 Hash"
   blockingRulesDialogs:
     testButton: 测试
     helpButton: 帮助
@@ -1923,7 +2973,6 @@ siteSettings:
     actionsDescription: 普通行表示屏蔽；在规则前加 - 表示允许。如果多行同时匹配，则最后一条匹配行决定结果。
     actionBlock: 匹配 {example} 时屏蔽
     actionAllow: 匹配 {example} 时允许
-    statusEmpty: 当前无任何针对 {field} 的屏蔽规则。
     statusValid: 当前规则有效。
     statusInvalid: 当前规则无效，请点击右侧“帮助”获取详细信息。
     errorInvalidRule: 无效规则。
@@ -2141,20 +3190,17 @@ siteSettings:
       testLabel: 地区代码
       testPlaceholder: US-CA
       testHint: 输入 metadata 中的 COUNTRY-REGION_CODE 值。
-  ignoreDoNotTrackLabel: 忽略浏览器 Do Not Track
+  respectPrivacySignalsLabel: "尊重浏览器隐私偏好"
+  respectPrivacySignalsDescription: "开启后，如果访客的浏览器发出“请勿跟踪”（DNT）或全球隐私控制（GPC）信号，就不记录该访客的任何数据。默认关闭。"
   autoTrackGroupTitle: 自动跟踪
   autoTrackGroupDescription: 控制自动事件捕获行为。
   autoTrackOutboundLinksLabel: 自动跟踪外链点击
-  autoTrackOutboundLinksHint: 开启后，点击指向外部域名的链接将自动上报 outbound_click 事件。
+  autoTrackOutboundLinksHint: 开启后，点击指向外部域名的链接将自动上报 #outbound_click 事件。
   performanceGroupTitle: 性能跟踪
   performanceGroupDescription: 通过采样率控制 Web 性能指标采集。
   performanceSampleRateLabel: 性能采样率（%）
   performanceSampleRateHint: 被采样的访问会在离开页面时记录 TTFB、FCP、LCP、CLS 和 INP。填 0 表示不采样，100 表示全量采集。
-  booleanOn: 开启
-  booleanOff: 关闭
   loadingSettings: 正在加载脚本设置...
-  saveTracking: 保存跟踪设置
-  savingTracking: 正在保存跟踪设置…
   save: 保存修改
   saving: 保存中...
   transferTitle: 转移到其他团队
@@ -2263,23 +3309,21 @@ notificationCenter:
   subtitle: 查看你的全部通知和报告。
   empty: 暂无通知。
   loading: 正在加载通知
-  markRead: 标记已读
   markAllRead: 全部标记为已读
   refresh: 刷新
-  attention: 重点
   loadFailed: 加载通知失败。
   markReadFailed: 标记通知为已读失败。
   markAllReadSuccess: 通知已全部标记为已读。
   markAllReadFailed: 全部标记为已读失败。
   ruleFilterActive: 正在查看此规则产生的通知。
   ruleFilterClear: 清除筛选
-  sections:
-    importantTitle: 重要通知
-    importantDescription: "{count} 条未读重点通知。"
-    importantEmpty: 当前没有重要通知。
-    reportsTitle: 报告
-    reportsDescription: 查看通知规则生成的定期报告。
-    reportsEmpty: 当前没有报告。
+  openProject: "打开项目"
+  viewInsights: "查看洞察"
+  manageRules: "管理规则"
+  fromRule: "规则：{rule}"
+  deliveryStatus: "{channel}：{status}"
+  deliveryStatusWithReason: "{channel}：{status}，{reason}"
+  emailFailed: "邮件发送失败"
   tabs:
     all: 全部
     unread: 未读
@@ -2296,6 +3340,7 @@ notificationCenter:
     threshold: 阈值
     change: 变化
     health: 健康
+    insight: "洞察"
     system: 系统
     test: 测试
   severities:
@@ -2303,13 +3348,6 @@ notificationCenter:
     success: 成功
     warning: 警告
     critical: 严重
-  deliveryStatuses:
-    created: 已创建
-    sending: 发送中
-    sent: 已发送
-    partial: 部分完成
-    failed: 失败
-    skipped: 已跳过
   channels:
     inApp: 站内通知
     email: 邮件
@@ -2326,9 +3364,6 @@ notificationCenter:
     provider_failed: 邮件服务商拒绝发送
     network_failed: 无法连接邮件服务商
     unknown: 未知原因
-  emailAttempts: "尝试次数：{count}"
-  emailRetryCount: "重试次数：{count}"
-  emailDuration: "{duration} 毫秒"
   typeFilterLabel: 类型
   severityFilterLabel: 严重程度
   allTypes: 全部类型
@@ -2342,7 +3377,7 @@ notificationCenter:
   milestonesUnreadLabel: 里程碑保持未读
   milestonesUnreadDescription: 将未读状态保留给里程碑消息。
   alertsUnreadLabel: 告警保持未读
-  alertsUnreadDescription: 阈值和健康告警保持未读。
+  alertsUnreadDescription: "阈值、变化、健康告警和洞察保持未读。"
   preferencesSaved: 通知偏好已保存。
   preferencesSaveFailed: 保存通知偏好失败。
   detailFields: {}
@@ -2358,7 +3393,7 @@ notificationEmail:
     sessions: 会话数
     visits: 次访问
     viewsUnit: 次浏览
-    direct: 直接访问
+    direct: 无引荐来源
     metric: 指标
     window: 时间窗口
     currentValue: 当前值
@@ -2374,11 +3409,35 @@ notificationEmail:
     footer: 这封邮件由 InsightFlare 通知系统发送。
     fallbackSubject: InsightFlare 通知
     trackingHint: 请检查统计脚本是否正常安装，或确认站点是否仍有流量。
+    rule: "规则"
+    open: "在 InsightFlare 中查看"
+    manageRule: "管理规则"
+    footerRule: "你收到这封邮件是因为规则“{rule}”。"
+    conditions: "条件"
+    met: "已满足"
+    notMet: "未满足"
     severity:
       info: 信息
       success: 成功
       warning: 警告
       critical: 严重
+  insight:
+    titleOne: "{site}：{title}"
+    titleSite: "{site} 有 {count} 条洞察"
+    titleSites: "{sites} 个网站共有 {count} 条洞察"
+    more: "还有 {count} 条，请在洞察页面查看。"
+  chart:
+    dashed: "虚线：{label}"
+    per:
+      hour: "每小时{metric}"
+      day: "每天{metric}"
+      week: "每周{metric}"
+      month: "每月{metric}"
+    perWindow: "{metric}，每根柱子对应规则的一个时间窗口"
+    total: "累计{metric}"
+    previousPeriod: "上一时段"
+    lastWeek: "上周同一时段"
+    usual: "往常水平"
   test:
     subject: InsightFlare 通知测试
     title: InsightFlare 通知测试
@@ -2388,6 +3447,18 @@ notificationEmail:
     subject: "{site} {periodLabel}访问报告"
     title: "{site} {periodLabel}访问报告"
     summary: "{date}：{visitors} 位访客，{views} 次浏览。"
+    summaryChange: "{date}：{visitors} 位访客（{change}），{views} 次浏览。"
+    compared: "变化幅度与{period}相比。"
+    overview: "AI 总结"
+    visitsNoun: "访问"
+    demoChange: "共有 {visitors} 位访客，与{period}相比变化 {change}。"
+    demoSource: "{source} 带来的访问最多，共 {visits} 次，占 {share}。"
+    before:
+      daily: "前一天"
+      weekly: "前一周"
+      monthly: "前一个月"
+      quarterly: "前一季度"
+      yearly: "前一年"
     periodLabels:
       daily: 每日
       weekly: 每周
@@ -2406,10 +3477,20 @@ notificationEmail:
       views: 浏览量
       visitors: 访客数
       sessions: 会话数
+      bounceRate: 跳出率
+      avgDuration: 平均访问时长
+      events: 事件数
     windows:
       last_1h: 过去 1 小时
       last_24h: 过去 24 小时
       yesterday: 昨天
+      last_hours: "过去 {hours} 小时"
+      last_days: "过去 {days} 天"
+      previous_week: 上周
+      previous_month: 上个月
+    namedEvent: "“{event}”事件数"
+    filtered: "{metric}（已筛选）"
+    percentagePoints: "{value} 个百分点"
   health:
     subject: "{site} 已超过 {hours} 小时没有收到访问数据"
     title: "{site} 已超过 {hours} 小时没有收到访问数据"
@@ -2418,6 +3499,7 @@ notificationEmail:
     subject: "{site} 流量变化提醒"
     title: "{site} 流量变化提醒"
     summary: "{window}的{metric}变化了 {change}。"
+    summaryLastWeek: "{window}的{metric}与上周同一时段相比变化了 {change}。"
 runtimeConfigError:
   title: 需要运行时配置
   eyebrow: 部署已暂停
@@ -2502,6 +3584,8 @@ errorPage:
   homeAction: 返回首页
   reportAction: 在 GitHub 反馈
   reportHint: 将打开一个已预填内容的 GitHub Issue，提交前请先检查信息。
+  defaultErrorName: 错误
+  defaultErrorMessage: 发生意外的应用程序错误
 actions:
   logout: 退出登录
   switchToEnglish: English
@@ -2665,11 +3749,83 @@ teamManagement:
     summaryWhenSingleCondition: "当满足此条件时，发送{type}通知："
     summaryConditionThreshold: "{window}{metric}{operator}{value}"
     summaryConditionChange: "{window}{metric}{mode}变化{operator}{value}"
+    conditionNamedEvent: "“{event}”事件数"
+    conditionFiltered: "{metric}（已筛选）"
+    conditionLastWeek: "{condition}（与上周同一时段相比）"
+    conditionSeconds: "{value} 秒"
+    conditionPercentagePoints: "{value} 个百分点"
+    conditionInvalid: 无法运行
+    conditionInvalidHint: 保存的条件已失效，请编辑规则进行修正。
+    valueWithUnit: "{label}（{unit}）"
+    eventLabel: "事件"
+    allEvents: "全部事件"
+    customWindow: "自定义"
+    windowHoursLabel: "小时数"
+    compareLabel: "对比"
+    comparePrevious: "上一周期"
+    compareLastWeek: "上周同一时段"
+    minSampleLabel: "最小数据量"
+    minSampleCountHint: "两个时段都低于此数值时不提醒。"
+    minSampleVisitsHint: "访问次数低于此数值时不提醒。"
+    filterLabel: "筛选"
+    filterCount: "{count} 个条件"
+    filterNone: "未筛选"
+    repeatLabel: "重复提醒"
+    cooldownAfterRecovery: "恢复后，距离上次提醒满这段时间才会再次提醒。"
+    valueUnits:
+      percent: "%"
+      percentagePoints: "百分点"
+      seconds: "秒"
+    repeatModes:
+      after_recovery: "提醒一次，恢复后再提醒"
+      cooldown: "冷却时间过后再次提醒"
+    recipientsWithoutAccess: "以下成员不能查看此项目，不会收到通知：{names}"
+    recipientsWithSomeAccess: "以下成员只会收到自己能查看的项目的通知：{names}"
+    insight:
+      allSites: "全部项目"
+      allSitesHint: "包括以后新增的项目。"
+      categories: "类别"
+      direction: "方向"
+      directions:
+        both: "全部"
+        up: "变好"
+        down: "变差"
+      importance: "重要程度"
+      importances:
+        all: "全部"
+        important: "仅重要"
+      moment: "通知时机"
+      moments:
+        live: "突增和中断，立即提醒"
+        new: "新出现"
+        bigger: "变化加大或主要原因改变"
+        recovered: "恢复到往常水平"
+      liveHint: "每 30 分钟检查一次，发现后立即发送，不受下方时间影响。需要 4 周的数据。"
+      send: "发送时间"
+      sendDaily: "每天固定时间"
+      sendSoon: "分析完成后尽快"
+      dailyHint: "所有新洞察合并为一条通知。如果分析尚未完成，最多等待 3 小时；没有新洞察时不发送。"
+      soonHint: "每 30 分钟检查一次，没有新洞察时不发送。"
+      lateHint: "以下项目的分析时间晚于发送时间，洞察会晚一天送达：{sites}"
+      offHint: "以下项目未开启自动洞察：{sites}"
+      turnOn: "开启"
+      turnOnFailed: "无法开启自动洞察。"
+    conditionErrors:
+      invalid_insight: "请至少选择一个类别和一个通知时机。"
+      invalid_event: "请重新选择事件。"
+      invalid_filter: "有筛选条件无效，请打开筛选检查。"
+      filter_full_history: "有筛选需要读取访客的全部历史。规则只能按时间窗口内发生的内容筛选。"
+      invalid_window: "时间窗口须为 1 到 744 之间的整数小时。"
+      invalid_value: "请为每个条件填写数值。"
+      invalid_min_sample: "最小数据量须为不小于 0 的整数。"
+      invalid_repeat: "冷却时间最长为 366 天。"
+      filter_interval_too_short: "带筛选的规则最多每小时检查一次，请选择更长的间隔。"
     summaryReportSchedule: "{period}：{schedule}"
     summaryMilestoneCondition: "{metric} 每达到 {step} 触发"
     summaryHealthCondition: "{hours} 小时无数据"
     defaultNames:
       report: "{site} 每日报告"
+      insight: "{site} 洞察"
       milestone: "{site} 流量里程碑"
       threshold: "{site} 访问阈值"
       change: "{site} 流量变化"
@@ -2703,6 +3859,7 @@ teamManagement:
       noHtmlPreview: 当前预览没有 HTML 内容。
     ruleTypes:
       report: 报告
+      insight: "洞察"
       milestone: 里程碑
       threshold: 阈值
       change: 变化
@@ -2710,6 +3867,7 @@ teamManagement:
       test: 测试
     ruleTypeDescriptions:
       report: "定期发送项目概览"
+      insight: "出现与往常明显不同的变化时通知"
       milestone: 指标达到阶段值时通知
       threshold: 指标高于或低于阈值时通知
       change: 指标相对上个周期变化时通知
@@ -2763,10 +3921,17 @@ teamManagement:
       views: 浏览量
       visitors: 访客
       sessions: 会话
+      bounceRate: 跳出率
+      avgDuration: 平均访问时长
+      events: 事件数
     windows:
       last_1h: 最近 1 小时
       last_24h: 最近 24 小时
       yesterday: 昨天
+      last_hours: "最近 {hours} 小时"
+      last_days: "最近 {days} 天"
+      previous_week: 上周
+      previous_month: 上个月
     emailPreviewPage:
       title: 通知邮件预览
       subtitle: 不创建消息、不调用 Resend，直接渲染通知邮件。
@@ -2799,6 +3964,8 @@ teamManagement:
   apiKeys:
     title: API 密钥
     subtitle: 管理当前团队用于接口访问的密钥。
+    mcpHint: "这些密钥可用于 REST API 和 MCP。连接 MCP 需要分析读取权限，且只能读取；如需通过 MCP 编辑，请使用 OAuth 连接。"
+    mcpLink: "连接 MCP"
     empty: 当前团队还没有 API 密钥。
     create: 创建密钥
     creating: 创建中...
@@ -2807,7 +3974,7 @@ teamManagement:
     nameLabel: 密钥名称
     namePlaceholder: 生产同步任务
     scopesTitle: 权限
-    scopesDescription: API 密钥永远不能管理成员、用户、所有权或其他密钥。
+    scopesDescription: API 密钥永远不能管理成员、用户、所有权或其他密钥。写入权限仅对 REST API 生效。
     siteScopeTitle: "项目范围"
     siteScopeDescription: "不选择项目表示当前团队所有现有和未来项目。"
     allSites: "全部项目"
@@ -2985,6 +4152,7 @@ managementPages:
     unknown: 未知
     oneClickUpdate: 一键更新
     oneClickUpdateHint: 通过 InsightFlare Deploy 更新至最新官方构建
+    unknownError: 未知错误
   scheduledTasks:
     subtitle: 查看和管理系统定时任务。
     empty: 暂无定时任务。
@@ -3014,6 +4182,24 @@ managementPages:
     defaultExecutionTime: 默认
     taskStateSaved: 任务状态已更新。
     taskStateSaveFailed: 更新任务状态失败。
+    actions: "操作"
+    runNow: "立即运行"
+    stopRun: "停止本次运行"
+    runStarted: "任务已开始运行。"
+    stopRequested: "任务会在处理完当前批次后停止。"
+    actionFailed: "操作失败。"
+    disable: "停用"
+    disableTitle: "停用此任务？"
+    disableWarnings:
+      visit_hourly_rollup: "新的小时数据将不再汇总，仪表盘需要读取更多原始数据，访问量增长后会变慢。"
+      event_hourly_rollup: "新的小时数据将不再汇总，事件报告需要读取更多原始数据，新的事件字段也不会收录。"
+      site_insights: "将不再发现新的洞察，已请求的分析会等到任务重新启用后再进行。"
+      database_maintenance: "过期的日志、通知和 AI 用量将不再删除，数据库会持续增大。"
+      notification_tick: "通知规则将不再检查，也不会发送报告或提醒。"
+    triggers:
+      cron: "定时"
+      manual: "手动"
+      retry: "重试"
     lastStatus: 最近状态
     runs30d: 30 天运行
     successRate30d: 30 天成功率
@@ -3054,6 +4240,10 @@ managementPages:
       background_upgrade:
         name: "后台升级"
         description: "完成待处理的数据库升级，并安全清理废弃的数据库结构。"
+        schedule: "每 30 分钟"
+      site_insights:
+        name: "自动洞察"
+        description: "每天在各站点设定的时间分析一次数据，记录不寻常的变化。"
         schedule: "每 30 分钟"
       event_hourly_rollup:
         name: "每小时事件聚合"
@@ -3303,7 +4493,94 @@ requestObservation:
     eventAt: 事件时间
     receivedAt: 接收时间
     continent: 大洲
+aiCharts:
+  action: "解读图表"
+  loading: "正在解读图表…"
+  retry: "重试"
+  sourceData: "依据的数据"
+  time: "时间"
+  previousPeriod: "对比时段"
+  unnamed: "（无名称）"
+  notice: "由 AI 根据图表中的数据生成，可能有错误，请对照依据的数据核实。"
+  demoNotice: "这是演示用的预设回答，没有调用 AI 模型。"
+  errors:
+    disabled: "AI 功能已关闭。"
+    daily_limit: "今天剩余的 AI 用量不足以解读这张图表，UTC 0 点重置。如果经常出现，可由管理员调高上限。"
+    user_limit: "你今天剩余的 AI 用量不足以解读这张图表，UTC 0 点重置。如果经常出现，请联系管理员调高上限。"
+    provider_exhausted: "Cloudflare 账户今天的免费 AI 额度已用完，UTC 0 点重置。"
+    timeout: "AI 模型响应超时。"
+    failed: "未能解读这张图表。"
+    unreliable: "回答中有数据里不存在的数字，已丢弃。"
+  demo:
+    first: "{name} 排在第一，{metric}为 {value}。"
+    second: "{name} 排在其后，{metric}为 {value}。"
+    peak: "{name}在 {time} 达到最高，为 {value}。"
+aiReports:
+  label: "在开头加上 AI 总结"
+  hint: "用两三句话说明主要变化和主要来源。报告里没有的数字不会出现在总结中；无法生成总结时，报告照常发送。"
+  unavailable: "AI 功能目前不可用，报告会不带总结发送。"
+aiRules:
+  label: "用一句话描述"
+  example: "搜索引擎来的访客比上周同期少了 30% 时提醒我"
+  action: "填写表单"
+  pending: "正在理解…"
+  hint: "AI 会根据这句话填写下面的表单，点击保存后规则才会生效。"
+  filled: "已填好下面的表单，请检查后保存。"
+  numberMissing: "这句话没有给出全部数值，请填写表单中的空白处。"
+  siteNotNamed: "没有识别出项目，请确认当前选择的项目。"
+  notCovered: "规则可能没有包含：{list}"
+  unseen: "最近的数据中没有出现过：{names}，请确认名称是否正确。"
+  notARule: "这句话无法变成通知规则，表单没有改动。"
+  demoNotice: "这是针对示例的预设回答，没有调用 AI 模型。"
+  unsupported:
+    funnel: "通知规则不支持转化率和漏斗，表单没有改动。"
+    revenue: "通知规则不支持收入，表单没有改动。"
+    steps: "通知规则无法判断单个访客的先后步骤，表单没有改动。"
+  cautions:
+    delivery: "通知只会发送到通知中心和邮箱。"
+    visitorKind: "规则统计的是全部访客，无法区分新访客和回访访客。"
+    reportDate: "请确认报告的发送日期。"
+  errors:
+    disabled: "AI 功能已关闭。"
+    daily_limit: "今天剩余的 AI 用量不足，UTC 0 点重置。管理员可以调高上限。"
+    user_limit: "你今天剩余的 AI 用量不足，UTC 0 点重置。管理员可以调高上限。"
+    provider_exhausted: "Cloudflare 账户今天的免费 AI 额度已用完，UTC 0 点重置。"
+    timeout: "AI 模型响应超时。"
+    failed: "未能理解这句话。请重试，或自己填写表单。"
+    unreliable: "AI 模型没有给出可用的结果，请换一种说法。"
 systemSettings:
+  ai:
+    title: "AI 功能"
+    description: "使用 Cloudflare Workers AI 解读图表、填写通知规则、总结报告。"
+    enabled: "启用 AI 功能"
+    enabledHint: "数据只会发送给你自己的 Cloudflare 账户中的 Workers AI。解读图表时，发送图表中显示的数据；填写通知规则时，发送输入的那句话、团队的项目名称，以及最近数据中的页面、来源、城市、事件等名称；总结报告时，发送报告中的合计数字，以及热门页面和来源。"
+    bindingMissing: "当前部署缺少 AI 功能所需的绑定（AI 或 AI_LEDGER_DO）。请用部署工具升级 InsightFlare 以添加绑定。"
+    dailyLimit: "每日上限（神经元）"
+    userDailyLimit: "每人每日上限（神经元）"
+    model: "模型"
+    modelHint: "默认使用 Gemma 4。也可以选择 gpt-oss，用量约为 3 倍。"
+    cost: "Cloudflare 每天免费提供 10,000 神经元，由整个账户共用，UTC 0 点重置。账户中的其他项目也会占用这份额度。"
+    costHigh: "已高于默认的 8,000。Cloudflare 每天免费提供 10,000 神经元，由整个账户共用。超出后，免费版会报错，付费版按每 1,000 神经元 0.011 美元收费。"
+    modelUnavailable: "Cloudflare 的模型目录中已没有这个模型，请求会改用下一个可用模型。"
+    saved: "AI 设置已保存。"
+    saveFailed: "保存 AI 设置失败。"
+    loadFailed: "读取 AI 设置失败。"
+    trendTitle: "用量趋势"
+    trendTotal: "最近 {days} 天共 {used} 神经元"
+    usageTitle: "今日用量"
+    usageTotal: "{used} / {limit} 神经元"
+    usageEmpty: "今天还没有使用 AI。"
+    usageFailed: "读取今日用量失败。"
+    providerExhausted: "Cloudflare 提示账户的 AI 额度已用完，UTC 0 点前不再发送请求。"
+    user: "用户"
+    feature: "功能"
+    requests: "请求数"
+    neurons: "神经元"
+    features:
+      chart_explanation: "图表解读"
+      rule_description: "用一句话填写通知规则"
+      report_summary: "报告总结"
+    background: "定时任务"
   automaticIssueFeedback:
     title: "自动问题反馈"
     description: "自动反馈匿名化的实例性能与错误诊断信息，帮助我们改进 InsightFlare"
@@ -3321,7 +4598,7 @@ systemSettings:
   subtitle: 管理当前 InsightFlare 实例的全站配置。
   guide: 教程
   analyticsEngineTitle: 分析引擎
-  analyticsEngineDescription: 配置用于读取请求观测以及未来流量和事件分析数据的 Cloudflare 凭据。
+  analyticsEngineDescription: 配置用于读取请求观测、系统性能以及未来流量和事件分析数据的 Cloudflare 凭据。
   analyticsEngineAccountIdLabel: Cloudflare Account ID
   analyticsEngineApiTokenLabel: Cloudflare API Token
   analyticsEngineApiTokenPlaceholder: 查看教程以获取 Cloudflare API Token
@@ -3343,8 +4620,7 @@ systemSettings:
   analyticsEngineGuideDescription: 分析引擎需要 Cloudflare 账号信息和一个可读取 Analytics Engine 的 API Token。
   analyticsEngineGuideSteps:
     - 打开 Cloudflare Dashboard，进入目标账号并复制 Account ID。
-    - 在 Workers & Pages 中启用 Analytics Engine；Request、Traffic 和 Event
-      三个数据集会随部署自动创建并绑定。
+    - 在 Workers & Pages 中启用 Analytics Engine；Request、Traffic、Event 和 Invocation Metrics（调用指标）四个数据集会随部署自动创建并绑定。
     - 前往 My Profile → API Tokens，创建 Custom token。
     - 为 Token 添加 Account Analytics 读取权限，并限制到当前账号。
     - 保存后复制 Token，回到这里填写 Account ID 和 API Token。
@@ -3359,11 +4635,13 @@ systemSettings:
     - 回到这里填写发件人名称、发件邮箱、Reply-To 和 Resend API Key。
     - 保存后使用测试收件人发送一封测试邮件，确认投递链路正常。
   retentionTitle: 运行数据保留期
-  retentionDescription: 配置任务运行记录、任务日志和通知消息的保留时间。修改只影响新建记录。
+  retentionDescription: "配置任务运行记录、任务日志、通知消息、AI 用量和洞察的保留时间。修改只影响新建记录，但 AI 用量和洞察除外：超出天数的会在下一次每日维护时删除。进行中的洞察不会删除，其他洞察因分析需要至少保留 100 天。"
   scheduledTaskLogsDaysLabel: 计划任务运行记录和日志（天）
   notificationTestDaysLabel: 测试通知（天）
   notificationAttentionDaysLabel: 警告和严重通知（天）
   notificationDefaultDaysLabel: 其他通知（天）
+  aiUsageDaysLabel: "AI 用量（天）"
+  insightDaysLabel: "洞察（天）"
   retentionRangeHint: 请输入 1 到 3650 之间的整数天数。
   retentionSave: "保存配置"
   retentionSaving: 保存中...
@@ -3408,6 +4686,7 @@ systemSettings:
   fromEmailLabel: 发件人邮箱
   replyToLabel: Reply-To 邮箱
   replyToPlaceholder: 可选，默认使用发件人邮箱
+  baseUrlInUse: "邮件中的链接使用 {url}"
   resendApiKeyLabel: Resend API Key
   resendApiKeyPlaceholder: 查看教程以获取 Resend API Key
   testRecipientLabel: 测试收件人
@@ -3693,6 +4972,7 @@ workspace:
   totalsHint: "对比所有可访问项目的上一周期数据"
   summary: "{teams} 个团队 · {sites} 个项目"
   recentSites: 继续工作
+  insights: "近期变化"
   attention: 待处理
   noAttention: 没有需要处理的通知
   viewAllNotifications: 全部通知
@@ -3708,6 +4988,7 @@ workspace:
   changesHint: "横轴为访客规模，纵轴为较上一周期的变化，超过 ±{percent}% 的项目会被标出。"
   noChanges: "与上一周期相比，各项目访客没有明显变化"
   partial: "部分团队的数据暂时无法加载：{teams}"
+  demoInsecure: "演示在浏览器内运行，需要安全连接。请通过 HTTPS 或 localhost 打开；用 HTTP 局域网地址打开时数据无法加载。"
   limited: "只显示前 {count} 个团队的数据"
   backToWorkspace: 返回个人工作台
   personal: 个人
@@ -3744,11 +5025,14 @@ customDashboards:
     filterUnsupported: "团队来源不支持筛选条件"
     error: 数据暂时无法加载
     unavailable: 来源不可用或无权访问
+    overLimit: "数据量超出上限，请缩小时间范围"
     unsupported: 暂不支持此数据
     noData: 暂无数据
     expand: 放大查看
     activeHours: 活跃时段
     currentPeriod: 本期
+    newInPeriod: 新
+    rangeReversed: "每一行的下限都高于上限"
   definitions:
     traffic.visitors: 访客
     traffic.views: 浏览量
@@ -3761,11 +5045,14 @@ customDashboards:
     event.types: "事件类型数"
     event.sessions: "触发事件的会话"
     event.visitors: "触发事件的访客"
-    event.avg-per-session: "每次会话事件数"
+    event.avg-per-session: "每个事件会话的事件数"
     goal.conversion-rate: "目标转化率"
     goal.converted: "目标转化数"
     goal.total: "目标基数"
     funnel.steps: "漏斗步骤"
+    funnel.step-count: "到达数"
+    funnel.step-conversion: "步骤转化率"
+    retention.cohort-rate: "留存率"
     performance.lcp: "LCP 最大内容绘制"
     performance.fcp: "FCP 首次内容绘制"
     performance.ttfb: "TTFB 首字节时间"
@@ -3801,6 +5088,9 @@ customDashboards:
     event.name: "事件名称"
     event.key: "事件标识"
     event.source: "事件来源"
+    funnel-step: "步骤"
+    cohort-start: "群组日期"
+    cohort-age: "期数"
   visualizations:
     metric: "数值指标"
     metric-list: "指标组"
@@ -3848,6 +5138,7 @@ customDashboards:
     moveEarlier: "前移"
     moveLater: "后移"
     duplicate: "复制卡片"
+    copyTo: "复制到其他仪表盘"
     remove: "删除卡片"
   editor:
     multipleSites: "多个站点…"
@@ -3918,7 +5209,6 @@ customDashboards:
     filterDslPlaceholder: '例如 geo.country eq "cn"'
     filterInvalid: "筛选表达式无效"
     sectionBasics: "基本信息"
-    sectionSources: "数据来源"
     filterAdd: "添加筛选"
     filterEdit: "编辑筛选（{count}）"
     filterClear: "清除筛选"
@@ -3970,24 +5260,63 @@ customDashboards:
     web-vitals: "性能体验"
     site-comparison: "站点对比"
     team-overview: "团队总览"
+    geography: "地域与市场"
+    today: "今日"
+    trends: "长期趋势"
+    events: "事件分析"
   templateDescriptions:
     blank: "从零开始添加卡片"
-    traffic-overview: "核心指标、访客趋势、热门页面与来源、设备、地图与访问时段"
-    content: "浏览与停留、页面明细表、入口页、退出页、标题与来源"
-    acquisition: "渠道构成、来源域名、着陆页、访客趋势与地区分布"
-    audience: "设备与浏览器、操作系统、屏幕、语言、地区与活跃时段"
-    engagement: "事件与参与率、热门事件、留存队列与实时在线"
-    web-vitals: "LCP、INP、CLS、FCP、TTFB 的 p75 数值与趋势"
-    site-comparison: "两个站点的访客、浏览、跳出率与设备、渠道、地区对比"
-    team-overview: "团队所有站点的合计趋势、核心指标与各站点占比"
+    traffic-overview: "对比最近七天与此前七天的流量，找出热门页面和主要来源"
+    today: "跟踪当前在线人数、逐时流量、来源链接和今日事件"
+    trends: "从 90 天日历、移动平均和活跃时段中识别周期与波动"
+    content: "结合入口、退出页面和阅读时长，判断哪些内容留住了读者"
+    acquisition: "对照来源质量与渠道趋势，追溯引荐链接、推广活动和着陆页"
+    audience: "查看设备与浏览器组合、操作系统、屏幕尺寸和访客语言"
+    engagement: "通过回访留存、访问频次、会话深度与时长分析阅读习惯"
+    events: "对照事件次数、参与率和网站流量，找出最常触发的事件"
+    web-vitals: "检查三项核心指标、加载耗时分布和移动端体验"
+    geography: "从地图下钻到国家、地区与城市，查看语言、时区和网络组织"
+    site-comparison: "比较两个站点的增长速度、流量差距、设备与渠道分布"
+    team-overview: "汇总团队或所选站点的流量，查看各站贡献和趋势"
   templateCardTitles:
+    hourlyVisitors: "逐时访客"
+    weeklyPages: "热门页面每周浏览量"
+    rollingViews: "浏览量与 7 日移动平均"
+    sourceBubble: "来源质量 · 气泡大小表示浏览量"
+    sourceViews: "各来源浏览量"
+    eventRanking: "事件排行（含业务事件）"
+    siteVisitors: "全站访客"
+    siteSessions: "全站会话"
+    siteChannels: "全站来源渠道"
+    sitePages: "全站热门页面"
+    siteDevices: "全站访客设备"
+    lcpP75: "LCP (p75)"
+    inpP75: "INP (p75)"
+    clsP75: "CLS (p75)"
+    lcpRange: "LCP 分位走势"
+    regionViews: "各国与地区浏览量"
+    viewsIndex: "浏览量指数（首日 = 100）"
+    viewsGap: "浏览量差（主站 − 对比站）"
+    deviceVisitors: "各设备访客对比"
+    viewsShare: "各站浏览量占比"
+    siteViews: "各站浏览量趋势"
+    signupRate: "注册转化率"
+    purchaseRate: "购买转化率"
+    purchaseTarget: "购买转化率与目标"
+    checkoutWindow: "结账漏斗 · 7 天内完成购买的访客"
+    ctaClicks: "行动按钮点击"
+    demoRequests: "演示申请"
+    activeWeek: "近 7 天活跃时段"
     viewsPerVisitor: "人均浏览量"
     mobileShare: "移动端访客占比"
     eventParticipation: "事件参与率"
+    mobileLcp: "移动端 LCP (p75)"
+    mobileInp: "移动端 INP (p75)"
+    mobileCls: "移动端 CLS (p75)"
   sourceSlots:
     primary: "站点"
     secondary: "对比站点"
-    team: "团队"
+    team: "团队或站点"
   deleteDialog:
     title: "删除仪表盘？"
     description: "删除后无法恢复。"
@@ -4007,11 +5336,1128 @@ customDashboards:
     incomplete: "有卡片尚未配置完成。"
   unsavedChanges: "有未保存的修改，确定要离开吗？"
   copySuffix: "{name}（副本）"
+  addCard:
+    open: "打开"
+    title: "将卡片添加到仪表盘"
+    description: "仪表盘会得到一份独立的副本，之后修改其中一张不会影响另一张。"
+    context: "除卡片自行设定的部分外，副本会使用所在仪表盘的时间范围、筛选和对比。"
+    newDashboard: "新建个人仪表盘"
+    outOfTeam: "此卡片读取了该团队以外的站点。"
+    full: "该仪表盘已无法容纳更多卡片。"
+    conflict: "该仪表盘刚刚被修改，请重试。"
+    confirm: "添加卡片"
+    added: "卡片已添加到“{name}”"
+  presets:
+    open: "从预设开始"
+    openHint: "选一张现成的卡片，之后可以随意修改。"
+    title: "卡片预设"
+    description: "选择你想了解的问题。这里显示的都是示例数据。"
+    search: "搜索预设"
+    count: "{count} 个预设"
+    noResults: "没有匹配的预设。"
+    clearSearch: "清除搜索"
+    featured: "常用"
+    all: "全部"
+    back: "返回预设列表"
+    use: "使用预设"
+    sample: "当前为示例数据。使用预设后会显示你自己的数据。"
+    noSettings: "这个预设无需设置。"
+    missing: "请先完成所有设置。"
+    invalidValue: "有些设置无效。"
+    invalidCard: "这些设置无法组成有效的卡片。"
+    sameSource: "请选择两个不同的站点。"
+    emptyEvents: "该站点最近 30 天没有事件。"
+    emptyProperties: "该事件没有这种类型的属性。"
+    emptyGoals: "该站点还没有目标。"
+    emptyFunnels: "该站点还没有漏斗。"
+    loadFailed: "列表加载失败。"
+    retry: "重试"
+    select: "请选择"
+    replaceTitle: "替换这张卡片？"
+    replaceDescription: "预设会替换卡片的数据、计算步骤和图表，之后可以撤销。"
+    replaceConfirm: "替换"
+    categories:
+      overview: "概览"
+      acquisition: "获客"
+      content: "内容"
+      audience: "受众"
+      events: "事件与转化"
+      performance: "性能"
+      sites: "多站点"
+      advanced: "进阶计算"
+    params:
+      source: "数据来源"
+      baseline: "对比站点"
+      metric: "指标"
+      dimension: "分组"
+      interval: "时间粒度"
+      statistic: "统计量"
+      event: "事件"
+      property: "属性"
+      secondProperty: "第二个属性"
+      goal: "目标"
+      funnel: "漏斗"
+      target: "目标值"
+      max: "显示的最大值"
+      secondMax: "第二个属性显示的最大值"
+    titles:
+      traffic-kpi: "关键指标"
+      traffic-summary: "流量速览"
+      traffic-trend: "流量趋势"
+      daily-traffic: "每日流量"
+      views-and-visitors: "浏览量与访客"
+      previous-period: "本期对比上期"
+      active-hours: "活跃时段"
+      activity-calendar: "活动日历"
+      traffic-goal: "目标进度"
+      cumulative-traffic: "累计浏览量"
+      channel-share: "渠道构成"
+      top-sources: "主要来源"
+      campaigns: "推广活动"
+      source-trend: "来源变化"
+      source-quality: "来源质量"
+      source-ranking: "来源排名"
+      campaign-breakdown: "推广拆解"
+      top-pages: "热门页面"
+      entry-exit-pages: "入口与退出页面"
+      page-concentration: "页面集中度"
+      page-trend: "页面变化"
+      page-quality: "触达与阅读时长"
+      typical-read-time: "典型与平均时长"
+      read-time-range: "阅读时长区间"
+      read-time-distribution: "阅读时长分布"
+      read-time-share: "时长累计占比"
+      world-map: "世界地图"
+      top-places: "主要地区"
+      device-share: "设备构成"
+      top-technology: "浏览器与系统"
+      browser-share: "浏览器占比"
+      language-profile: "受众轮廓"
+      device-mix: "百格设备占比"
+      browsers-by-device: "各设备的浏览器"
+      places-breakdown: "国家与地区拆解"
+      technology-breakdown: "设备与浏览器拆解"
+      country-by-device: "国家与设备交叉表"
+      returning-visitors: "回访留存"
+      visit-frequency: "访问频次"
+      session-depth: "会话深度"
+      session-length-by-device: "各设备的会话时长"
+      event-kpi: "事件指标"
+      top-events: "热门事件"
+      events-over-time: "事件趋势"
+      event-trend: "单个事件趋势"
+      event-participation: "事件参与率"
+      property-values: "属性取值"
+      property-statistics: "属性统计"
+      property-distribution: "属性分布"
+      property-by-device: "各设备的属性对比"
+      property-pair: "属性关联"
+      conversion-funnel: "转化漏斗"
+      goal-rate: "目标转化率"
+      goal-target: "目标达成对照"
+      vital-kpi: "性能指标"
+      vital-gauge: "性能评级"
+      vital-trend: "性能趋势"
+      vital-range: "性能区间"
+      online-now: "实时在线"
+      site-ranking: "站点排名"
+      site-scoreboard: "站点记分板"
+      site-share: "站点占比"
+      site-trend: "站点变化"
+      site-comparison: "双站趋势对比"
+      site-comparison-bars: "双站分类对比"
+      site-differences: "双站差异"
+      site-by-device: "各站受众构成"
+      site-read-time: "各站阅读时长"
+      traffic-gap: "双站差值"
+      daily-change: "每日增减"
+      moving-average: "移动平均"
+      growth-index: "增长指数"
+      weighted-read-time: "每周阅读时长"
+      note: "文字说明"
+    descriptions:
+      traffic-kpi: "一个流量指标，附带自身走势"
+      traffic-summary: "一张卡片看浏览量、访客、会话和跳出率"
+      traffic-trend: "指标在所选时间内的变化"
+      daily-traffic: "用柱形逐日对比流量"
+      views-and-visitors: "两者的走势放在一起，看出人均阅读量"
+      previous-period: "走势图始终带上一周期作参照"
+      active-hours: "按星期和小时看访问集中在何时"
+      activity-calendar: "每天一格，一眼看出繁忙的几周"
+      traffic-goal: "指标距离你设定的数值还有多远"
+      cumulative-traffic: "浏览量逐日累加的结果"
+      channel-share: "搜索、社交、直接访问等渠道各占多少"
+      top-sources: "带来访客最多的网站和链接"
+      campaigns: "按 UTM 活动、来源或媒介统计访客"
+      source-trend: "哪些来源在增长，哪些在减少"
+      source-quality: "访客数对照跳出率，气泡大小为浏览量"
+      source-ranking: "来源名次随时间的升降"
+      campaign-breakdown: "先看媒介，再看各媒介下的来源"
+      top-pages: "按路径、标题或主机名看阅读最多的页面"
+      entry-exit-pages: "访问从哪里开始，或在哪里结束"
+      page-concentration: "少数页面贡献了多大比例的浏览量"
+      page-trend: "阅读最多的页面如何随时间变化"
+      page-quality: "按浏览量和单次阅读时长给页面定位"
+      typical-read-time: "看出哪些页面的平均值被少数长时间阅读拉高"
+      read-time-range: "中间一半阅读时长随时间的变化"
+      read-time-distribution: "短时阅读和长时阅读各有多少"
+      read-time-share: "多大比例的浏览在给定时间内结束"
+      world-map: "访客分布在哪些国家/地区"
+      top-places: "国家/地区、省/州、城市、时区和网络"
+      device-share: "桌面端、移动端和平板各占多少"
+      top-technology: "浏览器、操作系统、屏幕和语言"
+      browser-share: "用小饼图看浏览器分布"
+      language-profile: "把一项构成画成轮廓，便于一眼比较"
+      device-mix: "每一百次浏览中，各设备占几次"
+      browsers-by-device: "每种设备上都在用哪些浏览器"
+      places-breakdown: "省/州嵌套在所属国家/地区内"
+      technology-breakdown: "先看设备，再看下层的浏览器"
+      country-by-device: "国家/地区与设备的交叉统计"
+      returning-visitors: "每批访客之后还有多少人回来"
+      visit-frequency: "来过一次、两次或更多次的访客各有多少"
+      session-depth: "一次会话会看多少个页面"
+      session-length-by-device: "不同设备上的会话持续多久"
+      event-kpi: "事件次数，或触发事件的访客和会话"
+      top-events: "触发最多的事件"
+      events-over-time: "用柱形看每个时段的事件总数"
+      event-trend: "某个事件发生的频率"
+      event-participation: "触发过事件的访客占比"
+      property-values: "某个事件属性最常见的取值"
+      property-statistics: "数值属性的合计、平均、中位数和 p90"
+      property-distribution: "数值属性的分布情况"
+      property-by-device: "在不同设备之间比较数值属性"
+      property-pair: "两个数值属性如何相互关联"
+      conversion-funnel: "人们在漏斗的哪一步流失"
+      goal-rate: "目标达成的比例及其走势"
+      goal-target: "把目标转化率与期望值放在一起"
+      vital-kpi: "一项加载或响应指标，附带走势"
+      vital-gauge: "判断指标处于良好、一般还是较差"
+      vital-trend: "页面是否在变快"
+      vital-range: "从典型到最慢的加载，随时间变化"
+      online-now: "此刻正在站点上的访客"
+      site-ranking: "按流量排列各个站点"
+      site-scoreboard: "并排查看每个站点的主要指标"
+      site-share: "每个站点贡献了多少浏览量"
+      site-trend: "各站点流量随时间的叠加变化"
+      site-comparison: "两个站点的同一指标放在同一刻度上"
+      site-comparison-bars: "两个站点的同一项构成并排比较"
+      site-differences: "哪些类别在另一个站点上更高"
+      site-by-device: "每个站点的设备、浏览器或国家/地区"
+      site-read-time: "每个站点中间一半的阅读时长"
+      traffic-gap: "何时哪个站点领先，领先多少"
+      daily-change: "每天比前一天多了或少了多少"
+      moving-average: "按期等权计算的 7 期观测值移动平均"
+      growth-index: "两个站点从同一起点 100 开始比较"
+      weighted-read-time: "按浏览次数加权的每周平均值"
+      note: "给其他卡片加标题或说明"
   copyDialog:
     description: "批量替换相同的数据来源，原仪表盘保持不变。"
     invalidSource: "站点集合不能包含重复站点。"
     resources: "请重新选择新来源中的目标和漏斗。"
     incompatibleResource: "此资源需要一个兼容的单站点来源。"
+  canvas:
+    charts:
+      metric: "指标"
+      metric-list: "指标列表"
+      gauge: "仪表图"
+      bullet: "子弹图"
+      progress: "进度"
+      line: "折线图"
+      area: "面积图"
+      time-bar: "时序柱状图"
+      combo: "组合图"
+      range-band: "区间带"
+      bump: "排名趋势"
+      category-bar: "分类柱状图"
+      dumbbell: "哑铃图"
+      lollipop: "棒棒糖图"
+      diverging-bar: "发散条形图"
+      range-bar: "区间柱"
+      waterfall: "瀑布图"
+      pareto: "帕累托图"
+      radar: "雷达图"
+      pie: "饼图"
+      donut: "环形图"
+      ratio-bar: "比例条"
+      waffle: "华夫图"
+      treemap: "矩形树图"
+      sunburst: "旭日图"
+      icicle: "冰柱图"
+      mosaic: "马赛克图"
+      histogram: "直方图"
+      box-plot: "箱线图"
+      cdf: "累积分布"
+      density: "密度"
+      histogram-2d: "二维直方图"
+      scatter: "散点图"
+      bubble: "气泡图"
+      heatmap: "热力图"
+      bubble-matrix: "气泡矩阵"
+      calendar-heatmap: "日历热力图"
+      geo-map: "地图"
+      funnel: "漏斗"
+      retention: "留存"
+      table: "表格"
+      pivot-table: "透视表"
+      text: "文本"
+      step: "阶梯图"
+      streamgraph: "流图"
+      slope: "斜率图"
+      violin: "小提琴图"
+    groups:
+      metric: "指标卡"
+      metric-list: "指标列表"
+      target-indicator: "目标指示"
+      time-series: "时间序列"
+      range-band: "区间带"
+      bump: "排名趋势"
+      category-comparison: "分类比较"
+      paired-comparison: "配对比较"
+      range-bar: "区间柱"
+      waterfall: "瀑布图"
+      pareto: "帕累托图"
+      radar: "雷达图"
+      part-to-whole: "整体占比"
+      hierarchical-composition: "层级组成"
+      mosaic: "马赛克图"
+      histogram: "直方图"
+      box-plot: "箱线图"
+      density: "密度分布"
+      cdf: "累积分布"
+      histogram-2d: "二维直方图"
+      xy: "散点与气泡"
+      matrix: "矩阵"
+      calendar: "日历"
+      geographic: "地理"
+      funnel: "漏斗"
+      retention: "留存"
+      table: "表格"
+      pivot-table: "透视表"
+      text: "文本"
+    categories:
+      metric: "指标"
+      trend: "趋势"
+      comparison: "比较"
+      composition: "组成"
+      distribution: "分布"
+      multivariate: "多维"
+      business: "业务"
+      content: "内容"
+    editor:
+      applyRange: "应用范围"
+      referenceBudgetNote: "已达到查询上限，对照数据不完整；仍显示当前时段的数据。"
+      recommended: "建议"
+      comparison: "对比"
+      queryRange: "查询范围"
+      legend: "图例"
+      labels: "标签"
+      orientation: "方向"
+      stack: "堆叠"
+      interpolation: "线形"
+      densityLayout: "形态"
+      projection: "投影"
+      pairLayout: "形态"
+      target: "目标"
+      minimum: "最小值"
+      maximum: "最大值"
+      layers: "图层"
+      facet: "分面"
+      interaction: "选择"
+      mark: "图形标记"
+      axis: "坐标轴"
+      scale: "比例尺"
+      dimensionField: "分组"
+      bucket: "时间分桶"
+      valueProperty: "数值属性"
+      groupProperty: "分组属性"
+      valueType: "值类型"
+      bins: "分箱数"
+      statisticRollup: "先按访客汇总"
+      retentionStartEvent: "起始事件"
+      retentionReturnEvent: "回访事件"
+      retentionEventHint: "留空表示任意事件；系统事件写成 system:名称。"
+      sources: "数据"
+      transforms: "计算"
+      mapping: "字段映射"
+      style: "样式"
+      none: "未设置"
+      remove: "移除"
+      apply: "应用"
+      dataFirst: "数据加载后即可选择字段。"
+      invalid: "配置无效。"
+      scope: "来源"
+      showType: "改为自定义图层"
+      replaceSize: "此图表不支持部分旧布局尺寸。应用后，这些布局将采用所选尺寸。"
+      filterDsl: "查询筛选"
+      inherit: "继承仪表盘筛选"
+      independent: "独立筛选"
+      clearTimeBrush: "清除临时时间范围"
+      saveFiltersWithoutTimeBrush: "保存默认筛选（不含临时时间范围）"
+      selectionNotApplicable: "此选择无法应用为仪表盘筛选。"
+      text: "文本"
+      metric: "指标"
+      dialogDescription: "先配置数据，再选择图表；右侧预览会随修改实时更新。"
+      descriptionLabel: "说明"
+      refreshData: "刷新数据"
+      siteLocalDistinctVisitors: "各站独立访客数之和"
+      siteLocalDistinctSessions: "各站独立会话数之和"
+      previewNeedsQuery: "添加数据后，这里会显示真实数据。"
+      queryLabel: "数据 {index}"
+      queryKind: "数据类型"
+      shape: "数据形式"
+      addRole: "添加{role}"
+      comparisonInherit: "跟随仪表盘对比"
+      transformsHint: "可选。对数据做筛选、排序、汇总、公式等处理后再画图。"
+      stepLabel: "计算 {index}"
+      addQuery: "添加数据"
+      chartType: "图表类型"
+      chooseChart: "选择图表"
+      metrics: "指标"
+      addMetric: "添加指标"
+      groupings: "分组"
+      noGrouping: "不分组时显示整体数值。"
+      addGrouping: "添加分组"
+      sortBy: "排序依据"
+      sortAuto: "默认顺序"
+      sortDirection: "排序方向"
+      descending: "从大到小"
+      ascending: "从小到大"
+      wholeTeam: "整个团队"
+      chosenSites: "选定的站点"
+      kindVisit: "访问分析"
+      kindSession: "会话分析"
+      kindVisitor: "访客分析"
+      sessionRows: "每行是一次会话，由所选时间范围内的访问组成。入口页和退出页指该范围内的第一页和最后一页。"
+      visitorRows: "每行是一个站点的一位访客，由所选时间范围内的访问组成。首次和最近出现仅指该范围内，不代表全部历史。"
+      kindEvent: "事件分析"
+      kindFixed: "预置指标"
+      kindRealtime: "实时在线"
+      seriesName: "数据名称"
+      seriesNamePlaceholder: "可选，用于图例和计算中的名称"
+      realtimeRange: "实时"
+      rangeAndFilters: "时间范围与筛选"
+      filtered: "已附加筛选"
+      comparisonOff: "不对比"
+      comparisonNever: "永不对比"
+      addFilter: "添加筛选条件"
+      editFilter: "编辑筛选条件"
+      clearFilter: "清除"
+      eventTargets: "事件名称"
+      missingRoles: "当前数据缺少这个图表需要的字段：{roles}。"
+      listSeparator: "、"
+      useExample: "改用该图表的示例数据"
+      optional: "可选"
+      clearField: "清除"
+      customLayers: "自定义图层"
+      customLayersHint: "需要多种图形叠加、双坐标轴或分面时，可以把图表改为自定义图层继续编辑。"
+      backToPreset: "恢复为预设图表"
+      textNeedsNoData: "文本卡片不需要数据，在下方“基本信息”中填写内容即可。"
+      required: "必选"
+      chooseField: "选择字段"
+      chartNeeds: "缺少{roles}"
+      teamFilterInline: "团队来源不支持筛选条件，设置的筛选不会生效。"
+      propertyPlaceholder: "事件属性，例如 /amount"
+      eventTargetsHint: "留空表示全部事件，多个用逗号分隔；系统事件写成 system:名称。"
+      distinctField: "去重依据"
+      distributionNote: "分布统计会替换上面的指标，结果只显示分布本身。"
+      statistics: "统计量"
+      statisticKind: "统计方式"
+      addStatistic: "添加统计量"
+      fieldDisplay: "字段显示"
+      fieldDisplayCount: "已设置 {count} 项"
+      displayName: "显示名称"
+      displayUnit: "单位"
+      valueDisplay: "值显示为"
+      valueDisplayAuto: "自动（{kind}）"
+      displayFormat: "数值格式"
+      displayDecimals: "小数位"
+      displayLimit: "只显示前几项"
+      shading: "行底纹"
+      unlimited: "不限制"
+      trend: "趋势线"
+      zeroBaseline: "纵轴起点"
+      waffleCells: "格子数"
+      threshold: "阈值区间"
+      thresholdValue: "从此值起"
+      thresholdColor: "颜色"
+      thresholdAdd: "添加阈值"
+      thresholdRemove: "移除阈值"
+      fieldAxis: "坐标轴"
+      fieldLineStyle: "线型"
+      fieldColor: "颜色"
+      fieldDirection: "累计方式"
+      directionAdd: "加上"
+      directionSubtract: "减去"
+      netChange: "净变化"
+      fieldPolarity: "涨跌含义"
+      polarityPositiveUp: "越高越好"
+      polarityNegativeUp: "越低越好"
+      polarityNeutral: "中性"
+      lineSolid: "实线"
+      lineDash: "虚线"
+      lineDot: "点线"
+      colorSlot: "系列色 {index}"
+      colorPrimaryToken: "主色 {index}"
+      colorSecondaryToken: "对比色 {index}"
+      colorPositive: "正向色"
+      colorNegative: "负向色"
+      colorNeutral: "中性色"
+      binEdges: "分箱边界（可选）"
+      secondProperty: "第二个数值属性"
+      secondBinEdges: "第二个属性的分箱边界"
+      durationDistribution: "访问时长分布"
+      sessionDistribution: "会话分布"
+      visitorDistribution: "访客分布"
+      distributionField: "分布字段"
+      operandFilter: "操作数条件"
+      pipeline: "数据管线"
+      pipelineSummary: "{queries} 个查询 · {steps} 个计算步骤"
+      advancedOptions: "高级选项"
+      removedWith: "已一并移除 {steps} 个计算步骤和 {fields} 个字段设置"
+      undo: "撤销"
+      redo: "重做"
+      discardTitle: "放弃未保存的修改？"
+      discardDescription: "关闭后，这张卡片上的修改都会丢失。"
+      keepEditing: "继续编辑"
+      discardChanges: "放弃修改"
+      chartSearch: "搜索图表"
+      chartSearchEmpty: "没有匹配的图表"
+    issues:
+      summary: "{count} 处需要修改"
+      where: "{where}："
+      missing: "缺少必填内容"
+      wrongType: "内容类型不对"
+      outOfRange: "超出允许的范围"
+      badFormat: "格式不对"
+      badValue: "不是可选的值"
+      unknownKeys: "有不认识的字段"
+      invalid: "内容无效"
+      queryAt: "查询 {index}"
+      transformAt: "转换 {index}"
+      queryFailed: "数据读取失败"
+      reference: "对比数据"
+      fields:
+        id: "编号"
+        title: "标题"
+        description: "说明"
+        queries: "查询"
+        transforms: "转换"
+        visualization: "图表"
+        mode: "方式"
+        presetId: "图表类型"
+        presetHint: "图表类型"
+        bindings: "字段对应"
+        options: "外观"
+        spec: "图形定义"
+        marks: "图形"
+        encoding: "编码"
+        layout: "布局"
+        size: "尺寸"
+        kind: "类型"
+        source: "数据来源"
+        context: "范围"
+        range: "时间范围"
+        comparison: "对比"
+        filterDsl: "筛选条件"
+        definition: "数据定义"
+        definitionId: "数据"
+        shape: "形式"
+        goalId: "目标"
+        funnelId: "漏斗"
+        params: "参数"
+        fields: "字段"
+        inputs: "输入"
+        fieldId: "字段"
+        label: "名称"
+        unit: "单位"
+        outputs: "结果"
+        expression: "表达式"
+        variables: "变量"
+        predicates: "条件"
+        where: "纳入的行"
+        weightFieldId: "权重字段"
+        order: "排序"
+        measures: "汇总"
+        keys: "字段"
+        as: "结果字段名"
+        name: "变量名"
+        ref: "字段"
+        frame: "窗口大小"
+        offset: "间隔"
+        columnField: "展开为列的字段"
+        rowFields: "行字段"
+        seriesField: "系列字段"
+        weightField: "排名依据字段"
+        limit: "保留数量"
+        method: "方式"
+        left: "左侧字段"
+        right: "右侧字段"
+      visual:
+        roleRequired: "这个位置需要选择字段"
+        roleForbidden: "这个图表不用这个位置"
+        roleCardinality: "字段数量不对"
+        fieldUnknown: "找不到这个字段"
+        fieldType: "字段类型不适合这里"
+        sizeNotSupported: "当前尺寸放不下这个图表"
+        scaleDomain: "取值范围不对"
+        incompatibleUnit: "单位不一致，不能放在一起"
+        markNotSupported: "不支持这种图形"
+        invalidLayout: "布局无效"
+        mixedDatasets: "字段来自不同的数据，请先对齐合并"
+        ungroupedDimension: "查询的分组维度多于图表显示的维度"
+      transform:
+        invalidTransform: "转换的设置无效"
+        unknownDataset: "引用的查询不存在"
+        unknownField: "引用的字段不存在"
+        duplicateField: "字段名重复"
+        unsupportedShape: "这种数据形式不能转换"
+        incompatibleKeys: "两边的维度对不上"
+        nonUniqueKey: "维度有重复的值"
+        incompleteData: "数据不完整"
+        invalidFormula: "公式写法不对"
+        precision: "数值精度不够"
+        budget: "数据量超出上限"
+        aborted: "转换已中止"
+    roles:
+      actual: "实际值"
+      after: "之后"
+      age: "周期"
+      base: "基准"
+      before: "之前"
+      bin: "区间"
+      binX: "X 区间"
+      binY: "Y 区间"
+      category: "分类"
+      categoryX: "X 分类"
+      categoryY: "Y 分类"
+      center: "中心值"
+      cohort: "同期群"
+      color: "颜色"
+      columns: "列"
+      compare: "对比值"
+      conversion: "转化"
+      count: "计数"
+      cumulativeRatio: "累计占比"
+      date: "日期"
+      delta: "变化量"
+      density: "密度"
+      dimension: "维度"
+      dimensions: "维度"
+      frequency: "频数"
+      group: "分组"
+      hierarchy: "层级"
+      label: "标签"
+      location: "位置"
+      lower: "下限"
+      measures: "指标"
+      median: "中位数"
+      order: "顺序"
+      outliers: "异常值"
+      rank: "排名"
+      retention: "留存率"
+      rows: "行"
+      series: "系列"
+      signedValue: "正负值"
+      size: "大小"
+      step: "步骤"
+      target: "目标值"
+      time: "时间"
+      total: "总计"
+      trend: "趋势"
+      upper: "上限"
+      value: "数值"
+      values: "数值"
+      weight: "权重"
+      x: "X 轴"
+      y: "Y 轴"
+    shapes:
+      scalar: "单个数值"
+      time-series: "按时间"
+      category-series: "按分类"
+      geo-series: "按地区"
+      ordered-steps: "按步骤"
+      matrix: "矩阵"
+      cohort-matrix: "同期群矩阵"
+      table: "表格"
+    choices:
+      auto: "自动"
+      show: "显示"
+      hide: "隐藏"
+      always: "总是显示"
+      never: "不显示"
+      horizontal: "横向"
+      vertical: "纵向"
+      none: "不堆叠"
+      grouped: "并列"
+      stacked: "堆叠"
+      percent: "百分比堆叠"
+      stream: "流图"
+      linear: "直线"
+      step: "阶梯"
+      monotone: "平滑"
+      curve: "曲线"
+      violin: "小提琴"
+      flat: "平面"
+      globe: "球状"
+      dumbbell: "哑铃"
+      slope: "斜率"
+      area: "面积"
+      sparkline: "迷你线"
+      off: "不显示"
+      zeroOn: "从 0 开始"
+      thresholdGood: "良好"
+      thresholdWarn: "警告"
+      thresholdBad: "危险"
+    render:
+      comparison: "对比值"
+      outOfRange: "范围外 {count}"
+      perWidth: "{value} / 单位宽度"
+      dailyOnly: "日历图需要按天的数据"
+      perArea: "每单位面积"
+      unmatched: "{count} 项无法在地图上匹配"
+      hiddenSteps: "另有 {count} 步"
+      pivotTooLarge: "行列组合超过 32000 个单元格，请缩小时间范围或减少维度"
+      noCampaign: "所选范围内没有带 utm_campaign 的访问"
+      rankLimit: "仅显示浏览量最高的前 {count} 个页面"
+      partial: "数据不完整"
+      approximate: "近似值"
+      precision: "未报告精度"
+      largestBubble: "最大气泡"
+      demoSampleHint: "此图使用抽样的演示数据，计数不能直接与全量汇总比较。"
+      demoSample: "样本"
+      mock: "演示数据"
+      data: "数据"
+      chart: "图表"
+    transforms:
+      fieldHints: "数据加载后可从列表选择字段，也可以直接输入字段 ID。"
+      add: "添加计算"
+      edit: "编辑"
+      type: "计算类型"
+      input: "输入数据"
+      field: "字段"
+      key: "字段"
+      output: "结果"
+      direction: "方向"
+      absent: "空值位置"
+      value: "值"
+      valueType: "值类型"
+      expression: "表达式"
+      apply: "添加"
+      remove: "移除"
+      cancel: "取消"
+      formula: "公式"
+      sort: "排序"
+      filter: "筛选行"
+      group: "分组汇总"
+      window: "窗口计算"
+      pivot: "行转列"
+      seriesSplit: "拆分系列"
+      save: "保存"
+      leftInput: "左侧数据"
+      rightInput: "右侧数据"
+      rankingInput: "排名依据数据"
+      union: "追加数据行"
+      appendInputs: "请选择两份不同的数据。要拼接不同的查询，请为每一侧命名。"
+      cast: "转换字段类型"
+      castMode: "转换方式"
+      chooseCast: "选择转换方式"
+      castIncompatible: "请选择类型和单位适用于此转换的字段。"
+      castNameUsed: "请使用新的结果字段名，输入数据中已有此字段。"
+      rankingSame: "与输入数据相同"
+      inputMissing: "请选择排在这一步之前的数据。"
+      stepLabel: "计算 {index}"
+      summary: "输入：{input}"
+      chooseField: "选择字段"
+      noEligibleFields: "没有可用字段"
+      addItem: "添加{item}"
+      fields: "字段"
+      sortBy: "排序依据"
+      sortField: "排序字段"
+      sortLimit: "最多保留行数（可选）"
+      sortLimitHint: "留空保留全部行。限行时先对完整结果排序；并列按唯一行键决定顺序，若有省略行，不提供总体合计。"
+      match: "满足"
+      conditions: "条件"
+      condition: "条件"
+      operator: "比较方式"
+      groupBy: "分组字段"
+      measures: "汇总"
+      measure: "汇总"
+      aggregation: "汇总方式"
+      weightBy: "权重字段"
+      divideBy: "除以"
+      averageField: "同一字段的平均值"
+      countField: "同一字段有值的数量"
+      appendSource: "区分两侧数据"
+      appendSourceHint: "添加一个字段，写明每一行来自哪一侧。"
+      appendFirst: "左侧数据的名称"
+      appendSecond: "右侧数据的名称"
+      gapFill: "补齐缺失时段"
+      timeField: "时间字段"
+      missingPeriods: "没有数据的时段"
+      timeStep: "合并时段为"
+      rowsIncluded: "纳入的行"
+      conditionField: "条件字段"
+      outputName: "结果字段名"
+      displayName: "显示名称"
+      calculation: "计算方式"
+      windowSize: "窗口大小"
+      offset: "间隔"
+      warmup: "窗口不足时"
+      ties: "并列处理"
+      gap: "时间缺口"
+      bucketEnd: "时间桶结束字段"
+      partitionBy: "分别计算（按字段）"
+      method: "方式"
+      baseline: "基准顺序"
+      columnField: "展开为列的字段"
+      rowFields: "行字段"
+      valueFields: "数值字段"
+      keyFields: "保留字段"
+      nameField: "名称字段名"
+      valueField: "数值字段名"
+      seriesField: "系列字段"
+      weightField: "排名依据字段"
+      topN: "保留前几个"
+      other: "其余系列"
+      rankingSeries: "排名数据中的系列字段"
+      rankingWeight: "排名数据中的依据字段"
+      periodKeys: "时间字段"
+      broadcast: "合并方式"
+      joinMode: "保留哪些行"
+      matchAbsent: "空值匹配"
+      matchKeys: "匹配字段"
+      leftField: "左侧字段"
+      rightField: "右侧字段"
+      rightFields: "从右侧带入的字段"
+      outputs: "结果"
+      variables: "变量"
+      variable: "变量"
+      from: "来自"
+      earlierResults: "前面的结果"
+      expressionPlaceholder: "例如 v1 / v2 * 100"
+      normalize: "归一化"
+      unpivot: "列转行"
+      project: "选择字段"
+      align: "合并两份数据"
+      about:
+        gapFill: "为没有数据的小时、天或其他时段补上一行。请直接用在带时间字段的查询之后。计数与总和在这些时段为 0，平均值保持为空；其余选项均为估算。"
+        union: "将两份数据上下拼接，左侧在前。两侧的时间范围、字段和单位必须一致。同一查询的两个分支可以直接拼接；不同的查询需要为每一侧命名。重叠的行保留两次，不能作为总体合计。"
+        cast: "添加转换后的字段，保留原字段。预览时会检查每个值能否精确转换。"
+        formula: "用变量引用字段，计算出新的字段，例如转化率 = 转化 / 访客 × 100。"
+        filter: "只保留满足条件的行。"
+        sort: "按一个或多个字段排序。"
+        group: "按字段分组，再对每组求和、平均、计数等。要合并各组的平均值或比率，请用它们的总和与计数计算合并比率。"
+        window: "沿着顺序计算移动平均、累计、环比、排名等。"
+        normalize: "把数值换算为占比、0–1 缩放或以首值为 100 的指数。"
+        pivot: "把某个字段的取值展开成多列。"
+        unpivot: "把多列数值合并成“名称 + 数值”两列。"
+        seriesSplit: "按字段拆成多条系列，只保留排名靠前的几条。"
+        project: "只保留需要的字段，并可重新命名。"
+        align: "把两份数据按相同的字段对齐，便于在公式中一起计算。"
+      options:
+        missingPeriods:
+          empty: "计数为 0，平均值为空"
+          previous: "沿用上一个值（估算）"
+          next: "使用下一个值（估算）"
+          linear: "在两个值之间线性插值（估算）"
+        timeStep:
+          asQueried: "与查询相同"
+          hour: "小时"
+          day: "天"
+          week: "周"
+          month: "月"
+        cast:
+          integer-to-text: "整数转文本"
+          text-to-integer: "文本转整数"
+          epoch-ms-to-utc: "Unix 毫秒时间戳转 UTC 文本"
+          utc-to-epoch-ms: "UTC 文本转 Unix 毫秒时间戳"
+        direction:
+          asc: "升序"
+          desc: "降序"
+        absent:
+          first: "空值在前"
+          last: "空值在后"
+        mode:
+          all: "全部条件"
+          any: "任一条件"
+        operator:
+          eq: "等于"
+          ne: "不等于"
+          gt: "大于"
+          ge: "大于等于"
+          lt: "小于"
+          le: "小于等于"
+          isPresent: "有值"
+          isNull: "为空"
+          isMissing: "缺失"
+        valueType:
+          text: "文本"
+          number: "数字"
+          boolean: "是/否"
+        boolean:
+          "true": "是"
+          "false": "否"
+        appendSource:
+          named: "为两侧命名"
+          unnamed: "同一查询，不命名"
+        rowsIncluded:
+          every: "全部行"
+          matching: "仅符合条件的行"
+        aggregation:
+          sum: "求和"
+          avg: "平均值（按行等权）"
+          weightedAvg: "加权平均"
+          ratioOfSums: "合并比率"
+          pooledVariance: "合并方差或标准差"
+          min: "最小值"
+          max: "最大值"
+          countRows: "行数"
+          countPresent: "非空个数"
+          countDistinct: "去重个数"
+        window:
+          rollingAvg: "移动平均（按期等权）"
+          rollingSum: "移动求和"
+          cumulativeSum: "累计求和"
+          cumulativeAvg: "累计平均（按期等权）"
+          difference: "与前值的差"
+          rateOfChange: "变化率"
+          lag: "前值"
+          lead: "后值"
+          rank: "排名"
+        warmup:
+          "null": "留空"
+          partial: "按已有数据计算"
+        ties:
+          competition: "并列后跳号（1, 1, 3）"
+          dense: "并列不跳号（1, 1, 2）"
+          ordinal: "依次编号（1, 2, 3）"
+        gap:
+          availableOnly: "只看已有数据"
+          contiguous: "按连续时间"
+        normalize:
+          percentOfTotal: "占总计的百分比"
+          minMax: "缩放到 0–1"
+          indexBase100: "以首值为 100"
+        other:
+          "off": "不显示"
+          verified: "合并为“其他”"
+        broadcast:
+          none: "按字段匹配"
+          right: "右侧单个数值应用到每一行"
+          left: "左侧单个数值应用到每一行"
+        join:
+          left: "保留左侧全部行"
+          inner: "只保留两边都有的行"
+          full: "保留两边全部行"
+        matchAbsent:
+          never: "空值不匹配"
+          tagged: "空值之间也匹配"
+    statistics:
+      bin: "区间"
+      binX: "X 区间"
+      binY: "Y 区间"
+      frequency: "频数"
+      value: "数值"
+      density: "密度"
+      cumulativeRatio: "累计占比"
+      lower: "下界"
+      q1: "下四分位数"
+      median: "中位数"
+      q3: "上四分位数"
+      upper: "上界"
+    values:
+      views: "浏览量"
+      sessions: "会话数"
+      visitors: "访客数"
+      bounces: "跳出次数"
+      totalDurationMs: "总停留时长"
+      durationViews: "计时浏览量"
+      avgDurationMs: "平均停留时长"
+      bounceRate: "跳出率"
+      viewsPerSession: "每次会话浏览量"
+      pathname: "页面路径"
+      title: "页面标题"
+      hostname: "主机名"
+      referrerHost: "来源主机"
+      utmSource: "UTM 来源"
+      utmMedium: "UTM 媒介"
+      utmCampaign: "UTM 活动"
+      utmTerm: "UTM 关键词"
+      utmContent: "UTM 内容"
+      country: "国家"
+      region: "地区"
+      city: "城市"
+      browser: "浏览器"
+      os: "操作系统"
+      deviceType: "设备类型"
+      visitedAt: "时间"
+      durationMs: "停留时长"
+      sessionDurationMs: "会话停留时长"
+      visitorDurationMs: "访客停留时长"
+      activeSpanMs: "首末次访问间隔"
+      startedAt: "会话开始时间"
+      entryPage: "入口页"
+      exitPage: "退出页"
+      firstSeenAt: "范围内首次出现"
+      lastSeenAt: "范围内最近出现"
+      minute: "按分钟"
+      hour: "按小时"
+      day: "按天"
+      week: "按周"
+      month: "按月"
+      event: "事件数"
+      visit: "访问数"
+      session: "会话数"
+      visitor: "访客数"
+      sum: "求和"
+      avg: "平均值"
+      min: "最小值"
+      max: "最大值"
+      count: "计数"
+      count_distinct: "去重计数"
+      count_present: "有值的数量"
+      none: "无"
+      key: "事件名称"
+      source: "事件来源"
+      occurredAt: "时间"
+      property: "事件属性"
+      string: "文本"
+      number: "数字"
+      boolean: "是/否"
+      median: "中位数"
+      p90: "P90"
+      p95: "P95"
+      p99: "P99"
+      stddev_sample: "标准差"
+      iqr: "四分位距"
+      range: "极差"
+      histogram: "直方图"
+      density: "密度分布"
+      cdf: "累积分布"
+      box_summary: "箱线摘要"
+      custom: "自定义"
+      traffic: "流量"
+      events: "事件"
+      goals: "目标"
+      funnels: "漏斗"
+      performance: "性能"
+      retention: "留存"
+      time: "时间"
+      value: "数值"
+      category: "分类"
+      histogram_2d: "二维直方图"
+    spec:
+      marks:
+        line: "折线"
+        bar: "柱形"
+        area: "面积"
+        point: "散点"
+        rect: "矩形"
+        rule: "参考线"
+        band: "区间带"
+        text: "文字"
+      axes:
+        left: "左轴"
+        right: "右轴"
+        x: "横轴"
+      scales:
+        none: "自动"
+        linear: "线性"
+        log: "对数"
+        symlog: "对称对数"
+        sqrt: "平方根"
+        time: "时间"
+        band: "分类（带宽）"
+        point: "分类（点）"
+        ordinal: "序数"
+        threshold: "阈值"
+        quantize: "等距分段"
+        quantile: "分位分段"
+      channels:
+        x: "横轴"
+        y: "纵轴"
+        x2: "横轴终点"
+        y2: "纵轴终点"
+        series: "系列"
+        color: "颜色"
+        size: "大小"
+      interaction:
+        none: "不可选择"
+        category: "点选分类"
+        range: "框选范围"
+    hints:
+      colon: "："
+      listSeparator: "、"
+      textEmpty: "还没有填写文本"
+      textEmptyDetail: "在左侧“基本信息”里填写要显示的文本。"
+      noQuery: "还没有数据"
+      noQueryDetail: "在左侧“数据”里添加一份数据，图表就会显示在这里。"
+      stale: "配置还不完整"
+      staleDetail: "预览显示的是上一次有效的版本，请检查左侧标红的内容。"
+      teamFilter: "团队来源不支持筛选条件"
+      teamFilterDetail: "团队数据只能看整体，已设置的筛选条件不会生效；需要筛选请改选单个站点。"
+      readFailed: "数据读取失败"
+      readFailedDetail: "网络或服务暂时不可用，稍后点击“刷新数据”重试。"
+      unavailable: "数据来源不可用"
+      unavailableDetail: "来源站点不存在，或你没有访问权限。请在“数据”里改选来源。"
+      queryFailed: "「{name}」读取失败"
+      reasonRange: "时间范围无效，请在“时间范围与筛选”里重新选择。"
+      reasonFilter: "筛选条件无效，请检查或清除筛选条件。"
+      reasonScope: "该数据每行是一个完整的会话或访客。请将筛选范围设为自动、会话或访客，以保证每行数据完整。"
+      reasonExplore: "这组指标和分组暂时无法查询，请换一个指标或分组。"
+      reasonBudget: "数据量或查询数超出上限，请缩小时间范围，或减少站点、指标和分组。"
+      reasonOther: "错误代码：{code}。"
+      emptyData: "所选范围内没有数据"
+      emptyDataDetail: "试试放宽时间范围，或换一个指标。"
+      emptyDataFiltered: "已附加筛选条件，可能把数据都过滤掉了。试试放宽筛选条件或时间范围。"
+      partialData: "数据不完整"
+      partialDataDetail: "部分数据没能读取到（例如超出查询上限），图表上的数值可能偏低。"
+      approximate: "数值为近似值"
+      approximateDetail: "这份数据是估算得到的，适合看趋势，不适合精确对账。"
+      missingFields: "当前数据不适合这个图表"
+      missingFieldsDetail: "这个图表还需要：{roles}。可以调整左侧的数据，或换一个图表。"
+      switchTo: "改用{chart}"
+      useSize: "改为{size}"
+      sizeNotSupported: "当前尺寸放不下这个图表"
+      sizeNotSupportedDetail: "这个图表可用的尺寸：{sizes}。"
+      singleValue: "这个图表只显示一个数值"
+      singleValueDetail: "当前数据有多行（按分组统计），只会用到汇总值或第一行。去掉“分组”，或改用柱状图、表格。"
+      needsFunnel: "需要漏斗数据"
+      needsFunnelDetail: "漏斗图使用“预置指标”中的漏斗。请在“数据”里把数据类型改为“预置指标”并选择一个漏斗。"
+      needsCohort: "需要留存数据"
+      needsCohortDetail: "留存图使用“预置指标”中的留存数据。请在“数据”里把数据类型改为“预置指标”。"
+      listLabel: "预览提示"
+      nonAdditiveRatio: "这个指标是比率或平均值"
+      nonAdditiveRatioDetail: "「{fields}」是比率或平均值，各部分相加没有意义，占比类图表会产生误导。建议改用柱状图或排行榜。"
+      waterfallRatioDetail: "「{fields}」是比率或平均值，逐项累加得到的合计没有意义。建议改用柱状图。"
+      nonAdditiveDistinct: "各部分之和可能大于总数"
+      nonAdditiveDistinctDetail: "「{fields}」按访客或会话去重，同一个人可能出现在多个类别里，所以占比之和可能超过 100%。"
+      nonAdditiveMoney: "金额可能包含多种币种"
+      nonAdditiveMoneyDetail: "「{fields}」是金额，不同币种不能直接相加。占比图使用前请确认币种一致。"
+    formats:
+      auto: "自动"
+      compact: "紧凑"
+      full: "完整"
+      percent: "百分比"
+      duration: "时长"
+      decimal: "小数"
+      integer: "整数"
+    valueDisplays:
+      plain: "原样"
+      mono: "代码"
+      path: "页面路径"
+      domain: "域名"
+      link: "链接"
+      channel: "渠道"
+      browser: "浏览器"
+      os: "操作系统"
+      device: "设备类型"
+      language: "语言"
+      country: "国家/地区"
+      continent: "大洲"
+      region: "地区"
+      city: "城市"
+      timezone: "时区"
 search:
   title: 搜索
   description: 搜索分析页面、指标、站点和数据。
@@ -4118,7 +6564,7 @@ integrations:
   grantLegacyTitle: "更新此现有连接的授权模式？"
   grantLegacyHint: "确认后，此连接的现有凭据可使用你现在保存及之后在授权管理中调整的权限；旧凭据的历史 Scope 限制可能被替换；新系统记录的明确降权限制仍然有效。不创建新的 OAuth 连接。"
   previewConsent: "预览授权页面"
-  grantsHint: "此处管理个人授予应用的 MCP 或 REST API 访问权限。团队 API 密钥在团队管理中设置。"
+  grantsHint: "此处管理个人授予应用的 MCP 访问权限。REST API 只接受团队 API 密钥，请在团队管理中设置。"
   grantsTab: "授权管理"
   oauthReady: "OAuth 已配置"
   oauthDisabled: "OAuth 未启用"
@@ -4166,7 +6612,7 @@ integrations:
   connect: "连接应用"
   server: "MCP 服务器"
   addressHint: "将此地址添加到支持 Streamable HTTP 的客户端。"
-  keyHint: "使用具有分析读取权限的团队密钥作为 Bearer 令牌。"
+  keyHint: "使用具有分析读取权限的团队 API 密钥作为 Bearer 令牌。它与 REST API 使用同一个密钥，团队和项目范围相同，但在 MCP 中只能读取。如需编辑资源，或读取个人仪表盘、事件明细和访客旅程，请使用 OAuth 连接。"
   askTeam: "请联系团队管理员获取 API 密钥。"
   demo: "演示数据，操作仅在当前页面生效。"
   domain: "请在公开地址管理 OAuth 授权。"
@@ -4213,6 +6659,7 @@ integrations:
   instanceTitle: "实例信息"
   manualRegister: "手动注册"
   manualRegisterHint: "支持自动注册的应用无需手动配置。仅在客户端要求预注册时使用。"
+  clientId: "客户端 ID"
   manualClientIdHint: "已自动生成，可修改。客户端需使用完整的 Client ID（包括 manual: 前缀）。"
   manualRedirectHint: "填写客户端提供的 OAuth 回调地址。"
   manualScopeHint: "选择客户端允许申请的权限。实际访问范围仍需用户授权，并受其角色限制。"
@@ -4222,7 +6669,7 @@ integrations:
   instanceSaved: "实例设置已保存。"
   instanceInitializeConfirm: "确认使用当前地址启用 OAuth 连接？"
   publicAddress: "公开地址"
-  originHint: "管理 OAuth 连接使用的公开地址及 OAuth 客户端。"
+  originHint: "管理 OAuth 连接和通知邮件链接使用的公开地址，以及 OAuth 客户端。"
   useOrigin: "启用 OAuth"
   originConfirm: "确认使用此公开地址并断开原有 OAuth 授权？"
   clients: "OAuth 客户端"

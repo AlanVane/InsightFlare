@@ -33,12 +33,13 @@ import {
   RiBarChartBoxLine,
   RiFlashlightLine,
   RiHistoryLine,
+  RiLightbulbLine,
   RiNotification3Line,
   RiPulseLine,
   RiSearchLine,
   RiWindow2Line,
 } from "@remixicon/react";
-import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 
 import {
   AnalyticsDetailsTooltipTarget,
@@ -53,15 +54,20 @@ import {
 } from "@/components/dashboard/shell/dashboard-shell/navigation";
 import { useHydrated } from "@/hooks/use-hydrated";
 import {
+  fetchInsightFeed,
+  insightKeys,
+} from "@/lib/dashboard/client/data/insights";
+import {
   durationFormat,
   numberFormat,
   percentFormat,
 } from "@/lib/dashboard/format";
-import { buildSitePath } from "@/lib/dashboard/paths";
 import {
-  loadWorkspaceSiteInventory,
-  WORKSPACE_TEAM_LIMIT,
-} from "@/lib/dashboard/route-data";
+  type WorkspaceInventory,
+  workspaceInventoryQueryOptions,
+} from "@/lib/dashboard/management-query-options";
+import { buildSitePath } from "@/lib/dashboard/paths";
+import { WORKSPACE_TEAM_LIMIT } from "@/lib/dashboard/route-data";
 import type { DashboardRootContext } from "@/lib/dashboard/server";
 import {
   sameTeamDashboardWindow,
@@ -69,7 +75,6 @@ import {
   type TeamDashboardSnapshot,
   type TeamDashboardWindow,
 } from "@/lib/dashboard/team-dashboard-query";
-import type { SiteData } from "@/lib/dashboard-api/client/edge";
 import { fetchNotificationMessages } from "@/lib/dashboard-api/client/edge";
 import type { Locale } from "@/lib/i18n/config";
 import type { AppMessages } from "@/lib/i18n/messages";
@@ -87,24 +92,15 @@ import {
   type WorkspaceSort,
   type WorkspaceSortDirection,
 } from "./model";
-import { AttentionRow, ChangeText, greeting } from "./parts";
+import {
+  AttentionRow,
+  ChangeText,
+  greeting,
+  WorkspaceInsightRow,
+} from "./parts";
 import { WorkspaceProjectCreate } from "./workspace-project-create";
 
 const TEAM_LIMIT = WORKSPACE_TEAM_LIMIT;
-type WorkspaceInventory = Record<string, SiteData[] | null>;
-export function workspaceInventoryQueryOptions(
-  userId: string,
-  teamIds: string[],
-  readDeferred?: () => Promise<WorkspaceInventory | null> | undefined,
-) {
-  return queryOptions({
-    queryKey: ["workspace", "inventory", userId, ...teamIds],
-    queryFn: async () =>
-      (await readDeferred?.()?.catch(() => null)) ??
-      loadWorkspaceSiteInventory({ data: { teamIds } }),
-    staleTime: 15_000,
-  });
-}
 
 function WorkspaceMetric({
   status,
@@ -246,6 +242,15 @@ export function WorkspaceClient({
     () => teams.filter((_, index) => failed[index]),
     [teams, failed],
   );
+  // The demo computes everything in the browser with Web Crypto, which only
+  // exists in a secure context (HTTPS or localhost). On a plain-HTTP LAN
+  // address every demo request fails, so say why instead of naming teams.
+  const demoInsecure =
+    hydrated &&
+    import.meta.env.VITE_DEMO_MODE === "1" &&
+    globalThis.isSecureContext === false;
+  const showWarning =
+    demoInsecure || failedTeams.length > 0 || allTeams.length > TEAM_LIMIT;
   // useQueries combines with structural sharing, preserving the data array
   // across status-only changes. Input and sorting never rebuild time buckets.
   const { rows, siteCount, totals, bucketStarts, rowsById, changePoints } =
@@ -283,6 +288,14 @@ export function WorkspaceClient({
       fetchNotificationMessages({ unread: true, limit: 30, locale, signal }),
     enabled: hydrated,
     staleTime: 60_000,
+  });
+  const teamIds = teams.map((team) => team.id);
+  const insights = useQuery({
+    queryKey: insightKeys.feed(teamIds, undefined, "current"),
+    queryFn: ({ signal }) =>
+      fetchInsightFeed(teamIds, {}, { current: true, limit: 5, signal }),
+    enabled: hydrated && teamIds.length > 0,
+    staleTime: 5 * 60_000,
   });
   const attention = (notifications.data?.messages ?? [])
     .filter((message) => message.requiresAttention)
@@ -463,25 +476,21 @@ export function WorkspaceClient({
           <AutoTransition
             initial={false}
             duration={0.2}
-            className={
-              failedTeams.length || allTeams.length > TEAM_LIMIT
-                ? "pt-4"
-                : undefined
-            }
-            transitionKey={
-              failedTeams.length || allTeams.length > TEAM_LIMIT
-                ? "warning"
-                : "empty"
-            }
+            className={showWarning ? "pt-4" : undefined}
+            transitionKey={showWarning ? "warning" : "empty"}
           >
-            {failedTeams.length || allTeams.length > TEAM_LIMIT ? (
+            {showWarning ? (
               <p className="border border-warning-border bg-warning-surface px-3 py-2 text-xs text-warning-text">
                 {[
-                  failedTeams.length
-                    ? formatI18nTemplate(copy.partial, {
-                        teams: failedTeams.map((team) => team.name).join(", "),
-                      })
-                    : "",
+                  demoInsecure
+                    ? copy.demoInsecure
+                    : failedTeams.length
+                      ? formatI18nTemplate(copy.partial, {
+                          teams: failedTeams
+                            .map((team) => team.name)
+                            .join(", "),
+                        })
+                      : "",
                   allTeams.length > TEAM_LIMIT
                     ? formatI18nTemplate(copy.limited, { count: TEAM_LIMIT })
                     : "",
@@ -850,6 +859,38 @@ export function WorkspaceClient({
         </div>
 
         <div className="grid min-w-0 gap-4 md:grid-cols-2 xl:sticky xl:top-[4.5rem] xl:grid-cols-1">
+          {insights.data?.items.some(({ siteId }) => rowsById.has(siteId)) ? (
+            <Card className="gap-0 pb-0">
+              <CardHeader className="pb-3">
+                <CardTitle className="flex items-center gap-2">
+                  <RiLightbulbLine className="size-4" />
+                  {copy.insights}
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="px-0">
+                <ul className="divide-y border-t">
+                  {insights.data.items.flatMap((item) => {
+                    const row = rowsById.get(item.siteId);
+                    return row
+                      ? [
+                          <WorkspaceInsightRow
+                            key={item.id}
+                            item={item}
+                            siteName={row.site.name}
+                            href={`${siteHref(row)}/insights`}
+                            text={{
+                              locale,
+                              messages,
+                              goals: insights.data.goals,
+                            }}
+                          />,
+                        ]
+                      : [];
+                  })}
+                </ul>
+              </CardContent>
+            </Card>
+          ) : null}
           <Card className="gap-0 pb-0">
             <CardHeader className="pb-3">
               <CardTitle className="inline-flex items-center gap-2">

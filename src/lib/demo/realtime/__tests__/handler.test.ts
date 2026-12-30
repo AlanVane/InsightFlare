@@ -1,12 +1,26 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { findSiteProfile } from "@/lib/demo/data/site-profiles";
+import {
+  DEMO_SITE_PROFILES,
+  findSiteProfile,
+} from "@/lib/demo/data/site-profiles";
 import { handleDemoNotificationEmailPreview } from "@/lib/demo/notifications/email-preview";
 import {
   createMockRealtimeSocket,
   type RealtimeSocketLike,
 } from "@/lib/demo/realtime/socket";
 import { handleDemoRequest } from "@/lib/demo/runtime";
+import {
+  analyticsFilterRegistry,
+  formatFilterDsl,
+} from "@/lib/filter-contract";
+import { withRevenueRow } from "@/lib/revenue/filters";
+import {
+  REVENUE_DIMENSIONS,
+  type RevenueBreakdown,
+  type RevenueBreakdownTrend,
+  type RevenueReport,
+} from "@/lib/revenue/report";
 const SITE_ID = "demo-site-001";
 const DAY_MS = 24 * 60 * 60 * 1000;
 const FIXED_FROM = Date.UTC(2026, 0, 5);
@@ -35,13 +49,128 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 describe("mock — handleDemoRequest", () => {
+  it("breaks down demo revenue and filters it like the page does", () => {
+    const request = (
+      path: string,
+      extra: Record<string, string | number> = {},
+    ) =>
+      (
+        handleDemoRequest({
+          path: `/api/private/${path}`,
+          params: { ...ANALYTICS_PARAMS, siteId: "demo-site-002", ...extra },
+        }) as { data: any }
+      ).data;
+    const usd = (report: RevenueReport) =>
+      report.currencies.find((item) => item.currency === "USD");
+    const total = usd(request("revenue-report"))!;
+    expect(total.orders).toBeGreaterThan(0);
+    for (const dimension of REVENUE_DIMENSIONS) {
+      const { items } = request("revenue-breakdown", {
+        currency: "USD",
+        dimension,
+      }) as RevenueBreakdown;
+      // Whoever ordered also visited.
+      for (const row of items)
+        if (row.value !== null && dimension !== "kind")
+          expect(row.visitors, dimension).toBeGreaterThan(0);
+      const trend = request("revenue-breakdown", {
+        currency: "USD",
+        dimension,
+        interval: "day",
+      }) as RevenueBreakdownTrend;
+      expect(
+        trend.items.map((row) => [
+          row.value,
+          String(
+            row.points.reduce(
+              (sum, { grossMinor }) => sum + BigInt(grossMinor),
+              0n,
+            ),
+          ),
+        ]),
+      ).toEqual(items.map((row) => [row.value, row.grossMinor]));
+      expect(items.reduce((sum, row) => sum + row.orders, 0)).toBe(
+        total.orders,
+      );
+      const row = items.find((item) => item.value !== null)!;
+      const document = withRevenueRow(
+        { version: 1, root: null },
+        dimension,
+        row.value,
+      );
+      const filtered = request("revenue-report", {
+        __filterDsl: formatFilterDsl(document),
+      }) as RevenueReport;
+      expect(filtered.diagnostics).toBeNull();
+      expect(usd(filtered), dimension).toMatchObject({
+        grossMinor: row.grossMinor,
+        orders: row.orders,
+      });
+    }
+    const states = ["none", "partial", "full"].map(
+      (refund) =>
+        request("revenue-orders", { currency: "USD", refund, limit: 200 }).items
+          .length,
+    );
+    expect(states.reduce((sum, count) => sum + count, 0)).toBe(total.orders);
+  });
+
+  it("converts demo revenue to one currency", () => {
+    const request = (path: string, extra: Record<string, string | number>) =>
+      handleDemoRequest({
+        path: `/api/private/${path}`,
+        params: { ...ANALYTICS_PARAMS, siteId: "demo-site-002", ...extra },
+      }) as { data: any };
+    const original = request("revenue-report", {}).data as RevenueReport;
+    const { reporting, currencies } = request("revenue-report", {
+      convert: "CNY",
+    }).data as RevenueReport;
+    expect(reporting).toMatchObject({
+      currency: "CNY",
+      originals: ["EUR", "JPY", "USD"],
+    });
+    expect(currencies).toHaveLength(1);
+    expect(currencies[0]!.orders).toBe(
+      original.currencies.reduce((sum, row) => sum + row.orders, 0),
+    );
+    const { items } = request("revenue-breakdown", {
+      convert: "CNY",
+      dimension: "channel",
+    }).data as RevenueBreakdown;
+    expect(items.reduce((sum, row) => sum + Number(row.grossMinor), 0)).toBe(
+      Number(currencies[0]!.grossMinor),
+    );
+    const [order] = request("revenue-orders", { convert: "CNY" }).data.items;
+    expect(Number(order.converted.amountMinor)).toBeGreaterThan(0);
+    // The demo has no rate for every currency.
+    expect(
+      request("revenue-report", { convert: "XCG" }).data.reporting,
+    ).toMatchObject({ currency: null, unavailable: true });
+  });
+
+  it("has revenue on every demo site", () => {
+    for (const { id } of DEMO_SITE_PROFILES) {
+      const { data } = handleDemoRequest({
+        path: "/api/private/revenue-report",
+        params: {
+          ...ANALYTICS_PARAMS,
+          siteId: id,
+          to: FIXED_FROM + 14 * DAY_MS,
+        },
+      }) as { data: RevenueReport };
+      const [main] = data.currencies;
+      expect(main?.orders, id).toBeGreaterThan(0);
+      expect(main!.buyers, id).toBeLessThanOrEqual(data.visitors!);
+    }
+  });
+
   it("exposes revenue only on private analytics and preserves business event identities", () => {
     const params = { ...ANALYTICS_PARAMS, siteId: "demo-site-002" };
     const request = (
       path: string,
       extra: Record<string, string | number> = {},
     ) => handleDemoRequest({ path, params: { ...params, ...extra } });
-    const revenue = asRecord(request("/api/private/revenue-summary"));
+    const revenue = asRecord(request("/api/private/revenue-report"));
     expect(revenue).toMatchObject({
       ok: true,
       data: {
@@ -54,18 +183,12 @@ describe("mock — handleDemoRequest", () => {
       },
     });
     expect(
-      request("/api/private/revenue-summary", { from: params.to }),
+      request("/api/private/revenue-report", { from: params.to }),
     ).toMatchObject({ ok: false, error: { message: "Invalid time window" } });
-    expect(
-      request("/api/private/revenue-summary", {
-        __filterDsl: 'page.path eq "/checkout"',
-      }),
-    ).toMatchObject({
-      ok: false,
-      error: { message: "Filters are not supported for revenue" },
-    });
     for (const route of [
-      "revenue-summary",
+      "revenue-report",
+      "revenue-breakdown",
+      "revenue-orders",
       "events-records",
       "event-record-detail",
       "events-trend",
@@ -760,6 +883,7 @@ describe("mock — handleDemoRequest", () => {
         "visit_hourly_rollup",
         "event_hourly_rollup",
         "notification_tick",
+        "site_insights",
         "database_maintenance",
         "performance_report",
       ]);
@@ -797,8 +921,8 @@ describe("mock — handleDemoRequest", () => {
       const skippedGroup = runs.find((group) => group.status === "skipped");
       expect(skippedGroup).toMatchObject({
         status: "skipped",
-        taskCount: 3,
-        skippedCount: 3,
+        taskCount: 4,
+        skippedCount: 4,
         logsCount: 0,
         runs: expect.arrayContaining([
           expect.objectContaining({
@@ -812,6 +936,10 @@ describe("mock — handleDemoRequest", () => {
           }),
           expect.objectContaining({
             taskKey: "notification_tick",
+            status: "skipped",
+          }),
+          expect.objectContaining({
+            taskKey: "site_insights",
             status: "skipped",
           }),
         ]),
@@ -898,6 +1026,8 @@ describe("mock — handleDemoRequest", () => {
         notificationTestDays: 60,
         notificationAttentionDays: 240,
         notificationDefaultDays: 90,
+        aiUsageDays: 30,
+        insightDays: 365,
       });
 
       const restored = asRecord(
@@ -928,6 +1058,23 @@ describe("mock — handleDemoRequest", () => {
         notificationAttentionDays: 180,
         notificationDefaultDays: 120,
       });
+
+      const saveAi = (body: Record<string, unknown>) =>
+        asRecord(
+          ok(
+            handleDemoRequest({
+              path: "/api/private/admin/ai-config",
+              method: "PATCH",
+              body,
+            }),
+          ).data,
+        );
+      saveAi({ dailyLimit: 3000 });
+      expect(saveAi({ userDailyLimit: 500 })).toMatchObject({
+        dailyLimit: 3000,
+        userDailyLimit: 500,
+      });
+      saveAi({ dailyLimit: 8000, userDailyLimit: 2000 });
 
       const invalidPagination = asRecord(
         handleDemoRequest({
@@ -2299,11 +2446,8 @@ describe("mock — handleDemoRequest", () => {
       "overview-client-language",
       "overview-client-screen-size",
       "overview-geo-country",
-      "overview-geo-region",
-      "overview-geo-city",
       "overview-geo-continent",
       "overview-geo-timezone",
-      "overview-geo-organization",
       "browser-trend",
       "browser-engine-trend",
       "browser-version-breakdown",
@@ -2328,6 +2472,23 @@ describe("mock — handleDemoRequest", () => {
 
       expect(res).toBeDefined();
       expect(ok(res).ok).toBe(true);
+    });
+
+    it.each([
+      "overview-geo-region",
+      "overview-geo-city",
+      "overview-geo-organization",
+    ])("rejects private geo route %s on public shares", (subPath) => {
+      const res = ok(
+        handleDemoRequest({
+          path: `/api/public/share/some-token/${subPath}`,
+          params,
+        }),
+      );
+      expect(res.ok).toBe(false);
+      expect(res).toMatchObject({
+        error: { code: "not_found", message: "Not Found" },
+      });
     });
 
     it("falls back for unsupported public client and geo tabs", () => {

@@ -1,0 +1,662 @@
+// InsightFlare browser SDK kernel (always delivered).
+//
+// Owns installation, privacy mode, the public API, record capture and direct
+// delivery to POST /submit with one passive 401 renewal. Optional features
+// only reach into the kernel through these exports; the kernel never names a
+// feature. Properties ending in "_" are internal and mangled at build time.
+//
+// `cfg` is provided by the assembly wrapper
+// `(cfg=>{ ...kernel, features, boot... })(<server JSON>)`.
+
+import type {
+  CollectContextV1,
+  CollectIdentity,
+  CollectProperties,
+  CollectRecordV1,
+  CollectUaClientHints,
+} from "@insightflare/sdk-core/collect-batch-v1";
+import { compileUrlParameterProjection } from "@insightflare/sdk-config/url-parameter-projection";
+import type {
+  BeforeSendHook,
+  InsightFlareClient,
+  InsightFlareOptions,
+  TrackerMode,
+  TransformUrlHook,
+  UrlContextType,
+} from "./client";
+import type { RuntimeConfig } from "@insightflare/sdk-config/runtime";
+
+declare const cfg: RuntimeConfig;
+
+export type Mode = TrackerMode;
+/** Addresses other than the page itself that transformUrl can change. */
+export type TargetType = Exclude<UrlContextType, "page">;
+export type CaptureRecord = CollectRecordV1;
+
+export interface Visit {
+  id_: string;
+  restored_?: true;
+  /** visit start (ms) */
+  at_: number;
+  href_: string;
+  /** Approved URL for analytics; navigation always uses href_. */
+  displayHref_?: string;
+  /** referrer recorded on the pageview */
+  ref_: string;
+  /** per-visit revision for visibility / leave / identify / performance */
+  rev_: number;
+  /** lifecycle: hidden since (ms), 0 when visible */
+  hidden_?: number;
+  /** lifecycle: leave already recorded */
+  left_?: boolean;
+}
+
+// The Worker chooses one precompiled kernel; this constant is removed
+// during each build. It is not a page-owned option or a wire field.
+declare const IF_PAGE_URL_HOOK: boolean;
+declare const IF_TARGET_URL_HOOK: boolean;
+declare const IF_URL_PARAMETER_POLICY: boolean;
+
+const W = window as unknown as Record<string, unknown>;
+// v6 and v7 must never both collect on one page; v7 also claims the v6 key.
+if (W["__insightflare_tracker_v6__"])
+  throw Error("InsightFlare: already installed");
+
+const resolveEndpoint = (raw?: string, path?: string) => {
+  try {
+    if (!raw) return;
+    const url = path ? new URL(path, raw) : new URL(raw);
+    if (/^https?:$/.test(url.protocol)) return url.href;
+  } catch {}
+};
+
+/** Live options object; read at call time so later edits apply. */
+export const options = () =>
+  (W.insightflareOptions || {}) as InsightFlareOptions;
+const currentScript = document.currentScript as HTMLScriptElement | null;
+export const endpoint =
+  resolveEndpoint(
+    currentScript?.getAttribute?.("src") ? currentScript.src : undefined,
+    "/submit",
+  ) || resolveEndpoint(cfg.endpoint);
+
+/** Shared mutable state. Optional features install only what they use. */
+export const S: {
+  mode_: Mode;
+  /** privacy generation; bumps whenever collected state is invalidated */
+  epoch_: number;
+  visit_?: Visit | null;
+  hadVisit_?: boolean;
+  /** identify(): absent until a user is identified */
+  user_?: string;
+  userName_?: string;
+  props_: CollectProperties;
+  /** eligible record sink: direct POST, queue or the page-hide collector */
+  deliver_: (record: CaptureRecord) => unknown;
+  /** mode hooks, run in assembly order on every change and at boot */
+  modes_: Array<(mode: Mode) => void>;
+  locked_?: boolean;
+  /** may tighten the requested mode (privacy signals, explicit consent) */
+  modePolicy_: (requested: Mode) => Mode;
+  /** set while page-hide hooks run: requests must outlive the page */
+  hiding_?: boolean;
+  /** page-hide queue drain: after all capture hooks, in any fragment order */
+  drain_?: (unload: boolean) => void;
+  defer_?: (record: CaptureRecord) => void;
+  hints_?: () => CollectUaClientHints | undefined;
+  ready_?: Promise<unknown>;
+  visitor_?: () => string | undefined;
+  log_?: (type: string, status?: number) => void;
+  /** Runs the page's hook on a copy; throws if the record is to be dropped. */
+  edit_?: (record: CaptureRecord, hook: BeforeSendHook) => CaptureRecord;
+  /** URL hook variants only; absent code costs ordinary sites nothing. */
+  pageUrlHook_?: {
+    rewritten_: WeakSet<CaptureRecord>;
+    prepare_: (
+      visit: Visit | null | undefined,
+      epoch: number,
+    ) => URL | undefined;
+    target_?: (
+      input: URL,
+      hook: TransformUrlHook,
+      epoch: number,
+      type: UrlContextType,
+    ) => URL;
+  };
+  /** Undefined if the page keeps this address out of the record. */
+  target_?: (url: URL, type: TargetType) => URL | undefined;
+  urlProject?: ReturnType<typeof compileUrlParameterProjection>;
+  pre_?: (defer?: boolean) => void;
+  /** every settled SPA route, with or without a new visit */
+  route_?: (href: string) => void;
+  /** auto-pageview installed: it opens the first Visit */
+  auto_?: boolean;
+  onVisit_?: (visit: Visit) => void;
+  onSkip_?: () => void;
+  finishVitals_?: (timestamp?: number, beforeLeave?: Visit) => void;
+  rotate_?: () => void;
+} = {
+  mode_: "active",
+  epoch_: 0,
+  props_: {},
+  // A visitor may leave before the pageview arrives, and later records need it.
+  deliver_: (record) => post([record], record.kind == "pageview"),
+  modes_: [],
+  modePolicy_: (mode) => mode,
+  ...(IF_URL_PARAMETER_POLICY
+    ? { urlProject: compileUrlParameterProjection(cfg.urlParameterPolicy!) }
+    : {}),
+};
+
+export const uuid = () => crypto.randomUUID();
+export const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
+export const visitDuration = (visit: Visit) =>
+  Math.max(0, Date.now() - visit.at_);
+
+/** A runtime-disabled ordinary feature; unreadable options fail closed. */
+export function off(feature: string) {
+  try {
+    return (options().disable as readonly string[] | undefined)?.includes(
+      feature,
+    );
+  } catch {
+    return true;
+  }
+}
+
+export const allowed = () =>
+  S.mode_ == "active" || (S.mode_ == "pending" && S.defer_);
+
+/** Recheck consent after reading page-owned input. */
+function admits(epoch: number) {
+  syncMode();
+  return epoch == S.epoch_ && allowed();
+}
+
+/** May records captured in `epoch` still be sent? Rereads live options. */
+export const live = (epoch: number) => {
+  syncMode();
+  return S.mode_ == "active" && epoch == S.epoch_;
+};
+
+// ── delivery ──
+
+export const body = (records: CaptureRecord[]) =>
+  JSON.stringify({
+    version: 1,
+    siteId: cfg.site,
+    records,
+  });
+
+/** POST the records.
+ * Resolves false for a terminal privacy drop or undefined on network failure.
+ * Requests started while the page is being hidden use keepalive so they survive
+ * unload. `outlive` asks the same of a visible page, and sends plainly if the
+ * browser refuses. */
+export async function post(records: CaptureRecord[], outlive?: boolean) {
+  if (!endpoint) return false;
+  const epoch = S.epoch_;
+  let keepalive = !!(S.hiding_ || outlive);
+  const noReferrer =
+    IF_URL_PARAMETER_POLICY ||
+    (IF_PAGE_URL_HOOK &&
+      records.some((record) => S.pageUrlHook_!.rewritten_.has(record)));
+  try {
+    // Timers (Queue) reach here without capture: reread live consent.
+    if (!live(epoch)) return false;
+    const send = () =>
+      fetch(endpoint, {
+        // Never send the page's cookies or HTTP credentials, even same-origin.
+        credentials: "omit",
+        ...(noReferrer ? { referrerPolicy: "no-referrer" } : {}),
+        method: "POST",
+        body: body(records),
+        keepalive,
+      });
+    // The page's own requests may have used up the shared keepalive quota.
+    const response = await send().catch((error) => {
+      if (!outlive || !live(epoch)) throw error;
+      keepalive = false;
+      return send();
+    });
+    if (!live(epoch)) return false;
+    S.log_?.("status", response.status);
+    return response;
+  } catch {
+    // Let the delivery mode handle network failures.
+  }
+}
+
+// ── capture ──
+
+/** Drop credentials and the URL parts the site does not collect. */
+export function cleanUrl(url: URL) {
+  url.username = url.password = "";
+  if (!cfg.query) url.search = "";
+  if (!cfg.hash) url.hash = "";
+  return url.href;
+}
+
+/** Validate again after a page-owned hook. Only page paths within the
+ * original origin can change; query parameters and the hash may only be
+ * removed. */
+if (IF_PAGE_URL_HOOK)
+  S.pageUrlHook_ = (() => {
+    const rewritten_ = new WeakSet<CaptureRecord>();
+    function rewrittenUrl(
+      input: URL,
+      hook: TransformUrlHook,
+      epoch: number,
+      type: UrlContextType,
+    ) {
+      const { origin, search, hash } = input;
+      if (
+        !/^https?:$/.test(input.protocol) ||
+        !admits(epoch) ||
+        input.pathname.length > 2048 ||
+        search.length > 2048 ||
+        hash.length > 1024
+      )
+        throw 0;
+      const result = hook(input, Object.freeze({ type }));
+      if (!admits(epoch)) throw 0;
+      const href = result instanceof URL ? result.href : result;
+      if (
+        typeof href !== "string" ||
+        href.length > 5500 ||
+        /[\s\\]/.test(href) ||
+        !/^(?:\/(?!\/)|https?:\/\/)/i.test(href)
+      )
+        throw 0;
+      const parsed = new URL(href, origin);
+      if (
+        parsed.origin !== origin ||
+        parsed.username ||
+        parsed.password ||
+        parsed.pathname.startsWith("//") ||
+        parsed.pathname.length > 2048
+      )
+        throw 0;
+      cleanUrl(parsed);
+      // Compare decoded pairs: URLSearchParams edits can change the encoding.
+      const pairs = (value: string) =>
+        [...new URLSearchParams(value)].map((pair) => JSON.stringify(pair));
+      const left = pairs(search);
+      if (
+        parsed.search.length > 2048 ||
+        pairs(parsed.search).some((pair) => {
+          const at = left.indexOf(pair);
+          left.splice(at, 1);
+          return at < 0;
+        }) ||
+        (parsed.hash && parsed.hash !== hash)
+      )
+        throw 0;
+      return parsed;
+    }
+
+    /** Frozen display URL for Visit-bound snapshots. Standalone records still
+     * require their own current page hook decision. */
+    function prepare_(visit: Visit | null | undefined, epoch: number) {
+      if (visit?.displayHref_) return new URL(visit.displayHref_);
+      const hook = options().transformUrl;
+      if (hook === undefined) return;
+      const url = new URL(visit?.href_ ?? location.href);
+      cleanUrl(url);
+      if (IF_URL_PARAMETER_POLICY) {
+        const fields = S.urlProject!({ query: url.search, hash: url.hash });
+        url.search = fields.query ?? "";
+        url.hash = fields.hash ?? "";
+      }
+      return rewrittenUrl(url, hook, epoch, "page");
+    }
+    return {
+      rewritten_,
+      prepare_,
+      ...(IF_TARGET_URL_HOOK ? { target_: rewrittenUrl } : {}),
+    };
+  })();
+
+/** Page context of `visit`, or of the current page outside a visit. */
+function context(visit?: Visit | null, display?: URL): CollectContextV1 {
+  const url =
+    (IF_PAGE_URL_HOOK && display) || new URL(visit?.href_ ?? location.href);
+  const referrer = visit?.ref_;
+  // A site that requested a rewrite but has not enabled the capability
+  // must not silently transmit the raw URL. The validator is not shipped.
+  // An unreadable option throws here too, and capture drops the record.
+  if (!IF_PAGE_URL_HOOK && options().transformUrl !== undefined) throw 0;
+  // about:, data: and other pages without a real path are not collected.
+  if (url.pathname[0] != "/") throw 0;
+  cleanUrl(url);
+  if (IF_URL_PARAMETER_POLICY) {
+    const fields = S.urlProject!({ query: url.search, hash: url.hash });
+    url.search = fields.query ?? "";
+    url.hash = fields.hash ?? "";
+  }
+  return {
+    hostname: url.hostname,
+    pathname: url.pathname.slice(0, 2048),
+    query: url.search.slice(0, 2048),
+    hash: url.hash.slice(0, 1024),
+    title: document.title.slice(0, 1024),
+    referrerUrl:
+      // Referrers are absolute: document.referrer or a Visit's href.
+      referrer &&
+      (IF_URL_PARAMETER_POLICY
+        ? (() => {
+            const previous = new URL(referrer);
+            cleanUrl(previous);
+            if (previous.hostname === url.hostname) {
+              const fields = S.urlProject!({
+                query: previous.search,
+                hash: previous.hash,
+              });
+              previous.search = fields.query ?? "";
+              previous.hash = fields.hash ?? "";
+            }
+            return previous.href.slice(0, 2000);
+          })()
+        : cleanUrl(new URL(referrer)).slice(0, 2000)),
+    language: navigator.language,
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    screenWidth: screen.width,
+    screenHeight: screen.height,
+    uaClientHints: S.hints_?.(),
+  };
+}
+
+type Facts<T = CaptureRecord> = T extends CaptureRecord
+  ? Omit<T, "recordId" | "occurredAt" | "context">
+  : never;
+type RevisionFacts<T = Facts> = T extends { revision: number }
+  ? Omit<T, "visitId" | "revision">
+  : never;
+
+// Developer hooks must not re-enter capture.
+let hooking = false;
+
+/** Where a link leads, as the page wants it recorded. Its hook only gets to see
+ * the parts that can be recorded at all. */
+if (IF_TARGET_URL_HOOK)
+  S.target_ = (url, type) => {
+    const epoch = S.epoch_;
+    if (hooking || !live(epoch)) return;
+    hooking = true;
+    try {
+      const hook = options().transformUrl;
+      if (!live(epoch)) return;
+      const plain = new URL(url.origin + url.pathname);
+      return hook === undefined
+        ? plain
+        : S.pageUrlHook_!.target_!(plain, hook, epoch, type);
+    } catch {
+      syncMode();
+    } finally {
+      hooking = false;
+    }
+  };
+
+/** Build one immutable record, apply hooks once, then route it. The deep
+ * copy also takes page data (and runs its getters) inside this generation. */
+export function capture(fields: Facts, visit = S.visit_, at = Date.now()) {
+  // Live consent is reread before any page data or developer hook is touched.
+  syncMode();
+  if (hooking || !allowed()) return;
+  const epoch = S.epoch_;
+  hooking = true;
+  try {
+    const display = IF_PAGE_URL_HOOK
+      ? S.pageUrlHook_!.prepare_(visit, epoch)
+      : undefined;
+    let record = clone({
+      ...fields,
+      recordId: uuid(),
+      occurredAt: at,
+      context: IF_PAGE_URL_HOOK ? context(visit, display) : context(visit),
+    } as CaptureRecord);
+    if (IF_PAGE_URL_HOOK && display && !admits(epoch)) return;
+    const hook = options().beforeSend;
+    // Without the site setting S.edit_ is not delivered, and this throws: a
+    // page that wants to change its records must not send the unchanged ones.
+    if (hook) record = S.edit_!(record, hook);
+    if (!admits(epoch)) return;
+    if (IF_PAGE_URL_HOOK && display) {
+      if (visit && record.kind === "pageview")
+        visit.displayHref_ = display.href;
+      S.pageUrlHook_!.rewritten_.add(record);
+    }
+    S.log_?.(record.kind);
+    (S.mode_ == "active" ? S.deliver_ : S.defer_!)(record);
+    return record;
+  } catch {
+    // Hooks and unserializable data fail closed.
+    syncMode();
+  } finally {
+    hooking = false;
+  }
+}
+
+export const visitRecord = (visit: Visit, fields: RevisionFacts) =>
+  capture(
+    { ...fields, visitId: visit.id_, revision: ++visit.rev_ } as Facts,
+    visit,
+  );
+
+// Prevents synchronous settle() inside S.onVisit_ hooks (e.g. siteSearch,
+// engagement, layer, onLeave) from opening a pending SPA route mid-chain.
+let visiting = 0;
+
+export function startVisit(
+  navigation?: "initial" | "route" | "restore",
+  referrer = (IF_PAGE_URL_HOOK ? S.visit_?.displayHref_ : undefined) ??
+    S.visit_?.href_ ??
+    document.referrer,
+  at = Date.now(),
+  href = location.href,
+) {
+  const reentrant = hooking;
+  syncMode();
+  const epoch = S.epoch_;
+  const visit: Visit = {
+    id_: uuid(),
+    restored_: navigation === "restore" ? true : undefined,
+    at_: at,
+    href_: href,
+    ref_: referrer,
+    rev_: 0,
+  };
+  const sent = capture(
+    {
+      kind: "pageview",
+      visitId: visit.id_,
+      startedAt: at,
+      visitorId: S.visitor_?.(),
+      userId: S.user_,
+      userName: S.user_ && S.userName_,
+      previousVisitId: S.visit_?.id_,
+      navigation,
+    },
+    visit,
+    at,
+  );
+  if (sent || (!reentrant && admits(epoch))) {
+    // A dropped pageview must not give subsequent events the previous
+    // Visit's URL/identity. Observe later routes without inventing a Visit.
+    S.visit_ = sent ? visit : null;
+    S.hadVisit_ = true;
+    visiting++;
+    try {
+      if (sent) S.onVisit_?.(visit);
+      else S.onSkip_?.();
+    } finally {
+      visiting--;
+    }
+    if (!visiting) S.pre_?.(true);
+  }
+}
+
+// ── privacy mode ──
+
+let once = new Set<string>();
+let observed: Mode | undefined;
+let requested: Mode = "active";
+
+/** Unknown modes fail closed: nothing is collected or sent until a known
+ * mode is set again. An installed privacy policy may tighten the request. */
+export function setMode(next: Mode) {
+  requested = next;
+  if (S.locked_) return;
+  const mode = S.modePolicy_(next);
+  // A page-owned getter can request a different mode during a policy read.
+  if (next != requested || S.mode_ == mode) return;
+  // Leaving "active" or disabling forgets everything collected so far.
+  if (mode == "disabled" || S.mode_ == "active") {
+    S.epoch_++;
+    S.visit_ = null;
+    S.user_ = S.userName_ = undefined;
+    S.props_ = {};
+    once = new Set();
+    if (mode == "disabled") S.hadVisit_ = false;
+  }
+  S.mode_ = mode;
+  for (const hook of S.modes_) if (S.mode_ == mode) hook(mode);
+}
+
+/** A live option replaces the requested mode only when it changes. Installed
+ * privacy policies are still rechecked at every existing consent checkpoint;
+ * without one this repeats the current mode, which does nothing. */
+export function syncMode() {
+  try {
+    const mode = options().mode;
+    setMode((mode != observed && (observed = mode)) || requested);
+  } catch {
+    setMode("disabled");
+  }
+}
+
+/** Live mode plus a pending SPA route, before anything is captured. */
+export const settle = () => {
+  syncMode();
+  if (!visiting) S.pre_?.();
+};
+
+// ── public API ──
+
+const name = (value: unknown) =>
+  typeof value == "string" ? value.trim().slice(0, 255) : "";
+
+/** Run a public call in the current consent generation. Page input (getters,
+ * hooks) may change it; state is only written if it did not. Calls made from
+ * a developer hook cannot capture (see `hooking`). */
+function input<T>(run: (epoch: number) => T) {
+  try {
+    settle();
+    if (allowed()) return run(S.epoch_);
+  } catch {
+    // Throwing input still may have revoked consent.
+    syncMode();
+  }
+}
+
+/** An event belongs to its visit or, without one, to the visitor. */
+export const identityOf = (visit?: Visit | null): CollectIdentity =>
+  visit
+    ? { kind: "visit", visitId: visit.id_ }
+    : {
+        kind: "standalone",
+        visitorId: S.visitor_?.(),
+        userId: S.user_,
+      };
+
+const track = (event: unknown, data?: unknown, single?: boolean) =>
+  !!input((epoch) => {
+    const eventName = name(event);
+    // trackOnce remembers at most 1000 names.
+    if (!eventName || (single && (once.size > 999 || once.has(eventName))))
+      return;
+    const visit = S.visit_;
+    // Top-level getters run here; a generation change voids the call.
+    const properties = { ...S.props_, ...(typeof data == "object" && data) };
+    if (
+      admits(epoch) &&
+      capture({
+        kind: "event",
+        name: eventName,
+        properties,
+        identity: identityOf(visit),
+      })
+    ) {
+      if (single) once.add(eventName);
+      return 1;
+    }
+  });
+
+export const api: InsightFlareClient = {
+  version: "7",
+  siteId: cfg.site,
+  track,
+  trackOnce: (event, data) => track(event, data, true),
+  page() {
+    input(() => startVisit(S.visit_ ? "route" : undefined));
+  },
+  identify(userId, opts) {
+    input((epoch) => {
+      const id = name(userId);
+      const label = name(opts?.name);
+      if (!admits(epoch) || !id) return;
+      S.user_ = id;
+      S.userName_ = label;
+      if (S.visit_)
+        visitRecord(S.visit_, {
+          kind: "identify",
+          userId: id,
+          userName: label,
+        });
+    });
+  },
+  reset() {
+    input((epoch) => {
+      const visit = S.visit_;
+      if (visit) {
+        S.finishVitals_?.();
+        visitRecord(visit, {
+          kind: "leave",
+          reason: "manual",
+          durationMs: visitDuration(visit),
+        });
+      }
+      // A hook may have revoked consent while the leave was captured.
+      if (epoch != S.epoch_) return;
+      S.user_ = S.userName_ = undefined;
+      S.rotate_?.();
+      if (visit) {
+        S.visit_ = null;
+        startVisit(undefined, "");
+      }
+    });
+  },
+  setGlobalProperties(props) {
+    input((epoch) => {
+      const next = clone({ ...S.props_, ...props }) as CollectProperties;
+      if (admits(epoch)) S.props_ = next;
+    });
+  },
+  clearGlobalProperties() {
+    S.props_ = {};
+  },
+  // A pending visit is not reported yet, so its ID must not leave the page.
+  getVisitId: () =>
+    input(() => (S.mode_ == "active" && S.visit_?.id_) || null) ?? null,
+  setMode,
+  getMode: () => (syncMode(), S.mode_),
+  flush() {},
+  debug() {},
+};
+
+export function boot() {
+  W["__insightflare_tracker_v6__"] = W.insightflare = api;
+  // Mode hooks are idempotent; run them for the initial (or live) mode.
+  syncMode();
+  for (const hook of S.modes_) hook(S.mode_);
+}

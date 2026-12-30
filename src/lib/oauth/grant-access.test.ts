@@ -8,6 +8,7 @@ import { createDatabaseRuntime } from "@/lib/db";
 import { createSqliteD1Database } from "@/lib/db/__tests__/sqlite-d1";
 import { createSessionToken } from "@/lib/edge/auth/session-auth";
 import type { Env } from "@/lib/edge/types";
+import { withPayload } from "@/lib/mcp/__tests__/tool-payload";
 import { mcp } from "@/lib/mcp/server";
 import { toolsForUser } from "@/lib/mcp/user-dispatch";
 
@@ -514,9 +515,10 @@ describe("resource resolution", () => {
         data: { name: "Forbidden" },
       }),
     ).rejects.toThrow("denied");
+    // Reading a site's definition takes site:read, not analysis:read.
     await expect(
       run("get_resource", { subject, type: "site", id: "a1" }),
-    ).rejects.toThrow("denied");
+    ).resolves.toMatchObject({ data: { id: "a1" } });
     await expect(
       run("get_resource", { subject, type: "tracking_settings", id: "a2" }),
     ).rejects.toThrow("invalid_input");
@@ -948,6 +950,25 @@ describe("resource resolution", () => {
       },
     });
 
+    // Query rules cannot match parameters the site no longer records.
+    const queryRules = (await run("update_site_settings", {
+      ...ruleInput,
+      expectedVersion: rules.version,
+      data: { queryParameters: ["token"] },
+      dryRun: false,
+    })) as { version: string };
+    for (const dryRun of [true, false])
+      await expect(
+        run("update_site_settings", {
+          subject,
+          id: siteId,
+          type: "tracking",
+          expectedVersion: queryRules.version,
+          dryRun,
+          data: { trackQuery: false },
+        }),
+      ).rejects.toThrow("validation_failed");
+
     db.prepare("DELETE FROM sites WHERE id=?").run(siteId);
     await expect(run("create_site", createInput)).rejects.toThrow("conflict");
     expect(
@@ -1348,44 +1369,45 @@ describe("V2 user-owned token exchange", () => {
         issuer,
         () => {},
       );
+      const body = (await response.json()) as {
+        result?: {
+          isError?: boolean;
+          content?: { text?: string }[];
+          tools?: { name: string }[];
+        };
+      };
       return {
         status: response.status,
-        body: (await response.json()) as {
-          result?: {
-            isError?: boolean;
-            structuredContent?: Record<string, unknown>;
-            tools?: { name: string }[];
-          };
-        },
+        body: { ...body, result: body.result && withPayload(body.result) },
       };
     };
     const call = (name: string, args: Record<string, unknown>) =>
       rpc("tools/call", { name, arguments: args });
     const ctx = await call("get_context", {});
-    expect(ctx.body.result?.structuredContent).toMatchObject({
+    expect(ctx.body.result?.payload).toMatchObject({
       authentication: "oauth",
       accessMode: "all",
     });
-    expect(ctx.body.result?.structuredContent).not.toHaveProperty("teamId");
+    expect(ctx.body.result?.payload).not.toHaveProperty("teamId");
     const list = await rpc("tools/list", {});
     expect(
       list.body.result?.tools?.some((t) => t.name === "save_resource"),
     ).toBe(true);
     const teams = await call("discover", { type: "team", limit: 1 });
-    expect(teams.body.result?.structuredContent).toMatchObject({
+    expect(teams.body.result?.payload).toMatchObject({
       teams: [{ id: "a" }],
       cursor: "a",
       hasMore: true,
     });
     const sitePage = await call("discover", { type: "site", limit: 1 });
-    const cursor = sitePage.body.result?.structuredContent?.cursor;
+    const cursor = sitePage.body.result?.payload?.cursor;
     expect(typeof cursor).toBe("string");
-    expect(sitePage.body.result?.structuredContent).toMatchObject({
+    expect(sitePage.body.result?.payload).toMatchObject({
       sites: [{ id: "a1" }],
       hasMore: true,
     });
     const nextPage = await call("discover", { type: "site", limit: 1, cursor });
-    expect(nextPage.body.result?.structuredContent).toMatchObject({
+    expect(nextPage.body.result?.payload).toMatchObject({
       sites: [{ id: "a2" }],
     });
     const changedSearch = await call("discover", {
@@ -1396,7 +1418,7 @@ describe("V2 user-owned token exchange", () => {
     });
     expect(changedSearch.body.result).toMatchObject({
       isError: true,
-      structuredContent: { code: "invalid_cursor", retryable: false },
+      payload: { code: "invalid_cursor", retryable: false },
     });
     db.exec(
       "UPDATE oauth_grants SET revision=revision+1 WHERE id='everything'",
@@ -1408,46 +1430,54 @@ describe("V2 user-owned token exchange", () => {
     });
     expect(staleRevision.body.result).toMatchObject({
       isError: true,
-      structuredContent: { code: "invalid_cursor" },
+      payload: { code: "invalid_cursor" },
     });
     const sites = await call("discover", { type: "site", search: "B1" });
-    expect(sites.body.result?.structuredContent).toMatchObject({
-      sites: [
-        {
-          id: "b1",
-          teamId: "b",
-          scopes: [
-            "analytics:read",
-            "analysis:read",
-            "site:read",
-            "tracking:read",
-          ],
-        },
-      ],
+    expect(sites.body.result?.payload).toMatchObject({
+      everySite: {
+        teamId: "b",
+        scopes: [
+          "analytics:read",
+          "analysis:read",
+          "site:read",
+          "tracking:read",
+        ],
+      },
+      sites: [{ id: "b1" }],
       hasMore: false,
     });
+    // Two teams, two roles: each site says what it allows.
+    const mixed = (await call("discover", { type: "site" })).body.result
+      ?.payload;
+    expect(mixed).not.toHaveProperty("everySite");
+    expect(mixed.sites).toMatchObject([
+      { id: "a1", teamId: "a", scopes: expect.any(Array) },
+      { id: "a2", teamId: "a", scopes: expect.any(Array) },
+      { id: "b1", teamId: "b", scopes: expect.any(Array) },
+      { id: "b2", teamId: "b", scopes: expect.any(Array) },
+    ]);
     expect(
       (await call("discover", { type: "site", teamId: "a" })).body.result
-        ?.structuredContent,
+        ?.payload,
     ).toMatchObject({
       sites: [{ id: "a1" }, { id: "a2" }],
       hasMore: false,
     });
     expect(
       (await call("discover", { type: "site", teamId: "c" })).body.result
-        ?.structuredContent,
+        ?.payload,
     ).toMatchObject({
       sites: [],
       hasMore: false,
     });
     const query = (id: string, type: "site" | "team" = "site") => ({
-      type: "overview",
+      type: "traffic",
       mode: "validate",
       subject: { type, id },
     });
     for (const id of ["a1", "b1"]) {
       const result = await call("query", query(id));
-      expect(result.body.result?.structuredContent).toMatchObject({
+      expect(result.body.result?.payload).toMatchObject({
         executed: false,
         operation: "overview",
       });
@@ -1455,18 +1485,18 @@ describe("V2 user-owned token exchange", () => {
     expect((await call("query", query("c1"))).body.result?.isError).toBe(true);
     const metricCatalog = await call("discover", {
       type: "metric",
-      queryType: "comparison_breakdown",
+      queryType: "traffic.breakdown",
       subject: { type: "site", id: "a1" },
     });
-    expect(metricCatalog.body.result?.structuredContent).toMatchObject({
+    expect(metricCatalog.body.result?.payload).toMatchObject({
       items: [{ id: "views" }, { id: "sessions" }, { id: "visitors" }],
     });
     const teamMetrics = await call("discover", {
       type: "metric",
-      queryType: "performance",
+      queryType: "performance.summary",
       subject: { type: "team", id: "a" },
     });
-    expect(teamMetrics.body.result?.structuredContent).toMatchObject({
+    expect(teamMetrics.body.result?.payload).toMatchObject({
       items: [],
     });
     expect(
@@ -1480,25 +1510,26 @@ describe("V2 user-owned token exchange", () => {
       ).body.result?.isError,
     ).toBe(true);
     const breakdown = {
-      type: "comparison_breakdown",
+      type: "traffic",
+      view: "breakdown",
       subject: { type: "site", id: "a1" },
       mode: "validate",
+      compareTo: { timeRange: { kind: "preset", preset: "last_7_days" } },
       params: {
-        reference: { kind: "preset", preset: "last_7_days" },
         dimension: "geo.country",
         metrics: ["views", "sessions", "visitors"],
       },
     };
-    expect(
-      (await call("query", breakdown)).body.result?.structuredContent,
-    ).toMatchObject({ executed: false });
+    expect((await call("query", breakdown)).body.result?.payload).toMatchObject(
+      { executed: false },
+    );
     const unsupportedMetric = await call("query", {
       ...breakdown,
       params: { ...breakdown.params, metrics: ["bounceRate"] },
     });
     expect(unsupportedMetric.body.result).toMatchObject({
       isError: true,
-      structuredContent: {
+      payload: {
         code: "invalid_params",
         issues: [{ path: ["params", "metrics", 0] }],
       },
@@ -1532,7 +1563,7 @@ describe("V2 user-owned token exchange", () => {
     });
     expect(invalidOuter.body.result).toMatchObject({
       isError: true,
-      structuredContent: {
+      payload: {
         code: "invalid_params",
         issues: [{ path: ["mode"] }],
       },
@@ -1548,14 +1579,15 @@ describe("V2 user-owned token exchange", () => {
         to: "2020-01-02T00:00:00Z",
       },
     });
-    expect(realtime.body.result?.structuredContent).toMatchObject({
+    expect(realtime.body.result?.payload).toMatchObject({
       executed: false,
       ignoredParameters: ["timeRange"],
       observationWindowMs: 300_000,
     });
-    expect(realtime.body.result?.structuredContent).not.toHaveProperty("range");
+    expect(realtime.body.result?.payload).not.toHaveProperty("range");
     const missingDimension = await call("query", {
-      type: "breakdown",
+      type: "traffic",
+      view: "breakdown",
       subject: { type: "site", id: "a1" },
       mode: "validate",
     });
@@ -1575,7 +1607,7 @@ describe("V2 user-owned token exchange", () => {
         { id: "c", ...query("c1") },
       ],
     });
-    expect(result.body.result?.structuredContent).toMatchObject({
+    expect(result.body.result?.payload).toMatchObject({
       partial: true,
       results: [
         { id: "a", ok: true },
@@ -1590,7 +1622,7 @@ describe("V2 user-owned token exchange", () => {
         { id: "denied", ...query("c1") },
       ],
     });
-    expect(invalidBatch.body.result?.structuredContent).toMatchObject({
+    expect(invalidBatch.body.result?.payload).toMatchObject({
       partial: true,
       results: [
         { id: "valid", ok: true },
@@ -1598,29 +1630,30 @@ describe("V2 user-owned token exchange", () => {
           id: "bad",
           ok: false,
           error: "invalid_params",
-          help: { topic: "query", item: "overview", detail: "schema" },
+          help: { topic: "query", item: "traffic.summary", detail: "schema" },
         },
         { id: "denied", ok: false, error: "unavailable" },
       ],
     });
     const teamSitesQuery = {
-      type: "team_sites",
+      type: "traffic",
+      view: "sites",
       mode: "validate",
       subject: { type: "team", id: "a" },
     };
     const withoutTrend = await call("query", teamSitesQuery);
-    expect(withoutTrend.body.result?.structuredContent).toMatchObject({
+    expect(withoutTrend.body.result?.payload).toMatchObject({
       executed: false,
       params: { limit: 20 },
     });
-    expect(withoutTrend.body.result?.structuredContent).not.toHaveProperty(
+    expect(withoutTrend.body.result?.payload).not.toHaveProperty(
       "params.interval",
     );
     const withTrend = await call("query", {
       ...teamSitesQuery,
       params: { interval: "week" },
     });
-    expect(withTrend.body.result?.structuredContent).toMatchObject({
+    expect(withTrend.body.result?.payload).toMatchObject({
       executed: false,
       params: { interval: "week", limit: 20 },
     });
@@ -1634,26 +1667,28 @@ describe("V2 user-owned token exchange", () => {
     );
     expect(
       (await call("discover", { type: "team", search: "Empty" })).body.result
-        ?.structuredContent,
+        ?.payload,
     ).toMatchObject({
       teams: [{ id: "empty" }],
     });
     const empty = await call("query", {
-      type: "team_sites",
+      type: "traffic",
+      view: "sites",
       subject: { type: "team", id: "empty" },
     });
-    expect(empty.body.result?.structuredContent).toMatchObject({
+    expect(empty.body.result?.payload).toMatchObject({
       data: { items: [], pagination: { hasMore: false } },
     });
     // Every comparison costs four units; across two teams the fourth is rejected.
     const heavy = [0, 1, 2, 3].map((i) => ({
       id: "q" + i,
-      type: "team_sites",
+      type: "traffic",
+      view: "sites",
       mode: "validate",
       subject: { type: "team", id: i % 2 ? "b" : "a" },
     }));
     const limited = await call("query_batch", { queries: heavy });
-    expect(limited.body.result?.structuredContent).toMatchObject({
+    expect(limited.body.result?.payload).toMatchObject({
       partial: true,
       results: [
         { ok: true },

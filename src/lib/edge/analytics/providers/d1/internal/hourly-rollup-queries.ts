@@ -1,7 +1,8 @@
 import { normalizeTimeZone } from "@/lib/analytics/time-zone";
-import { createDatabaseRuntime, D1_MAX_BOUND_PARAMETERS } from "@/lib/db";
+import { D1_MAX_BOUND_PARAMETERS } from "@/lib/db";
 import { type StoredRollupRow } from "@/lib/edge/analytics/contract/hourly-rollup";
 import { runWithStaticSqlTemplate } from "@/lib/edge/analytics-engine/query-registry";
+import { catchUpReplicaReads } from "@/lib/edge/observability/bindings";
 import { sitePksFromSiteIdsSql } from "@/lib/edge/sites/identity-sql";
 import type { Env } from "@/lib/edge/types";
 import { ONE_HOUR_MS, resolveSessionWindowMinutes } from "@/lib/edge/utils";
@@ -38,7 +39,12 @@ import {
   REALTIME_LOW_CARDINALITY_MAX_KEYS,
 } from "@/lib/realtime/types";
 
-import { buildTimeBuckets, timeBucketTimestamp } from "./core-time";
+import { analyticsReader } from "./core-sources";
+import {
+  buildTimeBuckets,
+  type TimeBucket,
+  timeBucketTimestamp,
+} from "./core-time";
 import type {
   FilterDocument,
   Interval,
@@ -252,6 +258,14 @@ function addMetricAccumulator(
     addOverviewSessionCount(target.sessionCounts, sessionId, count);
   }
 }
+/** UTC full-hour candidate bounds; site checkpoints may shorten them. */
+export function fullHourlyRollupBounds(window: QueryWindow) {
+  const firstFullHour = Math.ceil(window.startMs / ONE_HOUR_MS);
+  const endExclusiveHour = Math.floor(window.endExclusiveMs / ONE_HOUR_MS);
+  return firstFullHour < endExclusiveHour
+    ? { firstFullHour, endExclusiveHour }
+    : null;
+}
 function splitRollupWindow(
   window: QueryWindow,
   aggregatedUntilHour: number,
@@ -261,8 +275,9 @@ function splitRollupWindow(
   prefix: QueryWindow | null;
   suffix: QueryWindow | null;
 } | null {
-  const firstFullHour = Math.ceil(window.startMs / ONE_HOUR_MS);
-  const endExclusiveHour = Math.floor(window.endExclusiveMs / ONE_HOUR_MS);
+  const bounds = fullHourlyRollupBounds(window);
+  if (!bounds) return null;
+  const { firstFullHour, endExclusiveHour } = bounds;
   const aggregatedEndExclusiveHour = aggregatedUntilHour + 1;
   const rollupEndExclusiveHour = Math.min(
     endExclusiveHour,
@@ -299,7 +314,7 @@ async function queryAggregationStates(
     const result = await runWithStaticSqlTemplate(
       { id: "analytics.rollup.aggregation_state", variant: "rollup" },
       () =>
-        createDatabaseRuntime(env.DB).all<AggregationStateRow>({
+        analyticsReader(env).all<AggregationStateRow>({
           sql: `
       SELECT site_id AS siteId, aggregated_until_hour AS aggregatedUntilHour
       FROM visit_hourly_aggregation_state
@@ -349,6 +364,18 @@ function groupSitesByRollupWindow(
   }
   return [...groups.values()];
 }
+/** Prove none of the selected sites would use the Overview rollup path.
+ * The grouped raw reader rechecks this in its own D1 snapshot. */
+export async function allOverviewSitesUseRaw(
+  env: Env,
+  siteIds: string[],
+  window: QueryWindow,
+): Promise<boolean> {
+  if (!fullHourlyRollupBounds(window)) return true;
+  const states = await queryAggregationStates(env, siteIds);
+  return groupSitesByRollupWindow(siteIds, states, window).length === 0;
+}
+
 async function queryDetailAccumulatorsForSites(
   env: Env,
   siteIds: string[],
@@ -363,7 +390,7 @@ async function queryDetailAccumulatorsForSites(
     const result = await runWithStaticSqlTemplate(
       { id: "analytics.rollup.visit_details", variant: "raw.unfiltered" },
       () =>
-        createDatabaseRuntime(env.DB).all<OverviewDetailVisitRow>({
+        analyticsReader(env).all<OverviewDetailVisitRow>({
           sql: `
       SELECT
         site_id AS siteId,
@@ -402,7 +429,7 @@ async function queryStoredRollupsForSites(
     const result = await runWithStaticSqlTemplate(
       { id: "analytics.rollup.hourly_rows", variant: "rollup" },
       () =>
-        createDatabaseRuntime(env.DB).all<RollupReadRow>({
+        analyticsReader(env).all<RollupReadRow>({
           sql: `
       SELECT
         site_id AS siteId,
@@ -430,6 +457,28 @@ async function queryStoredRollupsForSites(
       left.siteId.localeCompare(right.siteId),
   );
 }
+/** The stored hours and the raw edges around them are independent reads. */
+function readRollupGroup<Detail>(
+  env: Env,
+  { siteIds, split }: RollupWindowGroup,
+  diagnostics: D1ReadDiagnostics | undefined,
+  readEdge: (edge: QueryWindow) => Promise<Detail>,
+): Promise<[RollupReadRow[], Detail[]]> {
+  return Promise.all([
+    queryStoredRollupsForSites(
+      env,
+      siteIds,
+      split.rollupStartHour,
+      split.rollupEndExclusiveHour,
+      diagnostics,
+    ),
+    Promise.all(
+      [split.prefix, split.suffix]
+        .filter((edge) => edge !== null)
+        .map(readEdge),
+    ),
+  ]);
+}
 export async function queryOverviewForSitesFromHourlyRollupsPartial(
   env: Env,
   siteIds: string[],
@@ -449,24 +498,17 @@ export async function queryOverviewForSitesFromHourlyRollupsPartial(
       return next;
     };
 
-    for (const rollup of await queryStoredRollupsForSites(
+    const [rollups, details] = await readRollupGroup(
       env,
-      group.siteIds,
-      group.split.rollupStartHour,
-      group.split.rollupEndExclusiveHour,
+      group,
       diagnostics,
-    )) {
+      (edge) =>
+        queryDetailAccumulatorsForSites(env, group.siteIds, edge, diagnostics),
+    );
+    for (const rollup of rollups) {
       addStoredRollup(ensure(rollup.siteId), rollup);
     }
-
-    for (const detailWindow of [group.split.prefix, group.split.suffix]) {
-      if (!detailWindow) continue;
-      const detail = await queryDetailAccumulatorsForSites(
-        env,
-        group.siteIds,
-        detailWindow,
-        diagnostics,
-      );
+    for (const detail of details) {
       for (const [siteId, accumulator] of detail.entries()) {
         addMetricAccumulator(ensure(siteId), accumulator);
       }
@@ -752,7 +794,7 @@ function addDetailToTrend(
     row.startedAt,
   );
 }
-async function* queryDetailVisitBatchesForSites(
+async function queryDetailVisitBatchesForSites(
   env: Env,
   siteIds: string[],
   window: QueryWindow,
@@ -762,8 +804,10 @@ async function* queryDetailVisitBatchesForSites(
   captureActivity = false,
   edgeFromMs?: number,
   durationFromMs?: number,
-): AsyncGenerator<DetailVisitRow[]> {
-  if (siteIds.length === 0 || window.endExclusiveMs <= window.startMs) return;
+): Promise<DetailVisitRow[][]> {
+  const batches: DetailVisitRow[][] = [];
+  if (siteIds.length === 0 || window.endExclusiveMs <= window.startMs)
+    return batches;
   // All consumers use commutative counters and minimum timestamps. Avoid
   // copying or sorting every raw visit across site chunks.
   for (const chunk of siteIdChunks(
@@ -775,7 +819,7 @@ async function* queryDetailVisitBatchesForSites(
     const result = await runWithStaticSqlTemplate(
       { id: "analytics.rollup.trend_visit_details", variant: "raw.unfiltered" },
       () =>
-        createDatabaseRuntime(env.DB).all<DetailVisitRow>({
+        analyticsReader(env).all<DetailVisitRow>({
           sql: `
       SELECT
         site_id AS siteId,
@@ -807,8 +851,9 @@ async function* queryDetailVisitBatchesForSites(
         }),
     );
     recordD1RowsRead(diagnostics, result);
-    yield result.results;
+    batches.push(result.results);
   }
+  return batches;
 }
 export interface SiteTrendRow extends TrendAggregateRow {
   siteId: string;
@@ -867,7 +912,7 @@ export async function queryOverviewAndTrendForSitesFromHourlyRollupsPartial(
   window: QueryWindow,
   interval: Interval | null,
   diagnostics?: D1ReadDiagnostics,
-  options?: { viewsBaselineTailFromMs: number; includeViewsTrend?: boolean },
+  options?: { viewsBaselineTailFromMs?: number; includeViewsTrend?: boolean },
 ): Promise<HourlyRollupOverviewAndTrend> {
   const overview = new Map<string, OverviewAggregateRow>();
   if (siteIds.length === 0) return { overview, trend: new Map() };
@@ -877,9 +922,12 @@ export async function queryOverviewAndTrendForSitesFromHourlyRollupsPartial(
     interval && canUseHourlyRollupsForTrend(buckets)
       ? new Map<string, SiteTrendRow[]>()
       : null;
+  const requestedTail = options?.viewsBaselineTailFromMs;
+  // The browser continues these numbers with the visits that it receives live,
+  // and takes for granted that the ones before those are all in here.
+  if (requestedTail !== undefined) catchUpReplicaReads(env);
   const states = await queryAggregationStates(env, siteIds, diagnostics);
   let viewsBaseline: RealtimeViewsBaseline | undefined;
-  const requestedTail = options?.viewsBaselineTailFromMs;
 
   for (const group of groupSitesByRollupWindow(siteIds, states, window)) {
     // The tail must be wholly inside the already-read raw suffix. Never
@@ -939,13 +987,28 @@ export async function queryOverviewAndTrendForSitesFromHourlyRollupsPartial(
       return next;
     };
 
-    for (const rollup of await queryStoredRollupsForSites(
+    const [rollups, details] = await readRollupGroup(
       env,
-      group.siteIds,
-      group.split.rollupStartHour,
-      group.split.rollupEndExclusiveHour,
+      group,
       diagnostics,
-    )) {
+      async (edge) => {
+        const captureTail =
+          edge === group.split.suffix ? tailFromMs : undefined;
+        const batches = await queryDetailVisitBatchesForSites(
+          env,
+          group.siteIds,
+          edge,
+          diagnostics,
+          captureTail,
+          tailFromMs !== undefined,
+          recent !== undefined,
+          recent?.sessionFromMs,
+          tailFromMs,
+        );
+        return { edge, captureTail, batches };
+      },
+    );
+    for (const rollup of rollups) {
       // Nonempty aggregated hours do not contain the original dimension distribution.
       if (rollup.views !== 0) dimensionCounts = null;
       const trendAccumulator = ensureTrend(rollup.siteId);
@@ -958,21 +1021,8 @@ export async function queryOverviewAndTrendForSitesFromHourlyRollupsPartial(
       );
     }
 
-    for (const detailWindow of [group.split.prefix, group.split.suffix]) {
-      if (!detailWindow) continue;
-      const captureTail =
-        detailWindow === group.split.suffix ? tailFromMs : undefined;
-      for await (const rows of queryDetailVisitBatchesForSites(
-        env,
-        group.siteIds,
-        detailWindow,
-        diagnostics,
-        captureTail,
-        dimensionCounts !== null,
-        recent !== undefined,
-        recent?.sessionFromMs,
-        tailFromMs,
-      ))
+    for (const { edge: detailWindow, captureTail, batches } of details) {
+      for (const rows of batches)
         for (const row of rows) {
           if (dimensionCounts) {
             dimensionRows++;
@@ -1551,15 +1601,50 @@ export async function queryOverviewAndTrendForSitesFromHourlyRollupsPartial(
 
   return { overview, trend, ...(viewsBaseline ? { viewsBaseline } : {}) };
 }
+/** What had been counted at the end of each bucket, people only once. */
+function runningTotals(
+  rows: readonly SiteTrendRow[],
+  trend: SiteTrendAccumulator,
+  buckets: readonly TimeBucket[],
+): SiteTrendRow[] {
+  const visitors = new Set<string>();
+  const totals = {
+    views: 0,
+    sessions: 0,
+    bounces: 0,
+    totalDuration: 0,
+    durationViews: 0,
+  };
+  const sums = Object.keys(totals) as (keyof typeof totals)[];
+  const byBucket = new Map(rows.map((row) => [row.bucket, row]));
+  return buckets.map(({ index, timestampMs }) => {
+    const row = byBucket.get(index);
+    if (row) for (const key of sums) totals[key] += row[key];
+    for (const id of trend.bucketAccumulators.get(index)?.visitors ?? [])
+      visitors.add(id);
+    return {
+      siteId: rows[0]?.siteId ?? "",
+      bucket: index,
+      timestampMs,
+      visitors: visitors.size,
+      ...totals,
+    };
+  });
+}
 export async function queryTrendForSitesFromHourlyRollupsPartial(
   env: Env,
   siteIds: string[],
   window: QueryWindow,
-  interval: Interval,
+  /** Periods of the calendar, or any that follow each other. */
+  interval: Interval | TimeBucket[],
   diagnostics?: D1ReadDiagnostics,
+  /** Every row counts all of the window up to its end. */
+  isCumulative = false,
 ): Promise<Map<string, SiteTrendRow[]> | null> {
   if (siteIds.length === 0) return new Map();
-  const buckets = buildTimeBuckets(window, interval);
+  const buckets = Array.isArray(interval)
+    ? interval
+    : buildTimeBuckets(window, interval);
   if (!canUseHourlyRollupsForTrend(buckets)) return null;
   const states = await queryAggregationStates(env, siteIds, diagnostics);
   const result = new Map<string, SiteTrendRow[]>();
@@ -1573,37 +1658,26 @@ export async function queryTrendForSitesFromHourlyRollupsPartial(
       return next;
     };
 
-    for (const rollup of await queryStoredRollupsForSites(
+    const [rollups, details] = await readRollupGroup(
       env,
-      group.siteIds,
-      group.split.rollupStartHour,
-      group.split.rollupEndExclusiveHour,
+      group,
       diagnostics,
-    )) {
+      (edge) =>
+        queryDetailVisitBatchesForSites(env, group.siteIds, edge, diagnostics),
+    );
+    for (const rollup of rollups) {
       addRollupToTrend(ensure(rollup.siteId), rollup, buckets);
     }
-
-    for (const detailWindow of [group.split.prefix, group.split.suffix]) {
-      if (!detailWindow) continue;
-      for await (const rows of queryDetailVisitBatchesForSites(
-        env,
-        group.siteIds,
-        detailWindow,
-        diagnostics,
-      ))
-        for (const row of rows) {
-          addDetailToTrend(ensure(row.siteId), row, buckets);
-        }
+    for (const row of details.flat(2)) {
+      addDetailToTrend(ensure(row.siteId), row, buckets);
     }
 
     for (const siteId of group.siteIds) {
+      const trend = bySite.get(siteId) ?? createSiteTrendAccumulator();
+      const rows = trendRowsFromAccumulator(siteId, trend, buckets);
       result.set(
         siteId,
-        trendRowsFromAccumulator(
-          siteId,
-          bySite.get(siteId) ?? createSiteTrendAccumulator(),
-          buckets,
-        ),
+        isCumulative ? runningTotals(rows, trend, buckets) : rows,
       );
     }
   }

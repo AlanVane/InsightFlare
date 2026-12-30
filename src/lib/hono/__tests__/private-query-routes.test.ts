@@ -230,10 +230,64 @@ describe("Hono private query routes", () => {
     );
   });
 
+  it.each(["funnels", "goal-summary"])(
+    "authorizes %s batches and preserves the standalone cache policy",
+    async (path) => {
+      const funnel = path === "funnels";
+      if (funnel)
+        vi.mocked(executePrivateQuery).mockResolvedValueOnce(
+          Response.json({ ok: true, data: "first" }),
+        );
+      else
+        vi.mocked(withDashboardCache).mockResolvedValueOnce(
+          Response.json({ ok: true, data: "cached" }),
+        );
+      vi.mocked(executePrivateQuery).mockResolvedValueOnce(
+        Response.json({ ok: true, data: "fresh" }),
+      );
+      const response = await createApp().fetch(
+        request("/api/private/query-batch?siteId=site-1", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            items: ["a", "b"].map((id) => ({
+              path,
+              query: "siteId=site-1&from=100&to=200&id=" + id,
+            })),
+          }),
+        }),
+        env as never,
+        ctx,
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        ok: true,
+        items: [
+          {
+            status: 200,
+            body: { ok: true, data: funnel ? "first" : "cached" },
+          },
+          { status: 200, body: { ok: true, data: "fresh" } },
+        ],
+      });
+      expect(withDashboardCache).toHaveBeenCalledTimes(funnel ? 0 : 2);
+      expect(executePrivateQuery).toHaveBeenCalledTimes(funnel ? 2 : 1);
+      expect(
+        vi
+          .mocked(executePrivateQuery)
+          .mock.calls.at(-1)?.[0]
+          .url.searchParams.get("id"),
+      ).toBe("b");
+    },
+  );
   it.each([
+    ["funnels", "site-1", 100],
+    ["goal-summary", "site-1", 100],
     ["goals", "site-1", 100],
     ["overview-page-path", "site-2", 100],
     ["overview-page-path", "site-1", 101],
+    ["overview-geo-points", "site-1", 5001],
+    ["overview-geo-points", "site-1", "5000&liveGeoCut=1"],
   ])(
     "rejects unsupported batch items before querying: %s %s %s",
     async (path, site, limit) => {
@@ -259,6 +313,105 @@ describe("Hono private query routes", () => {
       );
       expect(response.status).toBe(400);
       expect(withDashboardCache).not.toHaveBeenCalled();
+      expect(executePrivateQuery).not.toHaveBeenCalled();
+    },
+  );
+
+  it("accepts the four overview cards with the map, but only four funnels", async () => {
+    const post = (items: { path: string; query: string }[]) =>
+      createApp().fetch(
+        request("/api/private/query-batch?siteId=site-1", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ items }),
+        }),
+        env as never,
+        ctx,
+      );
+    // The map of a busy site is larger than any card.
+    const map = "x".repeat(900 * 1024);
+    for (const data of ["card", "card", "card", "card", map])
+      vi.mocked(executePrivateQuery).mockResolvedValueOnce(
+        Response.json({ data }),
+      );
+    const response = await post(
+      [
+        "overview-page-path",
+        "overview-source-domain",
+        "overview-client-browser",
+        "overview-geo-country",
+        "overview-geo-points",
+      ].map((path) => ({
+        path,
+        query:
+          "siteId=site-1&from=100&to=200&limit=" +
+          (path === "overview-geo-points" ? 5000 : 100),
+      })),
+    );
+    expect(response.status).toBe(200);
+    const { items } = (await response.json()) as {
+      items: { status: number; body: { data: string } }[];
+    };
+    expect(items.map((item) => item.status)).toEqual([200, 200, 200, 200, 200]);
+    expect(items[4]!.body.data).toHaveLength(map.length);
+    vi.mocked(executePrivateQuery).mockClear();
+    const funnels = await post(
+      Array.from({ length: 5 }, (_, id) => ({
+        path: "funnels",
+        query: "siteId=site-1&from=100&to=200&id=" + id,
+      })),
+    );
+    expect(funnels.status).toBe(400);
+    expect(executePrivateQuery).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["browser-trend", "client-cross-breakdown", "overview-client-browser"],
+    ["attribution-report", "attribution-paths", "browser-radar"],
+    ["utm-dimension-trend", "utm-source", "browser-trend"],
+    ["overview-source-domain", "referrer-radar", "overview-client-browser"],
+  ])(
+    "accepts up to seven reports that merge with %s",
+    async (path, partner, stranger) => {
+      const post = (paths: string[]) =>
+        createApp().fetch(
+          request("/api/private/query-batch?siteId=site-1", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              items: paths.map((item, index) => ({
+                path: item,
+                query:
+                  "siteId=site-1&from=100&to=200&interval=hour&dimension=d" +
+                  index,
+              })),
+            }),
+          }),
+          env as never,
+          ctx,
+        );
+      const seven = Array.from({ length: 7 }, (_, index) =>
+        index % 2 ? partner : path,
+      );
+      // A trend by the hour is larger than a card.
+      const trend = "x".repeat(900 * 1024);
+      for (const _ of seven)
+        vi.mocked(executePrivateQuery).mockResolvedValueOnce(
+          Response.json({ data: trend }),
+        );
+      const response = await post(seven);
+      expect(response.status).toBe(200);
+      const { items } = (await response.json()) as {
+        items: { status: number }[];
+      };
+      expect(items.map((item) => item.status)).toEqual(seven.map(() => 200));
+      vi.mocked(executePrivateQuery).mockClear();
+      for (const paths of [
+        [...seven, path],
+        [path, stranger],
+        ["overview-page-path", path],
+      ])
+        expect((await post(paths)).status).toBe(400);
       expect(executePrivateQuery).not.toHaveBeenCalled();
     },
   );

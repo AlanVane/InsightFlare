@@ -1,4 +1,31 @@
+import type { AttributionPathReport } from "@/lib/attribution/paths";
+import type {
+  AttributionConversion,
+  AttributionCounting,
+  AttributionDimension,
+  AttributionLookback,
+  AttributionMatch,
+  AttributionReport,
+} from "@/lib/attribution/report";
 import type { PageRequest, PaginationMeta } from "@/lib/pagination";
+import type {
+  RevenueBreakdown,
+  RevenueBreakdownTrend,
+  RevenueCurrencyBreakdown,
+  RevenueDimension,
+  RevenueIdentity,
+  RevenueOrdersPage,
+  RevenueRefundState,
+  RevenueReport,
+} from "@/lib/revenue/report";
+import type {
+  SessionPathOptions,
+  SessionPathReport,
+} from "@/lib/session-paths/report";
+import type {
+  TrafficPatternsBasis,
+  TrafficPatternsReport,
+} from "@/lib/traffic-patterns/report";
 
 import type { ExploreQuery, ExploreResult } from "./operations/explore";
 import type { JourneyAnalysisContext } from "./journey-analysis";
@@ -18,7 +45,6 @@ import type {
   CanonicalJourneyEventPage,
   CanonicalJourneySessionPage,
   CanonicalJourneyVisitorPage,
-  CanonicalRevenueSummaryResult,
   CanonicalSessionDetailResult,
   CanonicalVisitorDetailResult,
 } from "./operation-results";
@@ -201,11 +227,78 @@ export type CanonicalReferrersResult = ReferrersResult | ReferrerSummaryResult;
 
 export interface RetentionQuery extends BaseQuery {
   readonly granularity?: Interval;
+  /**
+   * Event keys (`custom:<name>` / `system:<name>`). With either set, cohorts
+   * come from events: a visitor joins in the first bucket with the start
+   * event (any event when unset) and counts in each later bucket with the
+   * return event (any event when unset). Without both, cohorts use visits.
+   */
+  readonly startEvent?: string;
+  readonly returnEvent?: string;
 }
 
-/** Revenue summary: a site time window and an optional ISO 4217 currency. */
-export interface RevenueSummaryQuery extends BaseQuery {
+export interface RevenueReportQuery extends BaseQuery {
+  /** Without it, the report has no trend. */
+  readonly interval?: Interval;
+  /** Currency to convert to, null for none; by default that of the site. */
+  readonly convert?: string | null;
+  /** Only orders in this currency; not together with a conversion. */
   readonly currency?: string;
+}
+
+export interface RevenueBreakdownQuery extends BaseQuery {
+  readonly dimension: RevenueDimension;
+  readonly currency: string;
+  /** Convert all orders to `currency` instead of selecting those in it. */
+  readonly convert: boolean;
+  readonly limit: number;
+  /** Also read each value over time. */
+  readonly interval?: Interval;
+}
+
+export interface RevenueCurrencyBreakdownQuery extends BaseQuery {
+  readonly dimension: RevenueDimension;
+  /** Only orders in this currency; not together with a conversion. */
+  readonly currency?: string;
+  /** Currency to convert all orders to. */
+  readonly convert?: string;
+  /** Values to list for each currency. */
+  readonly limit: number;
+}
+
+export interface RevenueOrdersQuery extends BaseQuery {
+  /** Without it, the orders of every currency. */
+  readonly currency?: string;
+  /** Convert all orders to `currency` instead of selecting those in it. */
+  readonly convert: boolean;
+  readonly search?: string;
+  readonly refund?: RevenueRefundState;
+  readonly link?: RevenueIdentity;
+  readonly page: PageRequest;
+}
+
+export interface AttributionQuery extends BaseQuery {
+  readonly conversion: AttributionConversion;
+  readonly dimension: AttributionDimension;
+  readonly lookbackDays: AttributionLookback;
+  /** For everything but orders. */
+  readonly counting: AttributionCounting;
+  /** Only what the models credit to these sessions. */
+  readonly match?: AttributionMatch;
+  /** Also read the trend and the visitors under the filter. */
+  readonly interval?: Interval;
+  /** Also count orders of the kind `renewal`. */
+  readonly renewals: boolean;
+  /** For orders, as in `RevenueReportQuery`. */
+  readonly convert?: string | null;
+  readonly currency?: string;
+  /** Read the visitors under the filter without a trend. */
+  readonly visitors?: boolean;
+  readonly limit: number;
+}
+
+export interface SessionPathQuery extends BaseQuery, SessionPathOptions {
+  readonly limit: number;
 }
 
 export type LegacyEventQuery = BaseQuery & {
@@ -228,6 +321,14 @@ export type LegacyEventQuery = BaseQuery & {
   readonly selectedKeys?: readonly string[];
   readonly includeContext?: boolean;
   readonly includeBreakdowns?: boolean;
+  /** The counts of all events together: a summary without its cards, a trend
+   * without its series. */
+  readonly totalsOnly?: boolean;
+  /** Event detail of the private dashboard only. */
+  readonly includeOrder?: boolean;
+  /** Visitor and session detail: only the activity within `time`, as their
+   * lists count it. The dashboard shows all of it. */
+  readonly withinWindow?: boolean;
   readonly timeZone?: string;
   readonly limit?: number;
   readonly interval?: CalendarGranularity;
@@ -254,6 +355,8 @@ export type LegacyJourneyQuery = BaseQuery & {
 };
 export type LegacyAnalysisQuery = BaseQuery & {
   readonly goalId?: string;
+  /** A condition in filter DSL that is not saved as a goal. */
+  readonly condition?: string;
   readonly funnelId?: string;
   readonly interval?: Interval;
   readonly page?: PageRequest;
@@ -289,6 +392,7 @@ export type CanonicalRadarQuery =
       readonly variant: "version";
       readonly browserLimit?: number;
       readonly versionLimit?: number;
+      readonly minorVersions?: boolean;
     });
 export type CanonicalRadarResult =
   | readonly {
@@ -465,9 +569,40 @@ export interface CanonicalOperationMap {
     readonly query: LegacyEventQuery;
     readonly result: CanonicalEventSummaryResult;
   };
-  readonly "revenue-summary": {
-    readonly query: RevenueSummaryQuery;
-    readonly result: CanonicalRevenueSummaryResult;
+  readonly "revenue-report": {
+    readonly query: RevenueReportQuery;
+    readonly result: RevenueReport;
+  };
+  readonly "revenue-breakdown": {
+    readonly query: RevenueBreakdownQuery;
+    readonly result: RevenueBreakdown | RevenueBreakdownTrend;
+  };
+  readonly "revenue-currency-breakdown": {
+    readonly query: RevenueCurrencyBreakdownQuery;
+    readonly result: RevenueCurrencyBreakdown;
+  };
+  readonly "revenue-orders": {
+    readonly query: RevenueOrdersQuery;
+    readonly result: RevenueOrdersPage;
+  };
+  readonly "attribution-report": {
+    readonly query: AttributionQuery;
+    readonly result: AttributionReport;
+  };
+  readonly "attribution-paths": {
+    readonly query: Omit<AttributionQuery, "interval" | "match" | "visitors">;
+    readonly result: AttributionPathReport;
+  };
+  readonly "session-paths": {
+    readonly query: SessionPathQuery;
+    readonly result: SessionPathReport;
+  };
+  readonly "traffic-patterns": {
+    readonly query: BaseQuery & {
+      readonly basis: TrafficPatternsBasis;
+      readonly timeZone: string;
+    };
+    readonly result: TrafficPatternsReport;
   };
   readonly "event-trend": {
     readonly query: LegacyEventQuery;

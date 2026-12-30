@@ -1,6 +1,4 @@
 import { type ReactNode, useEffect, useLayoutEffect, useMemo } from "react";
-import { AutoResizer } from "@insightflare/ui/auto-resizer";
-import { AutoTransition } from "@insightflare/ui/auto-transition";
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -42,11 +40,16 @@ import {
   RiPlugLine,
   RiSettings3Line,
 } from "@remixicon/react";
+import { useQuery } from "@tanstack/react-query";
 
 import { AppShellLayout } from "@/components/app-shell-layout";
 import { AppSidebarBrand } from "@/components/app-sidebar-brand";
 import { TeamSelect } from "@/components/dashboard/admin/team-select";
 import { AnalyticsTabs } from "@/components/dashboard/common/analytics-tabs";
+import {
+  groupSiteSections,
+  type SiteNavigationSection,
+} from "@/components/dashboard/common/site-navigation";
 import {
   CustomDashboardsSidebarGroup,
   useDashboardBreadcrumbName,
@@ -57,8 +60,18 @@ import { DashboardQueryProvider } from "@/components/dashboard/shell/dashboard-q
 import { SidebarFooterMenus } from "@/components/dashboard/shell/sidebar-footer-menus";
 import { SidebarMenuStage } from "@/components/dashboard/shell/sidebar-menu-stage";
 import { SidebarSiteDetails } from "@/components/dashboard/shell/sidebar-site-details";
+import {
+  SETTINGS_SECTIONS,
+  settingsSectionTitles,
+  useUnsavedSections,
+} from "@/components/dashboard/site-pages/settings/settings-sections";
+import { HeaderReveal } from "@/components/header-reveal";
 import { useAccountPreferencesFromUser } from "@/components/time-zone-provider";
 import { APP_WEBSITE_URL } from "@/lib/constants";
+import {
+  fetchInsights,
+  insightKeys,
+} from "@/lib/dashboard/client/data/insights";
 import { canManageTeam } from "@/lib/dashboard/permissions";
 import {
   parseFilterDocumentFromSearchParams,
@@ -230,7 +243,8 @@ export function DashboardShell({
     routeState.mode === "site" &&
     resolvedActiveSiteSlug.length > 0;
   const dashboardFilterResolvedScope: FilterScope | undefined =
-    currentAnalyticsSection === "sessions"
+    currentAnalyticsSection === "sessions" ||
+    currentAnalyticsSection === "paths"
       ? "session"
       : currentAnalyticsSection === "visitors"
         ? "visitor"
@@ -249,12 +263,8 @@ export function DashboardShell({
 
   const analyticsSections = useMemo<
     Array<{
-      key: AnalyticsNavKey;
+      key: SiteNavigationSection;
       href: string;
-      label?: string;
-      queryKey?: string;
-      queryValue?: string;
-      queryDefault?: boolean;
     }>
   >(
     () =>
@@ -262,14 +272,19 @@ export function DashboardShell({
         ? [
             { key: "overview", href: activeSiteBase },
             { key: "realtime", href: `${activeSiteBase}/realtime` },
+            { key: "insights", href: `${activeSiteBase}/insights` },
             { key: "pages", href: `${activeSiteBase}/pages` },
             { key: "referrers", href: `${activeSiteBase}/referrers` },
             { key: "campaigns", href: `${activeSiteBase}/campaigns` },
+            { key: "attribution", href: `${activeSiteBase}/attribution` },
+            { key: "patterns", href: `${activeSiteBase}/patterns` },
             { key: "sessions", href: `${activeSiteBase}/sessions` },
+            { key: "paths", href: `${activeSiteBase}/paths` },
             { key: "visitors", href: `${activeSiteBase}/visitors` },
             { key: "events", href: `${activeSiteBase}/events` },
             { key: "funnels", href: `${activeSiteBase}/funnels` },
             { key: "goals", href: `${activeSiteBase}/goals` },
+            { key: "revenue", href: `${activeSiteBase}/revenue` },
             { key: "retention", href: `${activeSiteBase}/retention` },
             { key: "geo", href: `${activeSiteBase}/geo` },
             { key: "devices", href: `${activeSiteBase}/devices` },
@@ -509,14 +524,66 @@ export function DashboardShell({
           },
         ]
       : [];
-  const topbarSections =
+  const siteNavigation = useMemo(
+    () => groupSiteSections(analyticsSections, mainSiteSection || "overview"),
+    [analyticsSections, mainSiteSection],
+  );
+  const topbarSections: Array<{
+    key: AnalyticsNavKey;
+    href: string;
+    label?: string;
+    active?: boolean;
+    queryKey?: string;
+    queryValue?: string;
+    queryDefault?: boolean;
+  }> =
     analyticsSections.length > 0
-      ? analyticsSections
+      ? siteNavigation.tabs
       : requestObservationSections.length > 0
         ? requestObservationSections
         : systemPerformanceSections.length > 0
           ? systemPerformanceSections
           : integrationSections;
+  const importantInsight = useQuery({
+    queryKey: insightKeys.important(activeSiteId ?? ""),
+    queryFn: async ({ signal }) =>
+      (
+        await fetchInsights(
+          activeSiteId!,
+          { status: "open", important: true },
+          { limit: 1, signal },
+        )
+      ).items.length > 0,
+    enabled: hasActiveSite && Boolean(activeSiteId),
+    staleTime: 10 * 60_000,
+  });
+  const unsavedSections = useUnsavedSections();
+  // The second row, for sections that are split further.
+  const settingsTitles = settingsSectionTitles(messages.siteSettings);
+  const topbarSubsections =
+    hasActiveSite && activeSiteBase && mainSiteSection === "settings"
+      ? SETTINGS_SECTIONS.map((section) => ({
+          key: `settings-${section}` as const,
+          href: `${activeSiteBase}/settings`,
+          label: settingsTitles[section],
+          queryKey: "section",
+          queryValue: section,
+          queryDefault: section === "basic",
+          notice: unsavedSections.includes(section)
+            ? {
+                label: messages.siteSettings.unsaved.message,
+                tone: "pending" as const,
+              }
+            : undefined,
+        }))
+      : siteNavigation.pages.map((page) => ({
+          ...page,
+          // The group already carries the name of this page.
+          label:
+            messages.navigation[
+              page.key === "visitors" ? "visitorList" : page.key
+            ],
+        }));
   const isAdminObservabilityRoute =
     isRequestObservationRoute || isSystemPerformanceRoute;
   const isGeoRoute = Boolean(
@@ -992,7 +1059,14 @@ export function DashboardShell({
                                 }
                                 tooltip={messages.notificationCenter.title}
                               >
-                                <Link href={notificationsHref}>
+                                <Link
+                                  href={notificationsHref}
+                                  aria-current={
+                                    routeState.activeRootSectionKey === "inbox"
+                                      ? "page"
+                                      : undefined
+                                  }
+                                >
                                   <RiNotification3Line />
                                   <span>
                                     {messages.notificationCenter.title}
@@ -1016,7 +1090,15 @@ export function DashboardShell({
                                 }
                                 tooltip={messages.integrations.title}
                               >
-                                <Link href={`/${locale}/app/integrations`}>
+                                <Link
+                                  href={`/${locale}/app/integrations`}
+                                  aria-current={
+                                    routeState.activeRootSectionKey ===
+                                    "integrations"
+                                      ? "page"
+                                      : undefined
+                                  }
+                                >
                                   <RiPlugLine />
                                   <span>{messages.integrations.title}</span>
                                 </Link>
@@ -1030,7 +1112,15 @@ export function DashboardShell({
                                 }
                                 tooltip={messages.accountSettings.title}
                               >
-                                <Link href={accountHref}>
+                                <Link
+                                  href={accountHref}
+                                  aria-current={
+                                    routeState.activeRootSectionKey ===
+                                    "account"
+                                      ? "page"
+                                      : undefined
+                                  }
+                                >
                                   <RiSettings3Line />
                                   <span>{messages.accountSettings.title}</span>
                                 </Link>
@@ -1064,7 +1154,12 @@ export function DashboardShell({
                                         asChild
                                         isActive={isActive}
                                       >
-                                        <Link href={item.href}>
+                                        <Link
+                                          href={item.href}
+                                          aria-current={
+                                            isActive ? "page" : undefined
+                                          }
+                                        >
                                           <SectionIcon />
                                           <span>{item.label}</span>
                                         </Link>
@@ -1097,17 +1192,22 @@ export function DashboardShell({
                                     const SectionIcon = getTeamSectionIcon(
                                       item.key,
                                     );
+                                    const isActive =
+                                      routeState.activeTeamSectionKey ===
+                                      item.key;
                                     return (
                                       <SidebarMenuItem key={item.key}>
                                         <SidebarMenuButton
                                           asChild
-                                          isActive={
-                                            routeState.activeTeamSectionKey ===
-                                            item.key
-                                          }
+                                          isActive={isActive}
                                           tooltip={item.label}
                                         >
-                                          <Link href={item.href}>
+                                          <Link
+                                            href={item.href}
+                                            aria-current={
+                                              isActive ? "page" : undefined
+                                            }
+                                          >
                                             <SectionIcon />
                                             <span>{item.label}</span>
                                           </Link>
@@ -1138,6 +1238,7 @@ export function DashboardShell({
                               <SidebarGroupContent>
                                 <SidebarSiteDetails
                                   locale={locale}
+                                  messages={messages}
                                   teamId={activeTeamId}
                                   teamSlug={liveActiveTeamSlug || ""}
                                   activeSiteSlug={resolvedActiveSiteSlug}
@@ -1180,7 +1281,7 @@ export function DashboardShell({
         header={
           <>
             <div className="p-3">
-              <div className="flex min-w-0 items-center gap-2">
+              <div className="flex min-h-9 min-w-0 items-center gap-2">
                 <SidebarTrigger />
                 <div className="min-w-0 flex-1">
                   <Breadcrumb className="md:hidden">
@@ -1240,7 +1341,7 @@ export function DashboardShell({
                     </BreadcrumbList>
                   </Breadcrumb>
                 </div>
-                <div className="ml-auto flex min-w-0 items-center gap-1">
+                <div className="ml-auto flex min-w-0 items-center gap-2">
                   {isCustomDashboardRoute && !isNewDashboardRoute ? (
                     <div
                       id={
@@ -1256,6 +1357,9 @@ export function DashboardShell({
                     resolvedScope={dashboardFilterResolvedScope}
                     showControls={
                       !isNewDashboardRoute &&
+                      // Insights come with their own days.
+                      currentAnalyticsSection !== "insights" &&
+                      routeState.activeTeamSectionKey !== "insights" &&
                       (Boolean(liveActiveTeamSlug) ||
                         isAdminObservabilityRoute ||
                         isWorkspace ||
@@ -1278,32 +1382,46 @@ export function DashboardShell({
               </div>
             </div>
 
-            <AutoResizer className="px-3" duration={0.24}>
-              <AutoTransition
-                type="slideDown"
-                duration={0.2}
-                initial={false}
-                presenceMode="sync"
-              >
-                {topbarSections.length > 0 ? (
-                  <div key="analytics-tabs">
-                    <AnalyticsTabs
-                      items={topbarSections.map((item) => ({
-                        key: item.key,
-                        href: item.href,
-                        label: analyticsTabLabel(item, messages),
-                        queryKey: item.queryKey,
-                        queryValue: item.queryValue,
-                        queryDefault: item.queryDefault,
-                      }))}
-                    />
-                  </div>
-                ) : (
-                  <div key="analytics-tabs-empty" className="h-0" aria-hidden />
-                )}
-              </AutoTransition>
-            </AutoResizer>
+            <HeaderReveal
+              fade
+              open={topbarSections.length > 0}
+              className="shrink-0 px-3"
+            >
+              <AnalyticsTabs
+                label={messages.navigation.primary}
+                items={topbarSections.map((item) => ({
+                  key: item.key,
+                  href: item.href,
+                  label: analyticsTabLabel(item, messages),
+                  active: item.active,
+                  queryKey: item.queryKey,
+                  queryValue: item.queryValue,
+                  queryDefault: item.queryDefault,
+                  notice:
+                    item.key === "insights" && importantInsight.data
+                      ? {
+                          label: messages.insights.openImportant,
+                          tone: "news" as const,
+                        }
+                      : undefined,
+                }))}
+              />
+            </HeaderReveal>
           </>
+        }
+        subheader={
+          topbarSubsections.length > 0 ? (
+            <div className="px-3">
+              <AnalyticsTabs
+                items={topbarSubsections}
+                label={
+                  siteNavigation.group && siteNavigation.group !== "settings"
+                    ? messages.navigation[siteNavigation.group]
+                    : messages.siteSettings.sections.nav
+                }
+              />
+            </div>
+          ) : null
         }
         contentClassName={contentContainerClassName}
         contentDataAttributes={{ "data-dashboard-content": "" }}
